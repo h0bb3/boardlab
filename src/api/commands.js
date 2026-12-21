@@ -9,6 +9,19 @@ import {
   explainDrcSummary,
   explainRoutingDiff,
 } from '../doc/explain.js';
+import { explainErcIssue, explainErcSummary, runErc } from '../eda/erc.js';
+import { estimateProjectCost, searchParts } from '../eda/library.js';
+import { compileProjectToKicad } from '../eda/pcb-compiler.js';
+import {
+  addBlock,
+  addSymbol,
+  bindPart,
+  connectPins,
+  createZigbeeProject,
+  setNoConnect,
+  setRequirement,
+  summarizeProjectStatus,
+} from '../eda/project.js';
 import { DEMO_BOARDS, INSTRUCTIONS, READS, TOOLS } from './schema.js';
 
 const INLINE_LIMIT_BYTES = 65_536;
@@ -42,8 +55,29 @@ export function triggerDownload(filename, bytes, mime = 'application/octet-strea
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function createCommands({ store, routerClient, board2d, demosBase = './assets/demos' }) {
+export function createCommands({ store, routerClient, board2d, schematic2d = null, demosBase = './assets/demos' }) {
   let queue = Promise.resolve();
+
+  function syncCanvases({ refit = false } = {}) {
+    const proj = store.currentProject();
+    const act = store.active('active');
+    if (schematic2d) {
+      schematic2d.setData(proj, store.state.viewMode, store.state.view, store.state.selection, { refit });
+    }
+    if (act) {
+      board2d.setData(act.inspect, act.drc, store.state.view, store.state.selection, { refit });
+    } else {
+      board2d.setData(null, null, store.state.view, null, { refit: false });
+    }
+  }
+
+  function requireProject() {
+    const proj = store.currentProject();
+    if (!proj) {
+      throw new Error('No schematic project is open. Call load_project({ preset: "zigbee_dongle" }) first.');
+    }
+    return proj;
+  }
 
   function summaryOf(entry) {
     return {
@@ -64,25 +98,36 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
   }
 
   function statePayload() {
+    const rev = store.currentRev();
     const cur = store.current();
+    const proj = store.currentProject();
     const s = store.state;
     if (!cur) {
       return {
         loaded: false,
-        revision: 0,
-        undo_depth: 0,
-        redo_depth: 0,
+        view_mode: s.viewMode,
+        revision: rev?.revision ?? 0,
+        label: rev?.label ?? '',
+        undo_depth: Math.max(0, s.cursor),
+        redo_depth: Math.max(0, s.history.length - 1 - s.cursor),
+        project_active: !!proj,
+        project_name: proj?.meta?.name ?? null,
         pending_proposal: null,
-        summary: explainBoardSummary(null),
+        summary: proj
+          ? `Project "${proj.meta.name}" is open in ${s.viewMode} view (not compiled to PCB yet).`
+          : explainBoardSummary(null),
         available_demos: DEMO_BOARDS.map((d) => ({ id: d.id, label: d.label, format: d.format })),
       };
     }
     return {
       loaded: true,
-      revision: cur.revision,
-      label: cur.label,
+      view_mode: s.viewMode,
+      revision: rev.revision,
+      label: rev.label,
       undo_depth: s.cursor,
       redo_depth: s.history.length - 1 - s.cursor,
+      project_active: !!proj,
+      project_name: proj?.meta?.name ?? null,
       board: summaryOf(cur),
       pending_proposal: s.proposal
         ? {
@@ -107,7 +152,7 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
   }
 
   async function fetchDemo(demoId) {
-    const meta = DEMO_BOARDS.find((d) => d.id === demoId);
+    const meta = DEMO_BOARDS.find((d) => d.id === demoId && d.format !== 'project');
     if (!meta) throw new Error(`Unknown demo board "${demoId}".`);
     const resp = await fetch(`${demosBase}/${meta.filename}`);
     if (!resp.ok) throw new Error(`Failed to fetch demo ${meta.filename} (${resp.status}).`);
@@ -123,6 +168,234 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
   async function execute(name, rawArgs = {}) {
     const a = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
 
+    // =========================================================================
+    // Step 2: Requirements, Block Diagram, LCSC/JLCPCB Catalog, Schematic & ERC
+    // =========================================================================
+    if (name === 'project_status') {
+      const proj = store.currentProject();
+      const rev = store.currentRev();
+      return {
+        revision: rev?.revision ?? 0,
+        view_mode: store.state.viewMode,
+        pcb_compiled: !!store.current(),
+        ...summarizeProjectStatus(proj),
+      };
+    }
+
+    if (name === 'load_project') {
+      const preset = a.preset || 'zigbee_dongle';
+      if (preset !== 'zigbee_dongle') {
+        throw new Error(`Unknown project preset "${preset}". Supported: "zigbee_dongle".`);
+      }
+      const proj = createZigbeeProject({
+        usbConnector: a.usb_connector || 'USB-C',
+        injectUartConflict: a.inject_uart_conflict === true,
+      });
+      store.state.demoId = 'zigbee_dongle';
+      store.loadProject(
+        proj,
+        `Started ${proj.meta.name} (${proj.requirements.usb_connector.value})`,
+        'blocks'
+      );
+      syncCanvases({ refit: true });
+      return {
+        loaded: true,
+        revision: store.currentRev().revision,
+        view_mode: store.state.viewMode,
+        status: summarizeProjectStatus(proj),
+      };
+    }
+
+    if (name === 'set_requirement') {
+      const proj = requireProject();
+      const { project: next, impact } = setRequirement(proj, a);
+      const rev = store.commitRevision({
+        label: `Requirement ${a.key} = ${impact.requirement.value}`,
+        project: next,
+        impact,
+      });
+      syncCanvases();
+      return {
+        revision: rev.revision,
+        impact,
+        status: summarizeProjectStatus(next),
+      };
+    }
+
+    if (name === 'add_block') {
+      const proj = requireProject();
+      const { project: next, block, updated } = addBlock(proj, a);
+      const rev = store.commitRevision({
+        label: `${updated ? 'Updated' : 'Added'} block ${block.name}`,
+        project: next,
+      });
+      syncCanvases();
+      return {
+        revision: rev.revision,
+        updated,
+        block,
+        block_count: next.blocks.length,
+      };
+    }
+
+    if (name === 'search_parts') {
+      return searchParts(a);
+    }
+
+    if (name === 'bind_part') {
+      const proj = requireProject();
+      const { project: next, impact } = bindPart(proj, a);
+      const rev = store.commitRevision({
+        label: `Bound ${a.ref} → ${a.part || a.footprint_id}`,
+        project: next,
+        impact,
+      });
+      syncCanvases();
+      return {
+        revision: rev.revision,
+        impact,
+        erc: next.erc,
+        status: summarizeProjectStatus(next),
+      };
+    }
+
+    if (name === 'add_symbol') {
+      const proj = requireProject();
+      const { project: next, symbol } = addSymbol(proj, a);
+      const rev = store.commitRevision({
+        label: `Added symbol ${symbol.ref} (${symbol.value})`,
+        project: next,
+      });
+      syncCanvases();
+      return {
+        revision: rev.revision,
+        symbol,
+        erc: {
+          passed: next.erc.passed,
+          error_count: next.erc.error_count,
+          warning_count: next.erc.warning_count,
+        },
+      };
+    }
+
+    if (name === 'connect_pins') {
+      const proj = requireProject();
+      let working = proj;
+      const updatedNets = [];
+      if (Array.isArray(a.wires) && a.wires.length > 0) {
+        for (const w of a.wires) {
+          const out = connectPins(working, w);
+          working = out.project;
+          updatedNets.push(out.net);
+        }
+      } else {
+        const out = connectPins(working, a);
+        working = out.project;
+        updatedNets.push(out.net);
+      }
+      const label =
+        updatedNets.length === 1
+          ? `Wired net ${updatedNets[0].name}`
+          : `Wired ${updatedNets.length} nets (${updatedNets.map((n) => n.name).join(', ')})`;
+      const rev = store.commitRevision({ label, project: working });
+      syncCanvases();
+      return {
+        revision: rev.revision,
+        nets: updatedNets,
+        erc: working.erc,
+        erc_summary: explainErcSummary(working.erc),
+      };
+    }
+
+    if (name === 'set_no_connect') {
+      const proj = requireProject();
+      const { project: next, pin, no_connect } = setNoConnect(proj, a);
+      const rev = store.commitRevision({
+        label: `${no_connect ? 'Marked' : 'Cleared'} no-connect on ${pin}`,
+        project: next,
+      });
+      syncCanvases();
+      return {
+        revision: rev.revision,
+        pin,
+        no_connect,
+        erc: next.erc,
+        erc_summary: explainErcSummary(next.erc),
+      };
+    }
+
+    if (name === 'check_schematic') {
+      const proj = requireProject();
+      const erc = runErc(proj);
+      proj.erc = erc;
+      proj.stale.erc = false;
+      store.notify();
+      syncCanvases();
+      return {
+        revision: store.currentRev().revision,
+        ...erc,
+        summary: explainErcSummary(erc),
+      };
+    }
+
+    if (name === 'estimate_cost') {
+      const proj = requireProject();
+      return estimateProjectCost(proj, a.quantity ?? store.state.costQty ?? 5);
+    }
+
+    if (name === 'compile_to_pcb') {
+      const proj = requireProject();
+      const compiled = compileProjectToKicad(proj, { allowErcErrors: a.allow_erc_errors === true });
+      const boardBytes = enc.encode(compiled.kicadPcbText);
+      const proBytes = enc.encode(compiled.kicadProText);
+      store.setBusy(true, `Compiling ${compiled.filename} to KiCad 9 PCB…`);
+      try {
+        const res = await routerClient.inspect({
+          filename: compiled.filename,
+          boardBytes,
+          proBytes,
+          druBytes: null,
+        });
+        const nextProj = {
+          ...JSON.parse(JSON.stringify(proj)),
+          stale: { erc: false, pcb: false, drc: false, fab: true },
+        };
+        const rev = store.commitRevision({
+          label: `Compiled PCB (${compiled.summary.footprints} footprints, ${compiled.summary.nets} nets)`,
+          project: nextProj,
+          board: {
+            filename: compiled.filename,
+            format: res.inspect.format,
+            boardBytes,
+            proBytes,
+            druBytes: null,
+            routedOutputName: null,
+            routedOutputBytes: null,
+            inspect: res.inspect,
+            drc: res.drc,
+          },
+          viewMode: 'pcb',
+        });
+        syncCanvases({ refit: true });
+        return {
+          compiled: true,
+          revision: rev.revision,
+          filename: compiled.filename,
+          pro_filename: compiled.proFilename,
+          ms: Math.round(res.ms),
+          compile_summary: compiled.summary,
+          board: summaryOf(store.current()),
+          summary: explainBoardSummary(res.inspect),
+          drc_summary: explainDrcSummary(res.drc),
+        };
+      } finally {
+        store.setBusy(false);
+      }
+    }
+
+    // =========================================================================
+    // Step 1: PCB Inspection, Autorouting, DRC, Visual Preview & Export
+    // =========================================================================
     if (name === 'get_board_state') {
       return statePayload();
     }
@@ -130,6 +403,7 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
     if (name === 'get_selection') {
       return {
         mode: 'browser-tab',
+        view_mode: store.state.viewMode,
         selection: store.state.selection,
         view: store.state.view,
       };
@@ -166,7 +440,7 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
           drc: res.drc,
         });
         const cur = store.current();
-        board2d.setData(cur.inspect, cur.drc, store.state.view, null, { refit: true });
+        syncCanvases({ refit: true });
         return {
           loaded: true,
           revision: cur.revision,
@@ -182,7 +456,7 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
 
     if (name === 'route_board') {
       const cur = store.current();
-      if (!cur) throw new Error('No board is loaded. Call load_board first.');
+      if (!cur) throw new Error('No PCB is loaded or compiled yet. Call compile_to_pcb or load_board first.');
       const wantEngine = a.engine === 'server' ? 'server' : 'wasm';
       const maxPasses = Math.max(1, Math.min(100, Math.round(Number(a.max_passes ?? 40) || 40)));
       const seed = Math.max(0, Math.round(Number(a.seed ?? 0) || 0));
@@ -239,10 +513,11 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
           engine: res.engine,
           diff,
         };
+        store.setViewMode('pcb');
         store.setProposal(candidate);
         if (a.apply === true) {
           const appliedRev = store.applyProposal(cur.revision);
-          board2d.setData(appliedRev.inspect, appliedRev.drc, store.state.view, store.state.selection);
+          syncCanvases();
           return {
             applied: true,
             revision: appliedRev.revision,
@@ -260,7 +535,7 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
             explanation: explainRoutingDiff(diff, { engine: res.engine, ms: res.ms }),
           };
         }
-        board2d.setData(candidate.inspect, candidate.drc, store.state.view, store.state.selection);
+        syncCanvases();
         return {
           applied: false,
           proposal_ready: true,
@@ -299,20 +574,22 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
       }
       if (store.state.cursor > 0) {
         const prev = store.state.history[store.state.cursor - 1];
-        const diff = computeBoardDiff(prev.inspect, cur.inspect);
-        return {
-          comparing: `revision ${prev.revision} -> revision ${cur.revision}`,
-          base_revision: prev.revision,
-          diff: { ...diff, changed_nets: diff.changed_nets.slice(0, limit) },
-          explanation: explainRoutingDiff(diff, { engine: 'wasm' }),
-        };
+        if (prev?.board) {
+          const diff = computeBoardDiff(prev.board.inspect, cur.inspect);
+          return {
+            comparing: `revision ${prev.revision} -> revision ${cur.revision}`,
+            base_revision: prev.revision,
+            diff: { ...diff, changed_nets: diff.changed_nets.slice(0, limit) },
+            explanation: explainRoutingDiff(diff, { engine: 'wasm' }),
+          };
+        }
       }
-      return { comparing: 'none', message: 'No pending proposal or prior revision to compare.' };
+      return { comparing: 'none', message: 'No pending proposal or prior board revision to compare.' };
     }
 
     if (name === 'apply_proposal') {
       const nextRev = store.applyProposal(a.base_revision);
-      board2d.setData(nextRev.inspect, nextRev.drc, store.state.view, store.state.selection);
+      syncCanvases();
       return {
         applied: true,
         revision: nextRev.revision,
@@ -323,9 +600,8 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
 
     if (name === 'discard_proposal') {
       const discarded = store.discardProposal();
-      const cur = store.current();
-      if (cur) board2d.setData(cur.inspect, cur.drc, store.state.view, store.state.selection);
-      return { discarded, revision: cur?.revision ?? 0 };
+      syncCanvases();
+      return { discarded, revision: store.currentRev()?.revision ?? 0 };
     }
 
     if (name === 'run_drc') {
@@ -333,22 +609,58 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
       if (!entry) throw new Error('No board or proposal available for DRC.');
       return {
         target: entry === store.state.proposal ? 'proposal' : 'current',
-        revision: store.current()?.revision ?? 0,
+        revision: store.currentRev()?.revision ?? 0,
         ...entry.drc,
         summary: explainDrcSummary(entry.drc),
       };
     }
 
     if (name === 'explain_issue') {
+      const proj = store.currentProject();
       const entry = store.active('active');
-      if (!entry) throw new Error('No board is loaded.');
+      const wantErc =
+        (typeof a.issue_id === 'string' && a.issue_id.startsWith('erc-')) ||
+        (a.issue_id === 'this' && store.state.selection?.kind === 'erc_issue') ||
+        (!a.issue_id && !a.net && store.state.viewMode !== 'pcb' && proj?.erc?.issues?.length > 0) ||
+        (!entry && proj);
+
+      if (wantErc && proj) {
+        const erc = proj.erc || runErc(proj);
+        const issues = erc.issues || [];
+        let issue = null;
+        if (a.issue_id === 'this' && store.state.selection?.kind === 'erc_issue') {
+          issue = issues.find((i) => i.id === store.state.selection.id) || null;
+        } else if (a.issue_id && a.issue_id !== 'this') {
+          issue = issues.find((i) => i.id === a.issue_id) || null;
+          if (!issue) throw new Error(`ERC issue "${a.issue_id}" not found.`);
+        } else {
+          issue = issues.find((i) => i.severity === 'error') || issues[0] || null;
+        }
+        if (!issue) {
+          return {
+            issue: null,
+            explanation: explainErcSummary(erc),
+            unsupported_rules: erc.unsupported_rules,
+          };
+        }
+        if (a.focus !== false) {
+          store.setView({ mode: 'schematic', focus_issue: issue.id, highlight_net: issue.net || '' });
+          syncCanvases();
+          if (schematic2d && Array.isArray(issue.location)) {
+            schematic2d.focusPoint(issue.location[0], issue.location[1], 1.22);
+          }
+        }
+        return explainErcIssue(issue);
+      }
+
+      if (!entry) throw new Error('No board or schematic project is loaded.');
       if (a.net) {
         const netObj = (entry.inspect.nets || []).find((n) => n.name === a.net);
         if (!netObj) throw new Error(`Net "${a.net}" was not found on ${entry.inspect.design_name}.`);
         const relIssues = (entry.drc.issues || []).filter((i) => (i.nets || []).includes(a.net));
         if (a.focus !== false) {
-          store.setView({ highlight_net: a.net, focus_issue: relIssues[0]?.id || '' });
-          board2d.setData(entry.inspect, entry.drc, store.state.view, store.state.selection);
+          store.setView({ mode: 'pcb', highlight_net: a.net, focus_issue: relIssues[0]?.id || '' });
+          syncCanvases();
           if (relIssues[0]?.location_mm) {
             board2d.focusPoint(relIssues[0].location_mm[0], relIssues[0].location_mm[1], 2.2);
           }
@@ -380,8 +692,8 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
         };
       }
       if (a.focus !== false) {
-        store.setView({ focus_issue: issue.id, highlight_net: issue.nets?.[0] || '' });
-        board2d.setData(entry.inspect, entry.drc, store.state.view, store.state.selection);
+        store.setView({ mode: 'pcb', focus_issue: issue.id, highlight_net: issue.nets?.[0] || '' });
+        syncCanvases();
         if (Array.isArray(issue.location_mm)) {
           board2d.focusPoint(issue.location_mm[0], issue.location_mm[1], 2.3);
         }
@@ -391,6 +703,7 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
 
     if (name === 'set_view') {
       const patch = {};
+      if (a.mode && ['blocks', 'schematic', 'pcb'].includes(a.mode)) patch.mode = a.mode;
       for (const k of ['front', 'back', 'pads', 'zones', 'ratsnest', 'issues', 'keepouts']) {
         if (typeof a[k] === 'boolean') patch[k] = a[k];
       }
@@ -398,29 +711,51 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
       if (typeof a.highlight_component === 'string') patch.highlight_component = a.highlight_component;
       if (typeof a.focus_issue === 'string') patch.focus_issue = a.focus_issue;
       store.setView(patch);
+      syncCanvases();
       const entry = store.active('active');
-      if (entry) {
-        board2d.setData(entry.inspect, entry.drc, store.state.view, store.state.selection);
-        if (a.fit) {
-          board2d.fit();
-        } else if (a.focus_issue) {
+      if (store.state.viewMode === 'pcb' && entry) {
+        if (a.fit) board2d.fit();
+        else if (a.focus_issue) {
           const iss = entry.drc.issues?.find((i) => i.id === a.focus_issue);
           if (iss?.location_mm) board2d.focusPoint(iss.location_mm[0], iss.location_mm[1], 2.3);
         }
+      } else if (schematic2d) {
+        if (a.fit) schematic2d.fit();
+        else if (a.focus_issue) {
+          const iss = store.currentProject()?.erc?.issues?.find((i) => i.id === a.focus_issue);
+          if (iss?.location) schematic2d.focusPoint(iss.location[0], iss.location[1], 1.22);
+        }
       }
-      return { view: store.state.view };
+      return { view_mode: store.state.viewMode, view: store.state.view };
     }
 
     if (name === 'preview_board') {
-      const entry = store.active(a.target || 'active');
-      if (!entry) throw new Error('No board is loaded.');
       const width = Math.max(320, Math.min(1600, Math.round(a.width ?? 960)));
       const height = Math.max(240, Math.min(1200, Math.round(a.height ?? 640)));
+      const reqMode = a.view_mode === 'active' || !a.view_mode ? store.state.viewMode : a.view_mode;
       const viewOverride = {
         ...store.state.view,
         ...(a.focus_issue ? { focus_issue: a.focus_issue } : {}),
         ...(a.highlight_net ? { highlight_net: a.highlight_net } : {}),
       };
+
+      if ((reqMode === 'blocks' || reqMode === 'schematic') && schematic2d) {
+        const proj = requireProject();
+        const png = schematic2d.screenshot({ width, height, project: proj, mode: reqMode, viewOverride });
+        return {
+          png,
+          view_mode: reqMode,
+          revision: store.currentRev()?.revision ?? 0,
+          project_name: proj.meta.name,
+          width,
+          height,
+          erc_errors: proj.erc?.error_count ?? 0,
+          erc_warnings: proj.erc?.warning_count ?? 0,
+        };
+      }
+
+      const entry = store.active(a.target || 'active');
+      if (!entry) throw new Error('No PCB is loaded or compiled yet.');
       const png = board2d.screenshot({
         width,
         height,
@@ -430,8 +765,9 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
       });
       return {
         png,
+        view_mode: 'pcb',
         target: entry === store.state.proposal ? 'proposal' : 'current',
-        revision: store.current()?.revision ?? 0,
+        revision: store.currentRev()?.revision ?? 0,
         design_name: entry.inspect.design_name,
         width,
         height,
@@ -504,14 +840,28 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
 
     if (name === 'undo') {
       const rev = store.undo();
-      board2d.setData(rev.inspect, rev.drc, store.state.view, store.state.selection);
-      return { undone: true, revision: rev.revision, label: rev.label };
+      syncCanvases();
+      return {
+        undone: true,
+        revision: rev.revision,
+        label: rev.label,
+        erc: rev.project?.erc
+          ? { passed: rev.project.erc.passed, error_count: rev.project.erc.error_count, warning_count: rev.project.erc.warning_count }
+          : null,
+      };
     }
 
     if (name === 'redo') {
       const rev = store.redo();
-      board2d.setData(rev.inspect, rev.drc, store.state.view, store.state.selection);
-      return { redone: true, revision: rev.revision, label: rev.label };
+      syncCanvases();
+      return {
+        redone: true,
+        revision: rev.revision,
+        label: rev.label,
+        erc: rev.project?.erc
+          ? { passed: rev.project.erc.passed, error_count: rev.project.erc.error_count, warning_count: rev.project.erc.warning_count }
+          : null,
+      };
     }
 
     throw new Error(`Unknown command "${name}".`);
@@ -535,6 +885,7 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
 
   return {
     run,
+    syncCanvases,
     tools: TOOLS,
     reads: READS,
     instructions: INSTRUCTIONS,

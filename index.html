@@ -3,22 +3,22 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="BoardLab — Browser-based PCB autorouter (WebAssembly freerouting-rs), DRC inspector, RS-274X Gerber export, and CoreCAD-style MCP workspace." />
-    <title>BoardLab — PCB Design &amp; Autorouting with Your AI Designer</title>
+    <meta name="description" content="BoardLab — AI-assisted electronics & PCB workspace: requirements, block diagrams, read-only LCSC/JLCPCB parts, schematic + ERC, KiCad PCB compilation, WebAssembly freerouting-rs autorouter, DRC, and RS-274X Gerber export." />
+    <title>BoardLab — AI Electronics &amp; PCB Design Workspace</title>
     <link rel="icon" href="./assets/boardlab.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="./style.css" />
     <script src="./src/theme-first.js"></script>
   </head>
   <body>
     <header class="appbar">
-      <a class="brand" href="./" title="BoardLab · PCB Designer &amp; Autorouter">
+      <a class="brand" href="./" title="BoardLab · Electronics &amp; PCB Design Workspace">
         <img src="./assets/boardlab.svg" alt="" width="24" height="24" />
         <span>board<span>lab</span></span>
-        <small>0.1</small>
+        <small>0.2</small>
       </a>
       <span class="bar-divider"></span>
-      <select id="demo-select" class="demo-select" aria-label="Demo board" title="Load a bundled open-source bench board"></select>
-      <span id="rev-pill" class="rev-pill" title="Current board revision">No board</span>
+      <select id="demo-select" class="demo-select" aria-label="Project or demo board" title="Switch between the Zigbee dongle workflow and bundled KiCad/DSN bench boards"></select>
+      <span id="rev-pill" class="rev-pill" title="Current revision">No project</span>
       <div class="app-actions">
         <button id="import-btn" type="button" title="Import a KiCad .kicad_pcb (+ .kicad_pro) or Specctra .dsn file">Import</button>
         <button id="undo-btn" type="button" class="icon-btn" title="Undo revision" aria-label="Undo" disabled>↶</button>
@@ -36,23 +36,42 @@
     </header>
 
     <main class="workspace">
-      <section class="viewport-pane" aria-label="2D PCB viewer">
+      <section class="viewport-pane" aria-label="2D workspace viewer">
         <div class="view-overlay top-bar">
-          <div class="chip-group" role="group" aria-label="Layer visibility">
+          <div class="chip-group mode-group" role="group" aria-label="Workspace view mode">
+            <button type="button" class="chip" data-mode="blocks" aria-pressed="true">Blocks</button>
+            <button type="button" class="chip" data-mode="schematic" aria-pressed="false">Schematic</button>
+            <button type="button" class="chip" data-mode="pcb" aria-pressed="false">PCB</button>
+          </div>
+          <div id="pcb-layer-chips" class="chip-group" role="group" aria-label="PCB layer visibility" hidden>
             <button type="button" class="chip" data-layer="front" aria-pressed="true"><i class="dot front"></i>F.Cu</button>
             <button type="button" class="chip" data-layer="back" aria-pressed="true"><i class="dot back"></i>B.Cu</button>
             <button type="button" class="chip" data-layer="zones" aria-pressed="true">Zones</button>
             <button type="button" class="chip" data-layer="ratsnest" aria-pressed="true">Airwires</button>
             <button type="button" class="chip" data-layer="issues" aria-pressed="true">DRC</button>
           </div>
+          <div id="sch-status-group" class="chip-group">
+            <span id="sch-status-chip" class="meta-chip" hidden></span>
+          </div>
           <div class="chip-group">
-            <button type="button" id="fit-btn" class="chip" title="Fit board in view">Fit</button>
+            <button type="button" id="fit-btn" class="chip" title="Fit view">Fit</button>
             <button type="button" id="zoom-out-btn" class="chip icon-chip" aria-label="Zoom out">−</button>
             <button type="button" id="zoom-in-btn" class="chip icon-chip" aria-label="Zoom in">+</button>
           </div>
         </div>
 
-        <canvas id="board-canvas" aria-label="Interactive 2D PCB canvas"></canvas>
+        <canvas id="schematic-canvas" aria-label="Interactive 2D Block Diagram and Schematic canvas"></canvas>
+        <canvas id="board-canvas" aria-label="Interactive 2D PCB canvas" hidden></canvas>
+
+        <div id="stale-banner" class="stale-banner" hidden>
+          <div class="proposal-info">
+            <strong>Schematic changed — PCB is out of date</strong>
+            <span id="stale-banner-meta">Recompile to sync updated parts and nets to KiCad PCB.</span>
+          </div>
+          <div class="proposal-actions">
+            <button type="button" id="banner-recompile-btn" class="btn-primary">Recompile PCB</button>
+          </div>
+        </div>
 
         <div id="proposal-banner" class="proposal-banner" hidden>
           <div class="proposal-info">
@@ -70,8 +89,8 @@
         </button>
 
         <div class="view-overlay bottom-bar">
-          <span id="selection-pill" class="meta-pill">Tap any pad, trace, via, or DRC ring</span>
-          <span id="coords-pill" class="meta-pill mono">0.00, 0.00 mm</span>
+          <span id="selection-pill" class="meta-pill">Tap any block, symbol, pad, trace, or issue ring</span>
+          <span id="coords-pill" class="meta-pill mono">0.00, 0.00</span>
         </div>
 
         <div id="busy-overlay" class="busy-overlay" hidden>
@@ -83,16 +102,18 @@
         </div>
       </section>
 
-      <aside class="inspector-pane" aria-label="AI Designer and PCB tools">
+      <aside class="inspector-pane" aria-label="AI Designer and EDA tools">
         <div class="panel-tabs" role="tablist">
           <button type="button" role="tab" data-tab="designer" aria-selected="true">Designer</button>
-          <button type="button" role="tab" data-tab="route" aria-selected="false">Route</button>
-          <button type="button" role="tab" data-tab="drc" aria-selected="false">
-            DRC <span id="drc-tab-badge" class="tab-badge" hidden>0</span>
+          <button type="button" role="tab" data-tab="parts" aria-selected="false">Parts</button>
+          <button type="button" role="tab" data-tab="checks" aria-selected="false">
+            Checks <span id="checks-tab-badge" class="tab-badge" hidden>0</span>
           </button>
+          <button type="button" role="tab" data-tab="route" aria-selected="false">Route</button>
           <button type="button" role="tab" data-tab="export" aria-selected="false">Export</button>
         </div>
 
+        <!-- Tab 1: AI Designer -->
         <section id="tab-designer" class="tab-body" role="tabpanel">
           <div id="board-kpi-strip" class="kpi-strip"></div>
           <div id="chat-log" class="chat-log" aria-live="polite"></div>
@@ -104,7 +125,7 @@
               <input
                 id="chat-input"
                 type="text"
-                placeholder='Ask the designer ("route", "check DRC", "explain this", "export Gerbers")…'
+                placeholder='Ask ("switch to USB-A", "check ERC", "fix UART", "compile", "route")…'
                 autocomplete="off"
               />
               <button type="submit" class="btn-secondary">Send</button>
@@ -112,7 +133,120 @@
           </div>
         </section>
 
+        <!-- Tab 2: Requirements, LCSC/JLCPCB Catalog & BOM Cost (Read-Only) -->
+        <section id="tab-parts" class="tab-body" role="tabpanel" hidden>
+          <div id="parts-empty-card" class="section-card" hidden>
+            <h3>No schematic project open</h3>
+            <p class="hint">
+              Requirements, block diagrams, and LCSC/JLCPCB part selection are active on schematic projects.
+              Start the Zigbee 3.0 USB Dongle workflow to explore live USB-C ↔ USB-A swaps, BOM cost breaks, and ERC.
+            </p>
+            <button type="button" id="start-zigbee-btn" class="btn-primary full-btn">Start Zigbee 3.0 USB Dongle project</button>
+          </div>
+
+          <div id="parts-project-content">
+            <div class="section-card">
+              <div class="card-head">
+                <h3>Requirements &amp; live impact</h3>
+                <div class="inline-toggle" role="group" aria-label="USB connector requirement">
+                  <button type="button" id="swap-usbc-btn" class="mini-btn" aria-pressed="true">USB-C</button>
+                  <button type="button" id="swap-usba-btn" class="mini-btn" aria-pressed="false">USB-A</button>
+                </div>
+              </div>
+              <div id="req-list" class="req-list"></div>
+              <div id="impact-box" class="status-box warn" style="margin-top:8px" hidden></div>
+            </div>
+
+            <div class="section-card">
+              <div class="card-head">
+                <h3>LCSC / JLCPCB catalog</h3>
+                <span class="pill-ro">Read-only</span>
+              </div>
+              <p class="hint">
+                Curated LCSC/JLCPCB snapshot with stock, price breaks, and Basic/Extended feeder tiers.
+                BoardLab never places component or PCB orders.
+              </p>
+              <div class="search-row">
+                <input id="part-search-input" type="text" placeholder="Search MPN, LCSC (C165948), Zigbee, Basic…" />
+                <select id="part-cat-select" aria-label="Part category">
+                  <option value="">All types</option>
+                  <option value="usb_connector">USB connector</option>
+                  <option value="zigbee_radio">Zigbee radio</option>
+                  <option value="usb_uart">USB–UART</option>
+                  <option value="regulator">Regulator</option>
+                  <option value="resistor">Resistor</option>
+                  <option value="capacitor">Capacitor</option>
+                  <option value="led">LED</option>
+                  <option value="header">Header</option>
+                </select>
+              </div>
+              <div id="catalog-list" class="catalog-list"></div>
+            </div>
+
+            <div class="section-card">
+              <div class="card-head">
+                <h3>BOM &amp; bare PCB estimate</h3>
+                <div class="qty-group" role="group" aria-label="Build quantity">
+                  <button type="button" class="mini-btn" data-qty="3" aria-pressed="false">3×</button>
+                  <button type="button" class="mini-btn" data-qty="5" aria-pressed="true">5×</button>
+                  <button type="button" class="mini-btn" data-qty="10" aria-pressed="false">10×</button>
+                  <button type="button" class="mini-btn" data-qty="25" aria-pressed="false">25×</button>
+                </div>
+              </div>
+              <div id="cost-summary-strip" class="kpi-strip"></div>
+              <div id="bom-list" class="bom-list"></div>
+              <p id="cost-disclaimer" class="hint" style="margin-top:8px;margin-bottom:0"></p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 3: Unified Checks (Schematic ERC + PCB DRC) -->
+        <section id="tab-checks" class="tab-body" role="tabpanel" hidden>
+          <div id="erc-section">
+            <div class="section-card">
+              <div class="card-head">
+                <h3>Schematic ERC</h3>
+                <button type="button" id="rerun-erc-btn" class="btn-secondary">Re-run ERC</button>
+              </div>
+              <div id="erc-summary-box" class="status-box"></div>
+              <button type="button" id="fix-uart-btn" class="btn-primary full-btn" style="margin-top:8px" hidden>
+                Fix UART TX↔TX crossover (1-step undoable)
+              </button>
+            </div>
+            <div id="erc-detail-box" class="section-card" hidden></div>
+            <div id="erc-issue-list" class="issue-list"></div>
+            <details class="section-card">
+              <summary>Rules not checked by built-in ERC</summary>
+              <ul id="erc-unsupported-list" class="bullet-list"></ul>
+            </details>
+          </div>
+
+          <div class="section-card">
+            <div class="card-head">
+              <h3>PCB Design Rule Check</h3>
+              <button type="button" id="rerun-drc-btn" class="btn-secondary">Re-run DRC</button>
+            </div>
+            <div id="drc-summary-box" class="status-box"></div>
+          </div>
+          <div id="drc-detail-box" class="section-card" hidden></div>
+          <div id="drc-issue-list" class="issue-list"></div>
+          <details class="section-card" open>
+            <summary>Rules not checked by built-in DRC</summary>
+            <ul id="drc-unsupported-list" class="bullet-list"></ul>
+          </details>
+        </section>
+
+        <!-- Tab 4: Compile & Autoroute -->
         <section id="tab-route" class="tab-body" role="tabpanel" hidden>
+          <div id="compile-card" class="section-card" hidden>
+            <h3>Compile schematic to KiCad 9 PCB</h3>
+            <p id="compile-hint" class="hint">
+              Generate a 2-layer KiCad 9 <code>.kicad_pcb</code> + <code>.kicad_pro</code> from the verified schematic,
+              footprints, and RF antenna keepout zone.
+            </p>
+            <button type="button" id="compile-pcb-btn" class="btn-primary full-btn">Compile schematic → PCB</button>
+          </div>
+
           <div class="section-card">
             <h3>Autorouter engine</h3>
             <p class="hint">
@@ -153,22 +287,7 @@
           </div>
         </section>
 
-        <section id="tab-drc" class="tab-body" role="tabpanel" hidden>
-          <div class="section-card">
-            <div class="card-head">
-              <h3>Design Rule Check</h3>
-              <button type="button" id="rerun-drc-btn" class="btn-secondary">Re-run DRC</button>
-            </div>
-            <div id="drc-summary-box" class="status-box"></div>
-          </div>
-          <div id="drc-detail-box" class="section-card" hidden></div>
-          <div id="drc-issue-list" class="issue-list"></div>
-          <details class="section-card" open>
-            <summary>Rules not checked by built-in DRC</summary>
-            <ul id="drc-unsupported-list" class="bullet-list"></ul>
-          </details>
-        </section>
-
+        <!-- Tab 5: Export -->
         <section id="tab-export" class="tab-body" role="tabpanel" hidden>
           <div class="section-card">
             <h3>Board &amp; fabrication files</h3>
@@ -224,7 +343,7 @@
     </div>
 
     <div id="toast" class="toast" role="status" hidden></div>
-    <noscript>BoardLab requires JavaScript and WebAssembly to inspect, route, and verify PCBs in the browser.</noscript>
+    <noscript>BoardLab requires JavaScript and WebAssembly to design, verify, and route PCBs in the browser.</noscript>
     <script type="module" src="./src/app.js"></script>
   </body>
 </html>

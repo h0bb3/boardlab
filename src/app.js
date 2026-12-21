@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// BoardLab main browser application controller.
+// BoardLab main browser application controller (Steps 1 & 2).
 
 import { activity, createBridge, relayUrl } from './api/bridge.js';
 import { createCommands, triggerDownload } from './api/commands.js';
 import { DEMO_BOARDS, TOOLS } from './api/schema.js';
 import { createDesigner } from './demo/designer.js';
-import { explainDrcIssue, explainDrcSummary, fmtMm } from './doc/explain.js';
+import { explainDrcSummary, fmtMm } from './doc/explain.js';
 import { createStore } from './doc/state.js';
+import { explainErcSummary } from './eda/erc.js';
+import { estimateProjectCost, searchParts } from './eda/library.js';
 import { createRouterClient } from './router/client.js';
 import { toggleTheme } from './theme.js';
 import { createBoard2D } from './view/board2d.js';
+import { createSchematic2D } from './view/schematic2d.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -26,6 +29,8 @@ const isTestMode = params.has('test');
 const store = createStore();
 const routerClient = createRouterClient();
 let activeTab = 'designer';
+let partQuery = '';
+let partCategory = '';
 let toastTimer = null;
 let activityTimer = null;
 
@@ -41,7 +46,9 @@ function showToast(msg) {
 
 const board2d = createBoard2D($('board-canvas'), {
   onHover([x, y]) {
-    $('coords-pill').textContent = `${x.toFixed(2)}, ${y.toFixed(2)} mm`;
+    if (store.state.viewMode === 'pcb') {
+      $('coords-pill').textContent = `${x.toFixed(2)}, ${y.toFixed(2)} mm`;
+    }
   },
   onSelect(hit) {
     store.setSelection(hit);
@@ -58,7 +65,26 @@ const board2d = createBoard2D($('board-canvas'), {
   },
 });
 
-const commands = createCommands({ store, routerClient, board2d });
+const schematic2d = createSchematic2D($('schematic-canvas'), {
+  onHover([gx, gy]) {
+    if (store.state.viewMode !== 'pcb') {
+      $('coords-pill').textContent = `grid ${gx.toFixed(1)}, ${gy.toFixed(1)}`;
+    }
+  },
+  onSelect(hit) {
+    store.setSelection(hit);
+    if (hit?.kind === 'erc_issue') {
+      store.setView({ focus_issue: hit.id, highlight_net: hit.net || '' });
+    } else if (hit?.kind === 'symbol') {
+      store.setView({ highlight_component: hit.ref, focus_issue: '' });
+    } else if (!hit) {
+      store.setView({ highlight_net: '', highlight_component: '', focus_issue: '' });
+    }
+    schematic2d.setData(store.currentProject(), store.state.viewMode, store.state.view, hit);
+  },
+});
+
+const commands = createCommands({ store, routerClient, board2d, schematic2d });
 const designer = createDesigner({ store, commands });
 
 const bridge = createBridge({
@@ -94,7 +120,7 @@ window.boardlab = {
   disconnectBridge: () => bridge.disconnect(),
 };
 
-// Populate demo selector
+// Populate project/demo selector
 const demoSelect = $('demo-select');
 for (const d of DEMO_BOARDS) {
   const opt = document.createElement('option');
@@ -109,7 +135,7 @@ function switchTab(tab) {
   document.querySelectorAll('.panel-tabs [role="tab"]').forEach((btn) => {
     btn.setAttribute('aria-selected', String(btn.dataset.tab === tab));
   });
-  for (const name of ['designer', 'route', 'drc', 'export']) {
+  for (const name of ['designer', 'parts', 'checks', 'route', 'export']) {
     $(`tab-${name}`).hidden = name !== tab;
   }
 }
@@ -138,15 +164,112 @@ function renderBridgeState(b = bridge.state()) {
   }
 }
 
+function renderPartsTab(proj, s) {
+  const emptyCard = $('parts-empty-card');
+  const content = $('parts-project-content');
+  if (!proj) {
+    emptyCard.hidden = false;
+    content.hidden = true;
+    return;
+  }
+  emptyCard.hidden = true;
+  content.hidden = false;
+
+  // USB-C / USB-A live toggle
+  const usbVal = proj.requirements?.usb_connector?.value || 'USB-C';
+  $('swap-usbc-btn').setAttribute('aria-pressed', String(usbVal === 'USB-C'));
+  $('swap-usba-btn').setAttribute('aria-pressed', String(usbVal === 'USB-A'));
+  $('swap-usbc-btn').disabled = s.busy;
+  $('swap-usba-btn').disabled = s.busy;
+
+  // Requirements list (confirmed / assumed / open)
+  const reqs = Object.values(proj.requirements || {});
+  $('req-list').innerHTML = reqs
+    .map(
+      (r) =>
+        `<div class="req-row"><div class="req-row-main"><strong>${escapeHtml(r.label)}: ${escapeHtml(
+          r.value || 'Unanswered'
+        )}</strong><span>${escapeHtml(r.note)}</span></div>` +
+        `<span class="req-badge ${escapeHtml(r.status)}">${escapeHtml(r.status)}</span></div>`
+    )
+    .join('');
+
+  // Latest impact banner
+  const impBox = $('impact-box');
+  if (s.lastImpact?.summary) {
+    impBox.hidden = false;
+    impBox.textContent = s.lastImpact.summary;
+  } else {
+    impBox.hidden = true;
+  }
+
+  // Catalog search results (read-only LCSC/JLCPCB)
+  const res = searchParts({ query: partQuery, category: partCategory, quantity: s.costQty, limit: 12 });
+  const symbols = proj.schematic?.symbols || [];
+  $('catalog-list').innerHTML = res.parts.length
+    ? res.parts
+        .map((p) => {
+          // Find compatible symbol ref(s) in current schematic to offer 1-click Bind
+          const matchSym =
+            symbols.find((sy) => sy.symbol_id === p.symbol_id) ||
+            (p.category === 'usb_connector' ? symbols.find((sy) => sy.ref === 'J1') : null);
+          const isBound = matchSym && matchSym.part_id === p.id;
+          const bindBtn = matchSym
+            ? `<button type="button" class="mini-btn" data-bind-ref="${escapeHtml(matchSym.ref)}" data-bind-part="${escapeHtml(
+                p.id
+              )}" ${isBound || s.busy ? 'disabled' : ''}>${isBound ? `Bound (${matchSym.ref})` : `Bind → ${matchSym.ref}`}</button>`
+            : '';
+          return (
+            `<div class="part-card">` +
+            `<div class="part-head"><strong>${escapeHtml(p.mpn)} <span class="mono">(${escapeHtml(p.lcsc)})</span></strong>` +
+            `<span class="jlc-tag ${p.jlc_type === 'Extended' ? 'extended' : ''}">${escapeHtml(p.jlc_type)}</span></div>` +
+            `<div class="part-meta"><span>${escapeHtml(p.title)}</span></div>` +
+            `<div class="part-meta"><span class="mono">$${p.unit_price_at_qty_usd.toFixed(3)} ea · Stock ${p.stock.toLocaleString()}</span>` +
+            `<div style="display:flex;gap:5px;align-items:center"><a href="${escapeHtml(
+              p.datasheet_url
+            )}" target="_blank" rel="noopener">LCSC</a>${bindBtn}</div></div>` +
+            `</div>`
+          );
+        })
+        .join('')
+    : '<p class="hint">No matching catalog entries.</p>';
+
+  // Quantity buttons & BOM cost breakdown
+  document.querySelectorAll('[data-qty]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', String(Number(btn.dataset.qty) === s.costQty));
+  });
+  const cost = estimateProjectCost(proj, s.costQty);
+  $('cost-summary-strip').innerHTML =
+    `<div class="kpi"><strong>$${cost.bom_per_board_usd.toFixed(2)}</strong><span>BOM / board</span></div>` +
+    `<div class="kpi"><strong>$${cost.pcb_bare_batch_usd.toFixed(2)}</strong><span>PCB (${cost.quantity}×)</span></div>` +
+    `<div class="kpi"><strong>$${cost.total_batch_usd.toFixed(2)}</strong><span>Est. batch</span></div>` +
+    `<div class="kpi"><strong>${cost.basic_part_lines}/${cost.extended_part_lines}</strong><span>Basic/Ext</span></div>`;
+
+  $('bom-list').innerHTML = cost.bom_lines
+    .map(
+      (line) =>
+        `<div class="bom-row"><div class="bom-row-left"><strong>${escapeHtml(
+          line.refs.join(', ')
+        )} · ${escapeHtml(line.mpn)} <span class="mono">(${escapeHtml(line.lcsc)})</span></strong>` +
+        `<span>${escapeHtml(line.jlc_type)} · ${line.total_qty} pcs @ $${line.unit_usd.toFixed(3)}</span></div>` +
+        `<strong class="mono">$${line.batch_usd.toFixed(2)}</strong></div>`
+    )
+    .join('');
+
+  $('cost-disclaimer').textContent = `${cost.extended_feeder_note} ${cost.cost_disclaimer}`;
+}
+
 function renderAll() {
   const s = store.state;
+  const rev = store.currentRev();
+  const proj = store.currentProject();
   const cur = store.current();
   const act = store.active('active');
 
-  // Header
+  // Header selector sync
   const matchingDemo = DEMO_BOARDS.find((d) => d.id === s.demoId);
   let customOpt = demoSelect.querySelector('option[value="__custom__"]');
-  if (cur && (!matchingDemo || cur.filename !== matchingDemo.filename)) {
+  if (cur && !proj && (!matchingDemo || cur.filename !== matchingDemo.filename)) {
     if (!customOpt) {
       customOpt = document.createElement('option');
       customOpt.value = '__custom__';
@@ -158,11 +281,12 @@ function renderAll() {
     if (customOpt) customOpt.remove();
     demoSelect.value = s.demoId;
   }
-  $('rev-pill').textContent = cur
+
+  $('rev-pill').textContent = rev
     ? s.proposal
-      ? `Rev ${cur.revision} → Preview`
-      : `Rev ${cur.revision}`
-    : 'No board';
+      ? `Rev ${rev.revision} → Preview`
+      : `Rev ${rev.revision}`
+    : 'No project';
   $('undo-btn').disabled = s.cursor <= 0 || s.busy;
   $('redo-btn').disabled = s.cursor + 1 >= s.history.length || s.busy;
 
@@ -170,22 +294,61 @@ function renderAll() {
   $('busy-overlay').hidden = !s.busy;
   $('busy-text').textContent = s.busyLabel || 'Working…';
 
-  // Layer chips
+  // Canvas mode visibility (Blocks / Schematic vs PCB)
+  const isPcbMode = s.viewMode === 'pcb';
+  $('schematic-canvas').hidden = isPcbMode;
+  $('board-canvas').hidden = !isPcbMode;
+  $('pcb-layer-chips').hidden = !isPcbMode;
+
+  document.querySelectorAll('[data-mode]').forEach((btn) => {
+    const m = btn.dataset.mode;
+    btn.setAttribute('aria-pressed', String(s.viewMode === m));
+    if ((m === 'blocks' || m === 'schematic') && !proj) btn.disabled = true;
+    else if (m === 'pcb' && !act) btn.disabled = true;
+    else btn.disabled = false;
+  });
+
+  // Schematic / Blocks status chip
+  const schChip = $('sch-status-chip');
+  if (!isPcbMode && proj) {
+    const erc = proj.erc;
+    schChip.hidden = false;
+    schChip.className = `meta-chip ${erc?.error_count > 0 ? 'err' : erc?.warning_count > 0 ? 'warn' : ''}`;
+    schChip.textContent = erc?.passed
+      ? `${proj.requirements.usb_connector?.value || 'PCB'} · ERC PASS`
+      : `ERC: ${erc?.error_count ?? 0} err`;
+  } else {
+    schChip.hidden = true;
+  }
+
+  // Layer chips (PCB mode)
   document.querySelectorAll('[data-layer]').forEach((btn) => {
     const k = btn.dataset.layer;
     btn.setAttribute('aria-pressed', String(s.view[k] !== false));
   });
 
+  // Ensure active canvas matches size on mode switch
+  requestAnimationFrame(() => {
+    if (isPcbMode) board2d.resize();
+    else schematic2d.resize();
+  });
+
+  // Stale PCB banner
+  const showStale = !!(proj && proj.stale?.pcb && cur && !s.proposal);
+  $('stale-banner').hidden = !showStale;
+
   // Selection pill
   $('selection-pill').textContent = s.selection
     ? `${s.selection.label} ("this")`
-    : act
+    : isPcbMode && act
       ? `${act.inspect.design_name} · tap any pad, trace, via, or DRC ring`
-      : 'No board loaded';
+      : proj
+        ? `${proj.meta.name} (${s.viewMode}) · tap any block, symbol, or ERC ring`
+        : 'No project loaded';
 
   // Proposal banner + Route tab card
   const prop = s.proposal;
-  $('proposal-banner').hidden = !prop;
+  $('proposal-banner').hidden = !prop || !isPcbMode;
   $('proposal-card').hidden = !prop;
   if (prop) {
     const d = prop.diff;
@@ -201,14 +364,22 @@ function renderAll() {
       `<p class="hint" style="margin-top:8px">SHA-256: <code>${escapeHtml(prop.sha256.slice(0, 16))}…</code></p>`;
   }
 
-  // KPI strip in Designer tab
-  if (act) {
+  // KPI strip in Designer tab (adapts smoothly to Blocks/Schematic vs PCB!)
+  if (isPcbMode && act) {
     const st = act.inspect.stats;
     $('board-kpi-strip').innerHTML =
       `<div class="kpi"><strong>${st.open_connections}</strong><span>Open</span></div>` +
       `<div class="kpi"><strong>${st.total_vias}</strong><span>Vias</span></div>` +
       `<div class="kpi"><strong>${Math.round(st.total_length_mm)}</strong><span>mm copper</span></div>` +
       `<div class="kpi"><strong>${act.drc.error_count}/${act.drc.warning_count}</strong><span>DRC e/w</span></div>`;
+  } else if (proj) {
+    const cost5 = estimateProjectCost(proj, s.costQty);
+    const erc = proj.erc || { error_count: 0, warning_count: 0 };
+    $('board-kpi-strip').innerHTML =
+      `<div class="kpi"><strong>${proj.schematic.symbols.length}</strong><span>Parts</span></div>` +
+      `<div class="kpi"><strong>${proj.schematic.nets.length}</strong><span>Nets</span></div>` +
+      `<div class="kpi"><strong>${erc.error_count}/${erc.warning_count}</strong><span>ERC e/w</span></div>` +
+      `<div class="kpi"><strong>$${cost5.bom_per_board_usd.toFixed(2)}</strong><span>BOM/ea</span></div>`;
   } else {
     $('board-kpi-strip').innerHTML = '';
   }
@@ -237,51 +408,85 @@ function renderAll() {
   gBtn.textContent = `${next.label} →`;
   gBtn.disabled = s.busy;
 
-  // Route engine controls
-  $('eng-wasm').setAttribute('aria-pressed', String(s.enginePref === 'wasm'));
-  $('eng-server').setAttribute('aria-pressed', String(s.enginePref === 'server'));
-  $('server-consent-box').hidden = s.enginePref !== 'server';
-  $('server-consent-chk').checked = s.serverConsent;
-  $('server-status-note').textContent = s.serverAvailable
-    ? 'Native multi-threaded server router detected on this host.'
-    : 'Server fallback endpoint not detected on this host — browser WASM remains available offline.';
-  $('run-route-btn').disabled =
-    s.busy || !cur || (s.enginePref === 'server' && (!s.serverConsent || !s.serverAvailable));
+  // Parts tab
+  renderPartsTab(proj, s);
 
-  // DRC tab
-  const drcBadge = $('drc-tab-badge');
+  // Checks tab (ERC + DRC unified)
+  const erc = proj?.erc || null;
+  const ercErrs = erc?.error_count ?? 0;
+  const ercWarns = erc?.warning_count ?? 0;
+  const drcErrs = act?.drc?.error_count ?? 0;
+  const drcWarns = act?.drc?.warning_count ?? 0;
+  const totalIssues = ercErrs + ercWarns + drcErrs + drcWarns;
+  const checksBadge = $('checks-tab-badge');
+  checksBadge.hidden = totalIssues === 0;
+  checksBadge.textContent = String(totalIssues);
+  checksBadge.classList.toggle('err', ercErrs + drcErrs > 0);
+
+  $('erc-section').hidden = !proj;
+  if (proj && erc) {
+    const ercSum = $('erc-summary-box');
+    ercSum.className = `status-box ${erc.error_count > 0 ? 'err' : erc.warning_count > 0 ? 'warn' : ''}`;
+    ercSum.textContent = explainErcSummary(erc);
+    const hasUartConflict = erc.issues.some((i) => i.code === 'output_conflict' && /UART/i.test(i.net || ''));
+    $('fix-uart-btn').hidden = !hasUartConflict;
+    $('fix-uart-btn').disabled = s.busy;
+
+    $('erc-issue-list').innerHTML = erc.issues.length
+      ? erc.issues
+          .map(
+            (iss) =>
+              `<button type="button" class="issue-row ${iss.severity}" data-erc-id="${escapeHtml(
+                iss.id
+              )}"><strong>${escapeHtml(iss.id)} · ${escapeHtml(iss.title)}</strong><small>${escapeHtml(
+                iss.rule
+              )}${iss.net ? ` · net ${escapeHtml(iss.net)}` : ''}</small></button>`
+          )
+          .join('')
+      : `<div class="section-card"><p class="hint" style="margin:0">Zero errors and zero warnings reported by schematic ERC.</p></div>`;
+
+    const ercDetailBox = $('erc-detail-box');
+    if (s.selectedIssueDetail?.kind === 'erc') {
+      const d = s.selectedIssueDetail;
+      ercDetailBox.hidden = false;
+      ercDetailBox.innerHTML =
+        `<h3>${escapeHtml(d.id)} · ${escapeHtml(d.title)}</h3>` +
+        `<p class="hint" style="margin-bottom:6px">${escapeHtml(d.explanation)}</p>` +
+        `<p class="hint" style="margin:0"><strong>Next:</strong> ${escapeHtml(d.recommended_action)}</p>`;
+    } else {
+      ercDetailBox.hidden = true;
+    }
+
+    $('erc-unsupported-list').innerHTML = (erc.unsupported_rules || [])
+      .map((u) => `<li>${escapeHtml(u)}</li>`)
+      .join('');
+  }
+
   if (act) {
-    const total = act.drc.error_count + act.drc.warning_count;
-    drcBadge.hidden = total === 0;
-    drcBadge.textContent = String(total);
-    drcBadge.classList.toggle('err', act.drc.error_count > 0);
-
     const sumBox = $('drc-summary-box');
     sumBox.className = `status-box ${act.drc.error_count > 0 ? 'err' : act.drc.warning_count > 0 ? 'warn' : ''}`;
     sumBox.textContent = explainDrcSummary(act.drc);
 
     const list = $('drc-issue-list');
-    if (act.drc.issues.length === 0) {
-      list.innerHTML = `<div class="section-card"><p class="hint" style="margin:0">Zero errors and zero warnings reported by the built-in DRC checker.</p></div>`;
-    } else {
-      list.innerHTML = act.drc.issues
-        .slice(0, 60)
-        .map((iss) => {
-          const loc = Array.isArray(iss.location_mm)
-            ? `(${iss.location_mm[0].toFixed(1)}, ${iss.location_mm[1].toFixed(1)}) mm`
-            : '';
-          return `<button type="button" class="issue-row ${iss.severity}" data-issue-id="${escapeHtml(
-            iss.id
-          )}"><strong>${escapeHtml(iss.id)} · ${escapeHtml(iss.title)}</strong><small>${escapeHtml(
-            iss.rule
-          )} ${escapeHtml(loc)}</small></button>`;
-        })
-        .join('');
-    }
+    list.innerHTML = act.drc.issues.length
+      ? act.drc.issues
+          .slice(0, 60)
+          .map((iss) => {
+            const loc = Array.isArray(iss.location_mm)
+              ? `(${iss.location_mm[0].toFixed(1)}, ${iss.location_mm[1].toFixed(1)}) mm`
+              : '';
+            return `<button type="button" class="issue-row ${iss.severity}" data-issue-id="${escapeHtml(
+              iss.id
+            )}"><strong>${escapeHtml(iss.id)} · ${escapeHtml(iss.title)}</strong><small>${escapeHtml(
+              iss.rule
+            )} ${escapeHtml(loc)}</small></button>`;
+          })
+          .join('')
+      : `<div class="section-card"><p class="hint" style="margin:0">Zero errors and zero warnings reported by the built-in DRC checker.</p></div>`;
 
     const detailBox = $('drc-detail-box');
-    const detail = s.selectedIssueDetail;
-    if (detail) {
+    if (s.selectedIssueDetail && s.selectedIssueDetail.kind !== 'erc') {
+      const detail = s.selectedIssueDetail;
       detailBox.hidden = false;
       detailBox.innerHTML =
         `<h3>${escapeHtml(detail.id)} · ${escapeHtml(detail.title)}</h3>` +
@@ -295,23 +500,48 @@ function renderAll() {
       .map((u) => `<li>${escapeHtml(u)}</li>`)
       .join('');
   } else {
-    drcBadge.hidden = true;
     $('drc-detail-box').hidden = true;
-    $('drc-summary-box').textContent = 'Load a board to run DRC.';
+    $('drc-summary-box').className = 'status-box';
+    $('drc-summary-box').textContent = proj
+      ? 'Compile the verified schematic to PCB first to run physical DRC.'
+      : 'Load a board to run DRC.';
     $('drc-issue-list').innerHTML = '';
     $('drc-unsupported-list').innerHTML = '';
   }
 
-  // Export tab (exports approved current revision; refuses fab on Specctra .dsn)
+  // Route tab compile card + engine controls
+  $('compile-card').hidden = !proj;
+  if (proj) {
+    const canCompile = proj.erc?.passed;
+    $('compile-pcb-btn').disabled = s.busy || !canCompile;
+    $('compile-pcb-btn').textContent = cur ? 'Recompile schematic → KiCad 9 PCB' : 'Compile schematic → KiCad 9 PCB';
+    $('compile-hint').textContent = canCompile
+      ? `ERC passed (0 errors). Compiles ${proj.schematic.symbols.length} bound footprints, ${proj.schematic.nets.length} nets, and RF antenna keepouts into a 2-layer KiCad 9 PCB.`
+      : `Fix ${proj.erc?.error_count || 0} schematic ERC error(s) in Checks before compiling to PCB.`;
+  }
+  $('eng-wasm').setAttribute('aria-pressed', String(s.enginePref === 'wasm'));
+  $('eng-server').setAttribute('aria-pressed', String(s.enginePref === 'server'));
+  $('server-consent-box').hidden = s.enginePref !== 'server';
+  $('server-consent-chk').checked = s.serverConsent;
+  $('server-status-note').textContent = s.serverAvailable
+    ? 'Native multi-threaded server router detected on this host.'
+    : 'Server fallback endpoint not detected on this host — browser WASM remains available offline.';
+  $('run-route-btn').disabled =
+    s.busy || !cur || (s.enginePref === 'server' && (!s.serverConsent || !s.serverAvailable));
+
+  // Export tab
   const exportNotice = $('export-notice');
   const isDsn = cur?.format === 'dsn';
-  if (isDsn) {
+  if (!cur && proj) {
+    exportNotice.hidden = false;
+    exportNotice.textContent = 'Compile and autoroute the Zigbee schematic first to export KiCad board and Gerber/Excellon files.';
+  } else if (isDsn) {
     exportNotice.hidden = false;
     exportNotice.textContent =
       'Specctra .dsn routing produces a .ses session file. Import the .ses into KiCad (.kicad_pcb) before exporting Gerbers and drill files.';
   } else if (prop) {
     exportNotice.hidden = false;
-    exportNotice.textContent = `Export uses approved Revision ${cur.revision}. Apply your pending routing proposal first to export the routed copper.`;
+    exportNotice.textContent = `Export uses approved Revision ${rev.revision}. Apply your pending routing proposal first to export the routed copper.`;
   } else {
     exportNotice.hidden = true;
   }
@@ -337,14 +567,16 @@ function renderAll() {
     $('fab-notes').innerHTML = (m.notes || []).map((n) => `<li>${escapeHtml(n)}</li>`).join('');
   }
 
-  // Status bar (also shows selection & revision cleanly on mobile 390px)
+  // Status bar
   $('status-text').textContent = s.busy
     ? s.busyLabel
     : s.selection
-      ? `${s.selection.label} · Rev ${cur?.revision ?? 0}`
-      : act
-        ? `Rev ${cur?.revision ?? 0}${s.proposal ? '→Prev' : ''} · ${act.inspect.design_name} · ${act.inspect.stats.open_connections} open · ${act.inspect.stats.total_vias} vias`
-        : 'Ready';
+      ? `${s.selection.label} · Rev ${rev?.revision ?? 0}`
+      : isPcbMode && act
+        ? `Rev ${rev?.revision ?? 0}${s.proposal ? '→Prev' : ''} · ${act.inspect.design_name} · ${act.inspect.stats.open_connections} open · ${act.inspect.stats.total_vias} vias`
+        : proj
+          ? `Rev ${rev?.revision ?? 0} · ${proj.meta.name} · ${proj.requirements.usb_connector?.value || ''} · ERC ${proj.erc?.passed ? 'PASS' : `${proj.erc?.error_count} err`}`
+          : 'Ready';
   $('engine-badge').textContent = s.serverAvailable ? 'WASM + Server fallback' : 'WASM · offline ready';
 
   renderBridgeState();
@@ -420,12 +652,28 @@ $('agent-banner').addEventListener('click', renderConnectModal);
 $('theme-btn').addEventListener('click', () => {
   const next = toggleTheme();
   board2d.draw();
+  schematic2d.draw();
   showToast(`Theme switched to ${next}`);
 });
 
-$('fit-btn').addEventListener('click', () => board2d.fit());
-$('zoom-in-btn').addEventListener('click', () => board2d.zoomBy(1.25));
-$('zoom-out-btn').addEventListener('click', () => board2d.zoomBy(0.8));
+$('fit-btn').addEventListener('click', () => {
+  if (store.state.viewMode === 'pcb') board2d.fit();
+  else schematic2d.fit();
+});
+$('zoom-in-btn').addEventListener('click', () => {
+  if (store.state.viewMode === 'pcb') board2d.zoomBy(1.25);
+  else schematic2d.zoomBy(1.25);
+});
+$('zoom-out-btn').addEventListener('click', () => {
+  if (store.state.viewMode === 'pcb') board2d.zoomBy(0.8);
+  else schematic2d.zoomBy(0.8);
+});
+
+document.querySelectorAll('[data-mode]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    commands.run('set_view', { mode: btn.dataset.mode, fit: true });
+  });
+});
 
 document.querySelectorAll('[data-layer]').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -459,6 +707,67 @@ $('chat-form').addEventListener('submit', (e) => {
   designer.handleUserPrompt(val);
 });
 
+// Step 2 Parts & Requirements controls
+$('start-zigbee-btn').addEventListener('click', () => designer.stepStartZigbee());
+$('swap-usbc-btn').addEventListener('click', () => designer.stepSwapUsb('USB-C'));
+$('swap-usba-btn').addEventListener('click', () => designer.stepSwapUsb('USB-A'));
+
+$('part-search-input').addEventListener('input', (e) => {
+  partQuery = e.target.value;
+  renderAll();
+});
+$('part-cat-select').addEventListener('change', (e) => {
+  partCategory = e.target.value;
+  renderAll();
+});
+$('catalog-list').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-bind-ref]');
+  if (!btn) return;
+  const ref = btn.dataset.bindRef;
+  const part = btn.dataset.bindPart;
+  const res = await commands.run('bind_part', { ref, part });
+  if (res.ok) {
+    store.addMessage({
+      role: 'designer',
+      tool: 'bind_part',
+      badge: `Rev ${res.result.revision}`,
+      text: res.result.impact.summary,
+      trace: { call: 'bind_part', args: { ref, part }, impact: res.result.impact },
+    });
+    showToast(`Bound ${ref} → ${part}`);
+  } else {
+    showToast(res.error);
+  }
+});
+
+document.querySelectorAll('[data-qty]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    store.setCostQty(Number(btn.dataset.qty));
+  });
+});
+
+// Step 2 ERC & Compile controls
+$('rerun-erc-btn').addEventListener('click', async () => {
+  const res = await commands.run('check_schematic', {});
+  if (res.ok) showToast(`ERC: ${res.result.error_count} errors, ${res.result.warning_count} warnings`);
+});
+$('fix-uart-btn').addEventListener('click', () => designer.stepFixUart());
+$('erc-issue-list').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-erc-id]');
+  if (!btn) return;
+  const res = await commands.run('explain_issue', { issue_id: btn.dataset.ercId, focus: true });
+  if (res.ok) {
+    const exp = res.result;
+    store.state.selectedIssueDetail = exp;
+    store.notify();
+    showToast(`Focused ${exp.id}`);
+  }
+});
+
+$('compile-pcb-btn').addEventListener('click', () => designer.stepCompilePcb());
+$('banner-recompile-btn').addEventListener('click', () => designer.stepCompilePcb());
+
+// Step 1 Route, DRC & Export controls
 $('eng-wasm').addEventListener('click', () => {
   store.state.enginePref = 'wasm';
   store.notify();
@@ -487,9 +796,9 @@ $('run-route-btn').addEventListener('click', async () => {
 });
 
 const doApply = async () => {
-  const cur = store.current();
-  if (!cur || !store.state.proposal) return;
-  const res = await commands.run('apply_proposal', { base_revision: cur.revision });
+  const rev = store.currentRev();
+  if (!rev || !store.state.proposal) return;
+  const res = await commands.run('apply_proposal', { base_revision: rev.revision });
   if (res.ok) showToast(`Applied Revision ${res.result.revision}`);
   else showToast(res.error);
 };
@@ -506,6 +815,7 @@ $('card-discard-btn').addEventListener('click', doDiscard);
 $('rerun-drc-btn').addEventListener('click', async () => {
   const res = await commands.run('run_drc', { target: 'active' });
   if (res.ok) showToast(`DRC: ${res.result.error_count} errors, ${res.result.warning_count} warnings`);
+  else showToast(res.error);
 });
 
 $('drc-issue-list').addEventListener('click', async (e) => {
@@ -606,7 +916,7 @@ $('file-input').addEventListener('change', async (e) => {
 store.subscribe(renderAll);
 renderAll();
 
-// Startup: warm up WASM worker, check if server fallback is reachable, and load initial demo board
+// Startup: warm up WASM worker, check if server fallback is reachable, and start default workflow
 (async () => {
   try {
     const [warm, serverOk] = await Promise.all([
@@ -620,13 +930,13 @@ renderAll();
       bridge.connect();
     }
 
-    const startDemo = params.get('demo') || 'sonde_xilinx';
+    const startDemo = params.get('demo') || 'zigbee_dongle';
     if (!isTestMode || params.has('demo')) {
       store.addMessage({
         role: 'designer',
         text: `Welcome to BoardLab (WASM compiled in ${Math.round(
           warm.compileMs
-        )} ms). Let's walk through a real bench board — load, autoroute locally in WebAssembly, inspect DRC, and generate Gerbers + drill files.`,
+        )} ms). Design from requirements → block diagram → read-only LCSC/JLCPCB parts → schematic + ERC → real 2-layer KiCad PCB → local WebAssembly autorouting → Gerbers.`,
       });
       await designer.stepLoad(startDemo);
     } else {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Interactive AI Designer walkthrough & command interpreter for BoardLab Step 1.
+// Interactive AI Designer walkthrough & command interpreter for BoardLab (Steps 1 & 2).
 // Runs REAL commands through commands.run() — zero faked numbers or canned results.
 
 import { DEMO_BOARDS } from '../api/schema.js';
@@ -11,51 +11,270 @@ export function createDesigner({ store, commands }) {
   }
 
   function guidedNextPrompt() {
+    const proj = store.currentProject();
     const cur = store.current();
     const prop = store.state.proposal;
+
+    // --- Step 2 Zigbee Dongle guided flow ---
+    if (proj) {
+      const erc = proj.erc;
+      const hasUartConflict =
+        erc &&
+        erc.issues.some((i) => i.code === 'output_conflict' && /UART/i.test(i.net || ''));
+
+      if (store.state.viewMode === 'blocks' && !cur && hasUartConflict && store.state.demoStep < 2) {
+        return {
+          label: '2. Inspect schematic & run ERC',
+          action: () => stepCheckErc(),
+        };
+      }
+      if (hasUartConflict) {
+        return {
+          label: '3. Fix UART TX↔TX conflict (1-step undoable)',
+          action: () => stepFixUart(),
+        };
+      }
+      if (!cur || proj.stale?.pcb) {
+        return {
+          label: cur ? 'Recompile updated schematic to PCB' : '4. Compile schematic → KiCad 9 PCB',
+          action: () => stepCompilePcb(),
+        };
+      }
+      if (prop) {
+        if (store.state.demoStep < 7) {
+          return {
+            label: '6. Run DRC & apply routed PCB',
+            action: () => stepDrcAndApply(),
+          };
+        }
+        return {
+          label: `Apply proposal as Rev ${cur.revision + 1}`,
+          action: () => stepApply(),
+        };
+      }
+      if (cur.inspect.stats.open_connections > 0) {
+        return {
+          label: '5. Autoroute Zigbee PCB locally in WASM',
+          action: () => stepRoute(store.state.enginePref),
+        };
+      }
+      if (!store.state.fabCache) {
+        return {
+          label: '7. Export RS-274X Gerbers & drill file',
+          action: () => stepFab(),
+        };
+      }
+      const altUsb = proj.requirements?.usb_connector?.value === 'USB-C' ? 'USB-A' : 'USB-C';
+      return {
+        label: `Try live swap: ${proj.requirements?.usb_connector?.value} → ${altUsb}`,
+        action: () => stepSwapUsb(altUsb),
+      };
+    }
+
+    // --- Step 1 standalone KiCad / Specctra DSN flow ---
     if (!cur) {
       return {
-        label: `1. Load ${demoTitle(store.state.demoId).split(' (')[0]}`,
-        prompt: `Load the ${store.state.demoId} demo board and summarize it.`,
-        action: () => stepLoad(store.state.demoId),
+        label: '1. Start "I want a Zigbee dongle"',
+        action: () => stepStartZigbee(),
       };
     }
     if (prop) {
       if (store.state.demoStep < 3) {
         return {
           label: '3. Run DRC & explain results',
-          prompt: 'Run DRC on the proposal and explain any warnings or unchecked rules.',
           action: () => stepDrc('proposal'),
         };
       }
       return {
         label: `4. Apply proposal as Rev ${cur.revision + 1}`,
-        prompt: `Apply the routing proposal onto revision ${cur.revision}.`,
         action: () => stepApply(),
       };
     }
     if (cur.revision === 1 && cur.inspect.stats.open_connections > 0) {
       return {
         label: '2. Autoroute locally in WASM',
-        prompt: 'Autoroute this board locally in WebAssembly and show the diff.',
         action: () => stepRoute(store.state.enginePref),
       };
     }
     if (!store.state.fabCache) {
       return {
         label: '5. Export Gerbers & Excellon drill',
-        prompt: 'Generate RS-274X Gerbers and the Excellon drill file for this revision.',
         action: () => stepFab(),
       };
     }
     return {
-      label: 'Try another bench board',
-      prompt: 'Switch to ECC83 to see how copper pours affect DRC warnings.',
-      action: () => stepLoad(store.state.demoId === 'ecc83' ? 'pic_programmer' : 'ecc83'),
+      label: 'Try Zigbee 3.0 Dongle (Step 2 workflow)',
+      action: () => stepStartZigbee(),
     };
   }
 
+  async function stepStartZigbee({ usbConnector = 'USB-C', injectUartConflict = true } = {}) {
+    store.state.demoId = 'zigbee_dongle';
+    store.state.demoStep = 1;
+    store.addMessage({
+      role: 'user',
+      text: 'I want a Zigbee dongle.',
+    });
+    const res = await commands.run('load_project', {
+      preset: 'zigbee_dongle',
+      usb_connector: usbConnector,
+      inject_uart_conflict: injectUartConflict,
+    });
+    if (!res.ok) {
+      store.addMessage({ role: 'designer', text: `Could not create project: ${res.error}`, tool: 'load_project' });
+      return res;
+    }
+    const st = res.result.status;
+    store.addMessage({
+      role: 'designer',
+      tool: 'load_project · project_status',
+      badge: `Rev ${res.result.revision} · ${st.blocks.length} blocks`,
+      text:
+        `Drafted ${st.name} (${st.board_mm.width} × ${st.board_mm.height} mm, 2-layer): ` +
+        `${st.requirements.confirmed.length} confirmed requirements, ${st.requirements.assumed.length} assumed defaults, and ` +
+        `${st.requirements.open.length} open question (${st.requirements.open[0]?.label || 'none'}). ` +
+        `Bound ${st.schematic.symbol_count} curated LCSC/JLCPCB parts (~$${st.cost_5x_usd.bom_per_board_usd.toFixed(2)}/board BOM at qty 5; read-only). ` +
+        `Try toggling USB-C ↔ USB-A in Parts or inspect the Schematic + ERC next.`,
+      trace: {
+        call: 'load_project',
+        requirements: {
+          confirmed: st.requirements.confirmed.map((r) => `${r.key}=${r.value}`),
+          assumed: st.requirements.assumed.map((r) => `${r.key}=${r.value}`),
+          open: st.requirements.open.map((r) => r.key),
+        },
+        cost_5x_usd: st.cost_5x_usd,
+      },
+    });
+    return res;
+  }
+
+  async function stepSwapUsb(targetUsb) {
+    store.addMessage({
+      role: 'user',
+      text: `Switch the USB connector requirement to ${targetUsb} and show me the exact impact.`,
+    });
+    const res = await commands.run('set_requirement', {
+      key: 'usb_connector',
+      value: targetUsb,
+      status: 'confirmed',
+    });
+    if (!res.ok) {
+      store.addMessage({ role: 'designer', text: `Requirement update failed: ${res.error}`, tool: 'set_requirement' });
+      return res;
+    }
+    const imp = res.result.impact;
+    store.addMessage({
+      role: 'designer',
+      tool: 'set_requirement',
+      badge: `Rev ${res.result.revision} · ${targetUsb}`,
+      text: imp.summary,
+      trace: { call: 'set_requirement', args: { key: 'usb_connector', value: targetUsb }, impact: imp },
+    });
+    return res;
+  }
+
+  async function stepCheckErc() {
+    store.state.demoStep = 2;
+    store.addMessage({
+      role: 'user',
+      text: 'Open the schematic and run Electrical Rules Check (ERC).',
+    });
+    await commands.run('set_view', { mode: 'schematic', fit: true });
+    const res = await commands.run('check_schematic', {});
+    if (!res.ok) {
+      store.addMessage({ role: 'designer', text: `ERC failed: ${res.error}`, tool: 'check_schematic' });
+      return res;
+    }
+    const erc = res.result;
+    let extra = '';
+    if (erc.issues.length > 0) {
+      const exp = await commands.run('explain_issue', { issue_id: erc.issues[0].id, focus: true });
+      if (exp.ok && exp.result?.explanation) {
+        extra = ` Highlighted ${exp.result.id}: ${exp.result.explanation} Fix: ${exp.result.recommended_action}`;
+      }
+    }
+    store.addMessage({
+      role: 'designer',
+      tool: 'check_schematic · explain_issue',
+      badge: erc.passed ? 'ERC PASS' : `ERC ${erc.error_count} err · ${erc.warning_count} warn`,
+      text: `${erc.summary}${extra}`,
+      trace: {
+        call: 'check_schematic',
+        passed: erc.passed,
+        issues: erc.issues.map((i) => ({ id: i.id, code: i.code, title: i.title })),
+        unsupported_rules: erc.unsupported_rules,
+      },
+    });
+    return res;
+  }
+
+  async function stepFixUart() {
+    store.state.demoStep = 3;
+    store.addMessage({
+      role: 'user',
+      text: 'Fix the UART TX↔TX / RX↔RX wiring mistake in one undoable step and re-verify ERC.',
+    });
+    const res = await commands.run('connect_pins', {
+      wires: [
+        { net: 'UART_HOST_TX', pins: ['U1.5', 'U3.4'], replace: true },
+        { net: 'UART_HOST_RX', pins: ['U3.3', 'U1.6'], replace: true },
+      ],
+    });
+    if (!res.ok) {
+      store.addMessage({ role: 'designer', text: `Fix failed: ${res.error}`, tool: 'connect_pins' });
+      return res;
+    }
+    await commands.run('set_view', { mode: 'schematic', focus_issue: '', highlight_net: 'UART_HOST_TX', fit: true });
+    const erc = res.result.erc;
+    store.addMessage({
+      role: 'designer',
+      tool: 'connect_pins',
+      badge: `Rev ${res.result.revision} · ERC ${erc.passed ? 'PASS' : `${erc.error_count} err`}`,
+      text:
+        `Crossed CP2102N TXD (U1.5) → Zigbee RXD (U3.4) and Zigbee TXD (U3.3) → CP2102N RXD (U1.6) in Revision ${res.result.revision} (undoable in 1 step). ` +
+        `${res.result.erc_summary} Ready to compile to a 2-layer KiCad 9 PCB.`,
+      trace: {
+        call: 'connect_pins',
+        revision: res.result.revision,
+        erc: { passed: erc.passed, errors: erc.error_count, warnings: erc.warning_count },
+      },
+    });
+    return res;
+  }
+
+  async function stepCompilePcb() {
+    store.state.demoStep = 4;
+    store.addMessage({
+      role: 'user',
+      text: 'Compile the verified schematic and RF antenna keepout into a real 2-layer KiCad PCB.',
+    });
+    const res = await commands.run('compile_to_pcb', {});
+    if (!res.ok) {
+      store.addMessage({ role: 'designer', text: `Compilation blocked: ${res.error}`, tool: 'compile_to_pcb' });
+      return res;
+    }
+    const r = res.result;
+    store.addMessage({
+      role: 'designer',
+      tool: 'compile_to_pcb',
+      badge: `Rev ${r.revision} · ${r.compile_summary.footprints} parts`,
+      text:
+        `Compiled ${r.filename} + ${r.pro_filename} (${r.compile_summary.board_mm.width} × ${r.compile_summary.board_mm.height} mm, ` +
+        `${r.compile_summary.footprints} footprints, ${r.compile_summary.nets} nets, ${r.compile_summary.keepout_zones} RF antenna keepout zone) in ${r.ms} ms. ` +
+        `${r.board.stats.open_connections} open connections are ready to autoroute locally in WebAssembly.`,
+      trace: { call: 'compile_to_pcb', summary: r.compile_summary, stats: r.board.stats },
+    });
+    return res;
+  }
+
+  async function stepDrcAndApply() {
+    await stepDrc('proposal');
+    store.state.demoStep = 7;
+    return stepApply();
+  }
+
   async function stepLoad(demoId) {
+    if (demoId === 'zigbee_dongle') return stepStartZigbee();
     store.state.demoId = demoId;
     store.state.demoStep = 1;
     store.addMessage({
@@ -79,7 +298,7 @@ export function createDesigner({ store, commands }) {
   }
 
   async function stepRoute(engine = 'wasm') {
-    store.state.demoStep = 2;
+    store.state.demoStep = 5;
     const label = engine === 'server' ? 'native multi-threaded server router' : 'local WebAssembly router';
     store.addMessage({
       role: 'user',
@@ -117,7 +336,7 @@ export function createDesigner({ store, commands }) {
   }
 
   async function stepDrc(target = 'active') {
-    store.state.demoStep = 3;
+    store.state.demoStep = 6;
     store.addMessage({
       role: 'user',
       text: 'Run DRC and explain any errors, warnings, and rules not covered.',
@@ -153,14 +372,14 @@ export function createDesigner({ store, commands }) {
   }
 
   async function stepApply() {
-    const cur = store.current();
-    if (!cur || !store.state.proposal) return;
-    store.state.demoStep = 4;
+    const rev = store.currentRev();
+    if (!rev || !store.state.proposal) return;
+    store.state.demoStep = 7;
     store.addMessage({
       role: 'user',
-      text: `Looks good — apply the proposal on top of revision ${cur.revision}.`,
+      text: `Looks good — apply the proposal on top of revision ${rev.revision}.`,
     });
-    const res = await commands.run('apply_proposal', { base_revision: cur.revision });
+    const res = await commands.run('apply_proposal', { base_revision: rev.revision });
     if (!res.ok) {
       store.addMessage({ role: 'designer', text: `Could not apply proposal: ${res.error}`, tool: 'apply_proposal' });
       return res;
@@ -171,13 +390,13 @@ export function createDesigner({ store, commands }) {
       tool: 'apply_proposal',
       badge: `Rev ${r.revision}`,
       text: `Applied as Revision ${r.revision} (undoable in one step). ${r.drc_summary} You can now export the routed board or generate RS-274X Gerbers + Excellon drill files.`,
-      trace: { call: 'apply_proposal', args: { base_revision: cur.revision }, revision: r.revision },
+      trace: { call: 'apply_proposal', args: { base_revision: rev.revision }, revision: r.revision },
     });
     return res;
   }
 
   async function stepFab() {
-    store.state.demoStep = 5;
+    store.state.demoStep = 8;
     store.addMessage({
       role: 'user',
       text: 'Generate Gerber copper, mask, outline, and Excellon drill files for this board.',
@@ -203,13 +422,69 @@ export function createDesigner({ store, commands }) {
   }
 
   /**
-   * Handles a plain-English user prompt in the Designer chat bar by mapping it to real MCP commands.
+   * Handles plain-English user prompts by invoking real BoardLab MCP commands.
    */
   async function handleUserPrompt(raw) {
     const q = String(raw || '').trim();
     if (!q) return;
     const low = q.toLowerCase();
 
+    if (/\bzigbee\b/.test(low) && /\b(want|build|new|start|create|make|dongle)\b/.test(low)) {
+      return stepStartZigbee({ usbConnector: /\busb-?a\b/.test(low) ? 'USB-A' : 'USB-C' });
+    }
+    if (/\busb-?a\b/.test(low) && /\b(swap|switch|use|change|instead)\b/.test(low)) {
+      return stepSwapUsb('USB-A');
+    }
+    if (/\busb-?c\b/.test(low) && /\b(swap|switch|use|change|instead)\b/.test(low)) {
+      return stepSwapUsb('USB-C');
+    }
+    if (/\b(fix|swap|cross)\b/.test(low) && /\b(uart|tx|rx|erc|conflict)\b/.test(low)) {
+      return stepFixUart();
+    }
+    if (/\b(erc|schematic check|check schematic)\b/.test(low)) {
+      return stepCheckErc();
+    }
+    if (/\b(compile|to pcb|generate pcb|build pcb)\b/.test(low)) {
+      return stepCompilePcb();
+    }
+    if (/\b(cost|bom|price|budget)\b/.test(low)) {
+      store.addMessage({ role: 'user', text: q });
+      const res = await commands.run('estimate_cost', { quantity: store.state.costQty || 5 });
+      if (!res.ok) {
+        store.addMessage({ role: 'designer', text: res.error, tool: 'estimate_cost' });
+        return;
+      }
+      const c = res.result;
+      store.addMessage({
+        role: 'designer',
+        tool: 'estimate_cost',
+        badge: `${c.quantity}× · $${c.total_batch_usd.toFixed(2)}`,
+        text:
+          `Read-only estimate for ${c.quantity} boards (${c.board_mm.width} × ${c.board_mm.height} mm, ${c.board_mm.layers}L): ` +
+          `BOM $${c.bom_per_board_usd.toFixed(2)}/board ($${c.bom_batch_usd.toFixed(2)} total) + bare PCB $${c.pcb_bare_batch_usd.toFixed(2)} ` +
+          `= $${c.total_batch_usd.toFixed(2)} ($${c.total_per_board_usd.toFixed(2)}/board). ${c.extended_feeder_note} ${c.cost_disclaimer}`,
+        trace: { call: 'estimate_cost', result: c },
+      });
+      return;
+    }
+    if (/\b(search|find|parts|lcsc|jlc)\b/.test(low)) {
+      const term = q.replace(/^(search|find|show|list)\s+(parts|lcsc|jlc)?\s*/i, '').trim();
+      store.addMessage({ role: 'user', text: q });
+      const res = await commands.run('search_parts', { query: term, quantity: store.state.costQty || 5 });
+      if (res.ok) {
+        const list = res.result.parts.slice(0, 5).map((p) => `${p.lcsc} ${p.mpn} ($${p.unit_price_at_qty_usd}, ${p.jlc_type}, stock ${p.stock.toLocaleString()})`);
+        store.addMessage({
+          role: 'designer',
+          tool: 'search_parts',
+          badge: `${res.result.total_matches} parts · read-only`,
+          text: list.length
+            ? `Matches (${res.result.provider}): ${list.join(' · ')}. ${res.result.stock_disclaimer}`
+            : `No catalog matches for "${term}".`,
+          trace: { call: 'search_parts', query: term, matches: res.result.total_matches },
+        });
+      }
+      return;
+    }
     if (/\b(ecc83|sonde|pic|dsn)\b/.test(low) && /\b(load|open|switch|demo)\b/.test(low)) {
       let id = 'sonde_xilinx';
       if (low.includes('ecc83') && low.includes('dsn')) id = 'ecc83-dsn';
@@ -243,7 +518,7 @@ export function createDesigner({ store, commands }) {
       const netMatch = q.match(/\bnet\s+([A-Za-z0-9_/+.-]+)/i) || q.match(/\bhighlight\s+([A-Za-z0-9_/+.-]+)/i);
       const args = netMatch
         ? { net: netMatch[1], focus: true }
-        : sel?.kind === 'issue'
+        : sel?.kind === 'issue' || sel?.kind === 'erc_issue'
           ? { issue_id: sel.id, focus: true }
           : sel?.net
             ? { net: sel.net, focus: true }
@@ -258,6 +533,7 @@ export function createDesigner({ store, commands }) {
       return;
     }
     if (/\b(drc|check|verify|error|warning)\b/.test(low)) {
+      if (!store.current() && store.currentProject()) return stepCheckErc();
       return stepDrc('active');
     }
     if (/\b(gerber|drill|excellon|fab|export)\b/.test(low)) {
@@ -283,27 +559,33 @@ export function createDesigner({ store, commands }) {
       });
       return;
     }
-    if (/\b(fit|reset view)\b/.test(low)) {
+    if (/\b(blocks|schematic|pcb)\b/.test(low) && /\b(show|view|open|switch)\b/.test(low)) {
+      const m = low.includes('blocks') ? 'blocks' : low.includes('schematic') ? 'schematic' : 'pcb';
       store.addMessage({ role: 'user', text: q });
-      await commands.run('set_view', { fit: true, highlight_net: '', highlight_component: '', focus_issue: '' });
-      store.addMessage({ role: 'designer', tool: 'set_view', text: 'Reset the 2D camera to fit the entire board.' });
+      await commands.run('set_view', { mode: m, fit: true });
+      store.addMessage({ role: 'designer', tool: 'set_view', text: `Switched canvas to ${m} view.` });
       return;
     }
 
-    // Default: explain current board status and suggest next actions
     store.addMessage({ role: 'user', text: q });
     const st = await commands.run('get_board_state', {});
     store.addMessage({
       role: 'designer',
       tool: 'get_board_state',
       text: st.ok
-        ? `${st.result.summary} Try "route", "check DRC", "explain this", "export Gerbers", "load ecc83", or connect your own AI agent via Connect → MCP.`
+        ? `${st.result.summary} Try "switch to USB-A", "check ERC", "fix UART", "compile PCB", "route", "estimate cost", or "export Gerbers".`
         : st.error,
     });
   }
 
   return {
     guidedNextPrompt,
+    stepStartZigbee,
+    stepSwapUsb,
+    stepCheckErc,
+    stepFixUart,
+    stepCompilePcb,
+    stepDrcAndApply,
     stepLoad,
     stepRoute,
     stepDrc,

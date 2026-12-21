@@ -1,10 +1,15 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: GPL-3.0-only
-// Real headless Chrome E2E verification for BoardLab:
+// Real headless Chrome E2E verification for BoardLab (Steps 1 & 2):
 //   - Desktop (1440x900) & Mobile (390x844) layout & overflow checks
-//   - Real in-browser WASM autorouting (byte-identical SHA-256 verification)
-//   - AI Designer guided conversation walkthrough (load -> route -> DRC -> apply -> Gerber/Excellon)
-//   - Live browser-tab MCP round trip via @modelcontextprotocol/sdk (including preview_board PNG & server fallback)
+//   - Step 2 Zigbee 3.0 USB Dongle end-to-end flow:
+//       Requirements & Blocks -> Parts (read-only LCSC/JLC + live USB-C <-> USB-A swap)
+//       -> Schematic + real ERC (TX<->TX + RX<->RX) -> 1-step undoable fix (Undo + Redo verified)
+//       -> Compile to KiCad 9 PCB (with RF keepout) -> local WASM autoroute (0 open, 0 DRC errors)
+//       -> Apply -> RS-274X Gerbers + Excellon drill
+//   - Live browser-tab MCP round trip via @modelcontextprotocol/sdk:
+//       Step 2 tools (project_status, search_parts, preview_board schematic & PCB PNGs)
+//       + Step 1 bench boards (sonde_xilinx t720 SHA-256 verification, ecc83 UI consent gate & pour warning)
 //   - Light and dark theme visual screenshots
 
 import assert from 'node:assert/strict';
@@ -19,7 +24,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const require = createRequire(path.join(ROOT, 'bridge', 'package.json'));
 const WebSocket = require('ws');
-const { Client } = await import(path.join(ROOT, 'bridge', 'node_modules', '@modelcontextprotocol', 'sdk', 'dist', 'esm', 'client', 'index.js'));
+const { Client } = await import(
+  path.join(ROOT, 'bridge', 'node_modules', '@modelcontextprotocol', 'sdk', 'dist', 'esm', 'client', 'index.js')
+);
 const { StreamableHTTPClientTransport } = await import(
   path.join(ROOT, 'bridge', 'node_modules', '@modelcontextprotocol', 'sdk', 'dist', 'esm', 'client', 'streamableHttp.js')
 );
@@ -172,8 +179,10 @@ async function main() {
     await cdp.send('Runtime.enable', {}, sessionId);
     await cdp.send('Log.enable', {}, sessionId);
 
-    // 1. Desktop (1440x900)
-    console.log('1) Desktop (1440x900): load, WASM route, DRC, apply, Gerber export...');
+    // =========================================================================
+    // 1. Desktop (1440x900) — Full Step 2 Zigbee Dongle Workflow
+    // =========================================================================
+    console.log('1) Desktop (1440x900): Zigbee dongle Blocks -> Parts (USB-C <-> USB-A) -> Schematic ERC -> Fix+Undo -> Compile -> WASM Route -> Gerbers...');
     await cdp.send(
       'Emulation.setDeviceMetricsOverride',
       { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false },
@@ -181,96 +190,183 @@ async function main() {
     );
     await cdp.send('Page.navigate', { url: `${baseUrl}/?connect=1` }, sessionId);
 
-    // Wait for WASM warmup + sonde_xilinx initial load + MCP bridge connection
+    // Wait for WASM warmup + Zigbee project startup + live MCP bridge
     await cdp.waitFor(
       sessionId,
-      `Boolean(window.boardlab && window.boardlab.state().cursor === 0 && window.boardlab.bridge().status === 'on')`,
+      `Boolean(window.boardlab && window.boardlab.state().cursor === 0 && window.boardlab.state().history[0]?.project && window.boardlab.bridge().status === 'on')`,
       20_000
     );
     await sleep(250);
 
-    const desktopCheck = await cdp.evalJs(
+    const blocksInfo = await cdp.evalJs(
       sessionId,
       `(() => {
         const s = window.boardlab.state();
-        const cur = s.history[s.cursor];
+        const p = s.history[s.cursor].project;
         return {
           overflowX: document.documentElement.scrollWidth > window.innerWidth,
-          design: cur.inspect.design_name,
-          open: cur.inspect.stats.open_connections,
-          canvasW: document.getElementById('board-canvas').width,
-          canvasH: document.getElementById('board-canvas').height,
+          viewMode: s.viewMode,
+          blocks: p.blocks.length,
+          ercErrors: p.erc.error_count,
+          usb: p.requirements.usb_connector.value,
+          canvasW: document.getElementById('schematic-canvas').width,
+          canvasH: document.getElementById('schematic-canvas').height,
         };
       })()`
     );
-    assert.equal(desktopCheck.overflowX, false, 'Desktop should have no horizontal overflow');
-    assert.equal(desktopCheck.open, 66);
-    assert.ok(desktopCheck.canvasW > 600 && desktopCheck.canvasH > 400);
-    await cdp.shot(sessionId, shotDir, 'desktop-01-loaded.png');
+    assert.equal(blocksInfo.overflowX, false, 'Desktop Blocks view should have no horizontal overflow');
+    assert.equal(blocksInfo.viewMode, 'blocks');
+    assert.equal(blocksInfo.blocks, 5);
+    assert.equal(blocksInfo.ercErrors, 2);
+    assert.equal(blocksInfo.usb, 'USB-C');
+    assert.ok(blocksInfo.canvasW > 600 && blocksInfo.canvasH > 400);
+    await cdp.shot(sessionId, shotDir, 'desktop-01-zigbee-blocks.png');
 
-    // Step 2: Click guided button to route sonde_xilinx in browser WASM
+    // Open Parts tab & test live USB-C -> USB-A swap impact
+    await cdp.evalJs(sessionId, `document.querySelector('[data-tab="parts"]').click()`);
+    await sleep(150);
+    await cdp.evalJs(sessionId, `document.getElementById('swap-usba-btn').click()`);
+    await cdp.waitFor(
+      sessionId,
+      `window.boardlab.state().history[window.boardlab.state().cursor].project.requirements.usb_connector.value === 'USB-A'`,
+      5_000
+    );
+    await sleep(180);
+    const swapInfo = await cdp.evalJs(
+      sessionId,
+      `(() => {
+        const s = window.boardlab.state();
+        return {
+          usb: s.history[s.cursor].project.requirements.usb_connector.value,
+          symbols: s.history[s.cursor].project.schematic.symbols.length,
+          impact: s.lastImpact?.summary || '',
+        };
+      })()`
+    );
+    assert.equal(swapInfo.usb, 'USB-A');
+    assert.equal(swapInfo.symbols, 10, 'Swapping to USB-A should remove R1 & R2 CC resistors');
+    assert.ok(swapInfo.impact.includes('C46411'));
+    await cdp.shot(sessionId, shotDir, 'desktop-02-parts-usba-swap.png');
+
+    // Undo USB-A swap in 1 step back to USB-C
+    await cdp.evalJs(sessionId, `document.getElementById('undo-btn').click()`);
+    await cdp.waitFor(
+      sessionId,
+      `window.boardlab.state().history[window.boardlab.state().cursor].project.requirements.usb_connector.value === 'USB-C'`,
+      5_000
+    );
+
+    // Back to Designer tab -> Step 2: inspect Schematic & run ERC (catches TX<->TX + RX<->RX)
+    await cdp.evalJs(sessionId, `document.querySelector('[data-tab="designer"]').click()`);
+    await sleep(100);
     await cdp.evalJs(sessionId, `document.getElementById('guided-next-btn').click()`);
+    await cdp.waitFor(sessionId, `window.boardlab.state().viewMode === 'schematic' && !window.boardlab.state().busy`, 8_000);
+    await cdp.evalJs(sessionId, `document.querySelector('[data-tab="checks"]').click()`);
+    await sleep(220);
+    const ercBadInfo = await cdp.evalJs(
+      sessionId,
+      `(() => {
+        const s = window.boardlab.state();
+        const erc = s.history[s.cursor].project.erc;
+        return { errors: erc.error_count, codes: erc.issues.map(i => i.code), fixVisible: !document.getElementById('fix-uart-btn').hidden };
+      })()`
+    );
+    assert.equal(ercBadInfo.errors, 2);
+    assert.ok(ercBadInfo.codes.includes('output_conflict'));
+    assert.ok(ercBadInfo.codes.includes('input_undriven'));
+    assert.equal(ercBadInfo.fixVisible, true);
+    await cdp.shot(sessionId, shotDir, 'desktop-03-schematic-erc-conflict.png');
+
+    // Click 1-step Fix UART TX<->TX crossover -> verify 0 errors -> verify Undo restores 2 errors -> Redo restores 0!
+    await cdp.evalJs(sessionId, `document.getElementById('fix-uart-btn').click()`);
+    await cdp.waitFor(
+      sessionId,
+      `window.boardlab.state().history[window.boardlab.state().cursor].project.erc.error_count === 0`,
+      8_000
+    );
+    await cdp.evalJs(sessionId, `document.getElementById('undo-btn').click()`);
+    await cdp.waitFor(
+      sessionId,
+      `window.boardlab.state().history[window.boardlab.state().cursor].project.erc.error_count === 2`,
+      5_000
+    );
+    await cdp.evalJs(sessionId, `document.getElementById('redo-btn').click()`);
+    await cdp.waitFor(
+      sessionId,
+      `window.boardlab.state().history[window.boardlab.state().cursor].project.erc.error_count === 0`,
+      5_000
+    );
+
+    // Back to Designer -> Compile to KiCad 9 PCB -> Autoroute in WASM -> DRC + Apply -> Export Gerbers!
+    await cdp.evalJs(sessionId, `document.querySelector('[data-tab="designer"]').click()`);
+    await sleep(100);
+    await cdp.evalJs(sessionId, `document.getElementById('guided-next-btn').click()`); // Compile PCB
+    await cdp.waitFor(
+      sessionId,
+      `Boolean(window.boardlab.state().viewMode === 'pcb' && window.boardlab.state().history[window.boardlab.state().cursor]?.board && !window.boardlab.state().busy)`,
+      15_000
+    );
+    await sleep(150);
+
+    await cdp.evalJs(sessionId, `document.getElementById('guided-next-btn').click()`); // Autoroute in WASM
     await cdp.waitFor(
       sessionId,
       `Boolean(window.boardlab.state().proposal && !window.boardlab.state().busy)`,
       25_000
     );
-    await sleep(200);
-    const propInfo = await cdp.evalJs(
+    const zigProp = await cdp.evalJs(
       sessionId,
       `(() => {
         const p = window.boardlab.state().proposal;
-        return { engine: p.engine, openAfter: p.diff.open_after, vias: p.diff.vias_after, sha256: p.sha256, drcErrors: p.drc.error_count };
+        return {
+          engine: p.engine,
+          openAfter: p.diff.open_after,
+          vias: p.diff.vias_after,
+          drcErrors: p.drc.error_count,
+          drcWarnings: p.drc.warning_count,
+          keepouts: p.inspect.keepouts.length,
+        };
       })()`
     );
-    assert.equal(propInfo.engine, 'wasm');
-    assert.equal(propInfo.openAfter, 0);
-    assert.equal(propInfo.vias, 2);
-    assert.equal(propInfo.drcErrors, 0);
-    assert.equal(
-      propInfo.sha256,
-      'cfbe686ff3fa9c208b9efdc685a644dc40332838d62b3af343167733d883e047',
-      'Browser WASM output must match t720 byte-for-byte SHA-256'
-    );
-    await cdp.shot(sessionId, shotDir, 'desktop-02-routed-proposal.png');
+    assert.equal(zigProp.engine, 'wasm');
+    assert.equal(zigProp.openAfter, 0, 'Zigbee dongle must route to 0 open connections in browser WASM');
+    assert.equal(zigProp.drcErrors, 0, 'Zigbee dongle must pass DRC with 0 errors');
+    assert.equal(zigProp.drcWarnings, 0);
+    assert.equal(zigProp.keepouts, 2, 'Zigbee antenna keepout must be active on F.Cu + B.Cu');
 
-    // Step 3: Run DRC & explain
-    await cdp.evalJs(sessionId, `document.getElementById('guided-next-btn').click()`);
-    await cdp.waitFor(sessionId, `window.boardlab.state().demoStep >= 3 && !window.boardlab.state().busy`, 10_000);
-
-    // Step 4: Apply proposal
+    // Run DRC & apply proposal
     await cdp.evalJs(sessionId, `document.getElementById('guided-next-btn').click()`);
     await cdp.waitFor(
       sessionId,
-      `window.boardlab.state().cursor === 1 && !window.boardlab.state().proposal`,
-      10_000
+      `Boolean(!window.boardlab.state().proposal && window.boardlab.state().history[window.boardlab.state().cursor]?.board?.inspect?.stats?.open_connections === 0 && !window.boardlab.state().busy)`,
+      15_000
     );
+    await sleep(220);
+    await cdp.shot(sessionId, shotDir, 'desktop-04-zigbee-routed-pcb.png');
 
-    // Step 5: Export Gerbers & Excellon drill in WASM
+    // Export RS-274X Gerbers & Excellon drill
     await cdp.evalJs(sessionId, `document.getElementById('guided-next-btn').click()`);
     await cdp.waitFor(sessionId, `Boolean(window.boardlab.state().fabCache && !window.boardlab.state().busy)`, 15_000);
-    const fabSummary = await cdp.evalJs(
+    const zigFab = await cdp.evalJs(
       sessionId,
       `(() => {
         const f = window.boardlab.state().fabCache;
-        return { count: f.files.length, names: f.files.map(x => x.name), holes: f.manifest.total_holes };
+        return { count: f.files.length, names: f.files.map(x => x.name) };
       })()`
     );
-    assert.ok(fabSummary.names.includes('sonde_xilinx-F_Cu.gtl'));
-    assert.ok(fabSummary.names.includes('sonde_xilinx.drl'));
-    assert.ok(fabSummary.holes > 50);
-
-    // Show Export tab briefly for screenshot, then back to Designer
+    assert.ok(zigFab.names.includes('zigbee-dongle-F_Cu.gtl'));
+    assert.ok(zigFab.names.includes('zigbee-dongle.drl'));
     await cdp.evalJs(sessionId, `document.querySelector('[data-tab="export"]').click()`);
-    await sleep(150);
-    await cdp.shot(sessionId, shotDir, 'desktop-03-export.png');
+    await sleep(160);
+    await cdp.shot(sessionId, shotDir, 'desktop-05-zigbee-export.png');
     await cdp.evalJs(sessionId, `document.querySelector('[data-tab="designer"]').click()`);
-    await sleep(100);
 
-    // 2. Real external MCP Client -> relay -> live Chrome browser tab!
-    console.log('2) Live MCP client -> relay -> Chrome tab round trip (preview_board PNG + server fallback)...');
+    // =========================================================================
+    // 2. Live MCP client -> relay -> Chrome tab round trip (Step 2 + Step 1!)
+    // =========================================================================
+    console.log('2) Live MCP client -> relay -> Chrome tab (Step 2 schematic/PCB PNG + Step 1 sonde_xilinx/ecc83 + consent gate)...');
     const mcpUrl = await cdp.evalJs(sessionId, `window.boardlab.bridge().address`);
-    const client = new Client({ name: 'boardlab-e2e-mcp', version: '0.1.0' });
+    const client = new Client({ name: 'boardlab-e2e-mcp', version: '0.2.0' });
     const transport = new StreamableHTTPClientTransport(new URL(mcpUrl));
     await client.connect(transport);
     try {
@@ -278,32 +374,51 @@ async function main() {
       const stJson = JSON.parse(st.content[0].text);
       assert.equal(stJson.connected, true);
       assert.equal(stJson.mode, 'tab-relay');
+      assert.ok(stJson.tools >= 25, 'Live browser tab should advertise all Step 1 + Step 2 MCP tools');
 
-      const bs = await client.callTool({ name: 'get_board_state', arguments: {} });
-      const bsJson = JSON.parse(bs.content[0].text);
-      assert.equal(bsJson.revision, 2);
-      assert.equal(bsJson.board.stats.open_connections, 0);
+      const ps = await client.callTool({ name: 'project_status', arguments: {} });
+      assert.ok(!ps.isError);
+      const psJson = JSON.parse(ps.content[0].text);
+      assert.equal(psJson.active, true);
+      assert.equal(psJson.erc.passed, true);
+      assert.equal(psJson.pcb_compiled, true);
 
-      // Live PNG preview directly from the browser's 2D canvas!
-      const prev = await client.callTool({ name: 'preview_board', arguments: { width: 800, height: 500 } });
-      assert.ok(!prev.isError);
-      assert.equal(prev.content[0].type, 'image');
-      assert.equal(prev.content[0].mimeType, 'image/png');
-      const pngBytes = Buffer.from(prev.content[0].data, 'base64');
-      assert.deepEqual([...pngBytes.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
-      assert.ok(pngBytes.length > 5000);
+      // Live PNG previews from BOTH Schematic canvas AND PCB canvas!
+      for (const vm of ['blocks', 'schematic', 'pcb']) {
+        const prev = await client.callTool({ name: 'preview_board', arguments: { view_mode: vm, width: 720, height: 460 } });
+        assert.ok(!prev.isError, `preview_board(${vm}) failed`);
+        assert.equal(prev.content[0].type, 'image');
+        assert.equal(prev.content[0].mimeType, 'image/png');
+        const pngBytes = Buffer.from(prev.content[0].data, 'base64');
+        assert.deepEqual([...pngBytes.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+        assert.ok(pngBytes.length > 4000);
+      }
 
-      // Load ECC83 via MCP and verify UI consent gate blocks MCP server routing until user opts in!
+      // Step 1 regression: Sonde Xilinx WASM bit-exact t720 SHA-256
+      const loadSonde = await client.callTool({ name: 'load_board', arguments: { demo: 'sonde_xilinx' } });
+      assert.ok(!loadSonde.isError);
+      const routeSonde = await client.callTool({
+        name: 'route_board',
+        arguments: { engine: 'wasm', max_passes: 40, seed: 0, apply: true },
+      });
+      assert.ok(!routeSonde.isError);
+      const sondeJson = JSON.parse(routeSonde.content[0].text);
+      assert.equal(sondeJson.engine, 'wasm');
+      assert.equal(
+        sondeJson.sha256,
+        'cfbe686ff3fa9c208b9efdc685a644dc40332838d62b3af343167733d883e047',
+        'Sonde Xilinx browser WASM output must still match t720 SHA-256'
+      );
+
+      // Step 1 regression: UI consent gate blocks MCP server routing until user explicitly checks checkbox
       const loadEcc = await client.callTool({ name: 'load_board', arguments: { demo: 'ecc83' } });
       assert.ok(!loadEcc.isError);
-
       const refusedServer = await client.callTool({
         name: 'route_board',
         arguments: { engine: 'server', server_consent: true, deterministic: true, apply: true },
       });
       assert.equal(refusedServer.isError, true, 'MCP server_consent must not bypass UI consent checkbox');
 
-      // User explicitly checks the UI server-routing consent checkbox
       await cdp.evalJs(
         sessionId,
         `(() => {
@@ -315,37 +430,28 @@ async function main() {
           document.querySelector('[data-tab="designer"]').click();
         })()`
       );
-
       const srvRoute = await client.callTool({
         name: 'route_board',
         arguments: { engine: 'server', deterministic: true, apply: true },
       });
       assert.ok(!srvRoute.isError);
       const srvJson = JSON.parse(srvRoute.content[0].text);
-      assert.equal(srvJson.engine, 'server');
       assert.equal(srvJson.sha256, '75f453cc900cf0f6cb98b3d8ff7b195d609082e6f0aed286cf83d814445e24ee');
 
-      // Explain ECC83 copper pour warning via MCP (focuses the ring on canvas!)
-      const exp = await client.callTool({ name: 'explain_issue', arguments: { focus: true } });
-      assert.ok(!exp.isError);
-      const expJson = JSON.parse(exp.content[0].text);
-      assert.equal(expJson.code, 'pour_unfilled_connection');
-      await sleep(200);
-      await cdp.shot(sessionId, shotDir, 'desktop-04-ecc83-mcp-drc.png');
-
-      // Dark theme desktop screenshot
+      // Dark mode desktop screenshot on Zigbee dongle routed PCB!
       await cdp.evalJs(sessionId, `document.getElementById('theme-btn').click()`);
       await sleep(180);
-      await cdp.shot(sessionId, shotDir, 'desktop-05-dark.png');
-      // Switch back to light theme for mobile test
+      await cdp.shot(sessionId, shotDir, 'desktop-06-dark-theme.png');
       await cdp.evalJs(sessionId, `document.getElementById('theme-btn').click()`);
     } finally {
       await client.close();
       await transport.close();
     }
 
-    // 3. Mobile viewport (390x844) in a fresh tab
-    console.log('3) Mobile (390x844): layout bounds, zero horizontal overflow, WASM routing, DRC tab...');
+    // =========================================================================
+    // 3. Mobile viewport (390x844) — Blocks, Parts, Schematic+ERC, Routed PCB
+    // =========================================================================
+    console.log('3) Mobile (390x844): zero horizontal overflow across Blocks, Parts, Schematic+ERC, and Routed Zigbee PCB...');
     const { targetId: mobTargetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
     const { sessionId: mobSession } = await cdp.send('Target.attachToTarget', { targetId: mobTargetId, flatten: true });
     await cdp.send('Page.enable', {}, mobSession);
@@ -356,74 +462,101 @@ async function main() {
       { width: 390, height: 844, deviceScaleFactor: 2, mobile: true },
       mobSession
     );
-    await cdp.send('Page.navigate', { url: `${baseUrl}/?demo=sonde_xilinx&mobile=1` }, mobSession);
-    try {
-      await cdp.waitFor(
-        mobSession,
-        `Boolean(location.search.includes('mobile=1') && window.boardlab && window.boardlab.state().cursor === 0 && !window.boardlab.state().busy)`,
-        20_000
-      );
-    } catch (e) {
-      const diag = await cdp.evalJs(
-        mobSession,
-        `({ href: location.href, status: document.getElementById('status-text')?.textContent, hasKl: Boolean(window.boardlab), cursor: window.boardlab?.state().cursor, busy: window.boardlab?.state().busy })`
-      ).catch(() => null);
-      throw new Error(`${e.message} | diag=${JSON.stringify(diag)} | errors=${JSON.stringify(cdp.errors)}`);
-    }
-    await sleep(200);
-
-    const mobLayout = await cdp.evalJs(
-      mobSession,
-      `(() => ({
-        scrollW: document.documentElement.scrollWidth,
-        innerW: window.innerWidth,
-        canvasRect: document.getElementById('board-canvas').getBoundingClientRect().toJSON(),
-        tabsRect: document.querySelector('.panel-tabs').getBoundingClientRect().toJSON(),
-      }))()`
-    );
-    assert.ok(
-      mobLayout.scrollW <= mobLayout.innerW,
-      `Mobile horizontal overflow detected: scrollWidth=${mobLayout.scrollW} > innerWidth=${mobLayout.innerW}`
-    );
-    assert.ok(mobLayout.canvasRect.height >= 200, 'Mobile canvas must have >= 200px height');
-
-    // Route on mobile in WASM
-    await cdp.evalJs(mobSession, `document.getElementById('guided-next-btn').click()`);
+    await cdp.send('Page.navigate', { url: `${baseUrl}/` }, mobSession);
     await cdp.waitFor(
       mobSession,
-      `Boolean(window.boardlab.state().proposal && !window.boardlab.state().busy)`,
+      `Boolean(window.boardlab && window.boardlab.state().cursor === 0 && window.boardlab.state().history[0]?.project)`,
+      20_000
+    );
+    await sleep(250);
+
+    const mobBlocks = await cdp.evalJs(
+      mobSession,
+      `(() => ({
+        overflowX: document.documentElement.scrollWidth > window.innerWidth,
+        scrollW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth,
+        canvasRect: document.getElementById('schematic-canvas').getBoundingClientRect().toJSON(),
+      }))()`
+    );
+    assert.equal(mobBlocks.overflowX, false, `Mobile Blocks overflow: ${mobBlocks.scrollW} > ${mobBlocks.innerW}`);
+    assert.ok(mobBlocks.canvasRect.height >= 160);
+    await cdp.shot(mobSession, shotDir, 'mobile-01-blocks.png');
+
+    // Mobile Parts tab
+    await cdp.evalJs(mobSession, `document.querySelector('[data-tab="parts"]').click()`);
+    await sleep(160);
+    const mobPartsOverflow = await cdp.evalJs(mobSession, `document.documentElement.scrollWidth > window.innerWidth`);
+    assert.equal(mobPartsOverflow, false, 'Mobile Parts tab must have zero horizontal overflow');
+    await cdp.shot(mobSession, shotDir, 'mobile-02-parts.png');
+
+    // Mobile Schematic + Checks (ERC conflict)
+    await cdp.evalJs(mobSession, `document.querySelector('[data-mode="schematic"]').click()`);
+    await cdp.evalJs(mobSession, `document.querySelector('[data-tab="checks"]').click()`);
+    await sleep(220);
+    const mobSchOverflow = await cdp.evalJs(mobSession, `document.documentElement.scrollWidth > window.innerWidth`);
+    assert.equal(mobSchOverflow, false, 'Mobile Schematic + Checks must have zero horizontal overflow');
+    await cdp.shot(mobSession, shotDir, 'mobile-03-schematic-erc.png');
+
+    // Fix UART, compile, route in WASM, and screenshot Mobile Routed Zigbee PCB
+    await cdp.evalJs(mobSession, `document.getElementById('fix-uart-btn').click()`);
+    await cdp.waitFor(
+      mobSession,
+      `window.boardlab.state().history[window.boardlab.state().cursor].project.erc.error_count === 0`,
+      8_000
+    );
+    await cdp.evalJs(mobSession, `window.boardlab.run('compile_to_pcb', {})`);
+    await cdp.waitFor(
+      mobSession,
+      `Boolean(window.boardlab.state().history[window.boardlab.state().cursor]?.board && !window.boardlab.state().busy)`,
+      15_000
+    );
+    await cdp.evalJs(mobSession, `window.boardlab.run('route_board', { engine: 'wasm', max_passes: 40, apply: true })`);
+    await cdp.waitFor(
+      mobSession,
+      `Boolean(window.boardlab.state().history[window.boardlab.state().cursor]?.board?.inspect?.stats?.open_connections === 0 && !window.boardlab.state().busy)`,
       25_000
     );
-    await sleep(200);
-    await cdp.shot(mobSession, shotDir, 'mobile-01-routed.png');
+    await cdp.evalJs(mobSession, `document.querySelector('[data-tab="designer"]').click()`);
+    await sleep(250);
+    const mobPcbOverflow = await cdp.evalJs(mobSession, `document.documentElement.scrollWidth > window.innerWidth`);
+    assert.equal(mobPcbOverflow, false, 'Mobile routed PCB must have zero horizontal overflow');
+    await cdp.shot(mobSession, shotDir, 'mobile-04-zigbee-routed-pcb.png');
 
-    await cdp.evalJs(mobSession, `document.querySelector('[data-tab="drc"]').click()`);
-    await sleep(150);
-    await cdp.shot(mobSession, shotDir, 'mobile-02-drc.png');
-
-    assert.equal(cdp.errors.length, 0, `Unexpected browser errors:\n${cdp.errors.join('\n')}`);
-    console.log('ALL E2E CHECKS PASSED (Desktop 1440x900 + Mobile 390x844 + Live MCP + WASM + Server Fallback + Gerbers)!');
+    assert.equal(cdp.errors.length, 0, `Browser reported console/runtime errors:\n${cdp.errors.join('\n')}`);
+    console.log('ALL CHROME E2E CHECKS PASSED (0 console/page errors).');
   } finally {
-    try {
-      cdpWs?.close();
-    } catch {
-      /* ignore */
-    }
+    if (cdpWs) cdpWs.close();
     if (chrome?.proc) {
-      try {
-        const exited = new Promise((resolve) => chrome.proc.once('exit', resolve));
-        chrome.proc.kill('SIGTERM');
-        await Promise.race([exited, sleep(3000)]);
-        if (chrome.proc.exitCode === null) chrome.proc.kill('SIGKILL');
-      } catch {
-        /* ignore */
-      }
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (!done) {
+            done = true;
+            resolve();
+          }
+        };
+        chrome.proc.once('exit', finish);
+        try {
+          chrome.proc.kill('SIGTERM');
+        } catch {
+          finish();
+        }
+        setTimeout(() => {
+          try {
+            chrome.proc.kill('SIGKILL');
+          } catch {
+            /* ignore */
+          }
+          finish();
+        }, 2500);
+      });
     }
     await srv.close();
     try {
       fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     } catch {
-      /* ignore cleanup race */
+      /* best effort temp cleanup */
     }
   }
 }

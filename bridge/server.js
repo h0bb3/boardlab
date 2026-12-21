@@ -17,6 +17,7 @@ import { WebSocketServer } from 'ws';
 import { MAX_INPUT_BYTES, REPO_ROOT, routeNative, sanitizeError } from './native-router.js';
 import { safeDownloadFilename } from './mcp-headless.js';
 import { createRelay } from './relay.js';
+import { searchParts } from '../src/eda/library.js';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -235,6 +236,34 @@ export function start({
     // Service status info
     if (lowerPath === prefix && req.method === 'GET') {
       return relay.info(req, res);
+    }
+
+    // Read-only LCSC / JLCPCB component catalog search (never places orders)
+    if (lowerPath === `${prefix}/api/parts` && req.method === 'GET') {
+      if (!isAllowedHostHeader(req)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end('{"error":"disallowed Host header"}');
+        return;
+      }
+      if (req.headers.origin && !relay.allowedOrigin(req.headers.origin)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end('{"error":"origin not allowed"}');
+        return;
+      }
+      const result = searchParts({
+        query: url.searchParams.get('q') || url.searchParams.get('query') || '',
+        category: url.searchParams.get('category') || '',
+        jlc_type: url.searchParams.get('jlc_type') || '',
+        in_stock_only: url.searchParams.get('in_stock_only') !== 'false',
+        quantity: Number(url.searchParams.get('qty') || url.searchParams.get('quantity') || 5) || 5,
+        limit: Number(url.searchParams.get('limit') || 20) || 20,
+      });
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(JSON.stringify(result));
+      return;
     }
 
     // Private file download from export_files(download: true)

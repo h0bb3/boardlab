@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Headless BoardLab MCP session: executes the canonical BoardLab tool set directly on the
-// native freerouting-rs engine and renders PNG board previews via preview-png.js.
+// Headless BoardLab MCP session: executes the canonical Step 1 + Step 2 BoardLab tool set
+// (requirements, blocks, LCSC/JLCPCB catalog, schematic + ERC, KiCad PCB compilation,
+// native freerouting-rs autorouting, DRC, PNG previews, and Gerber/Excellon fab export).
 
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -12,6 +13,19 @@ import {
   explainDrcSummary,
   explainRoutingDiff,
 } from '../src/doc/explain.js';
+import { explainErcIssue, explainErcSummary, runErc } from '../src/eda/erc.js';
+import { estimateProjectCost, searchParts } from '../src/eda/library.js';
+import { compileProjectToKicad } from '../src/eda/pcb-compiler.js';
+import {
+  addBlock,
+  addSymbol,
+  bindPart,
+  connectPins,
+  createZigbeeProject,
+  setNoConnect,
+  setRequirement,
+  summarizeProjectStatus,
+} from '../src/eda/project.js';
 import {
   exportFabNative,
   inspectNative,
@@ -19,7 +33,7 @@ import {
   routeNative,
   sanitizeError,
 } from './native-router.js';
-import { renderBoardPng } from './preview-png.js';
+import { renderBlocksPng, renderBoardPng, renderSchematicPng } from './preview-png.js';
 
 const INLINE_LIMIT_BYTES = 65_536;
 const MAX_DOWNLOAD_FILES = 64;
@@ -38,10 +52,11 @@ function decodeInput(text, encoding = 'utf8') {
 export function createHeadlessSession({ routerBin = null, fileStore = null } = {}) {
   const downloads = fileStore || createDownloadStore();
 
-  /** @type {Array<{ revision: number, label: string, filename: string, format: string, boardBytes: Buffer, proBytes: Buffer | null, druBytes: Buffer | null, routedOutputName: string | null, routedOutputBytes: Buffer | null, inspect: object, drc: object }>} */
+  /** @type {Array<{ revision: number, label: string, project: object | null, board: object | null }>} */
   let history = [];
   let cursor = -1;
   let proposal = null;
+  let viewMode = 'pcb';
   let view = {
     front: true,
     back: true,
@@ -55,7 +70,13 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
     focus_issue: '',
   };
 
-  const current = () => (cursor >= 0 ? history[cursor] : null);
+  const currentRev = () => (cursor >= 0 ? history[cursor] : null);
+  const currentProject = () => currentRev()?.project || null;
+  const current = () => {
+    const rev = currentRev();
+    if (!rev || !rev.board) return null;
+    return { revision: rev.revision, label: rev.label, ...rev.board };
+  };
   const activeState = (target = 'active') => {
     if (target === 'proposal') {
       if (!proposal) throw new Error('There is no pending routing proposal.');
@@ -63,9 +84,32 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
     }
     if (target === 'active' && proposal) return proposal;
     const cur = current();
-    if (!cur) throw new Error('No board is loaded. Call load_board first.');
+    if (!cur) throw new Error('No board is loaded. Call compile_to_pcb or load_board first.');
     return cur;
   };
+
+  function requireProject() {
+    const proj = currentProject();
+    if (!proj) throw new Error('No schematic project is open. Call load_project({ preset: "zigbee_dongle" }) first.');
+    return proj;
+  }
+
+  function commitRev({ label, project, board, nextMode = null }) {
+    const prev = currentRev();
+    const nextNum = prev ? prev.revision + 1 : 1;
+    const next = {
+      revision: nextNum,
+      label: label || `Revision ${nextNum}`,
+      project: project !== undefined ? project : prev?.project ?? null,
+      board: board !== undefined ? board : prev?.board ?? null,
+    };
+    history = history.slice(0, cursor + 1);
+    history.push(next);
+    cursor = history.length - 1;
+    proposal = null;
+    if (nextMode) viewMode = nextMode;
+    return next;
+  }
 
   function summaryOf(entry) {
     return {
@@ -86,24 +130,35 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
   }
 
   function statePayload() {
+    const rev = currentRev();
     const cur = current();
+    const proj = currentProject();
     if (!cur) {
       return {
         loaded: false,
-        revision: 0,
-        undo_depth: 0,
-        redo_depth: 0,
+        view_mode: viewMode,
+        revision: rev?.revision ?? 0,
+        label: rev?.label ?? '',
+        undo_depth: Math.max(0, cursor),
+        redo_depth: Math.max(0, history.length - 1 - cursor),
+        project_active: !!proj,
+        project_name: proj?.meta?.name ?? null,
         pending_proposal: null,
-        summary: explainBoardSummary(null),
+        summary: proj
+          ? `Project "${proj.meta.name}" is open in ${viewMode} view (not compiled to PCB yet).`
+          : explainBoardSummary(null),
         available_demos: DEMO_BOARDS.map((d) => ({ id: d.id, label: d.label, format: d.format })),
       };
     }
     return {
       loaded: true,
-      revision: cur.revision,
-      label: cur.label,
+      view_mode: viewMode,
+      revision: rev.revision,
+      label: rev.label,
       undo_depth: cursor,
       redo_depth: history.length - 1 - cursor,
+      project_active: !!proj,
+      project_name: proj?.meta?.name ?? null,
       board: summaryOf(cur),
       pending_proposal: proposal
         ? {
@@ -129,12 +184,183 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
   async function runTool(name, args = {}) {
     try {
       const a = args && typeof args === 'object' ? args : {};
+
+      // --- Step 2 tools ---
+      if (name === 'project_status') {
+        const proj = currentProject();
+        return okJson({
+          revision: currentRev()?.revision ?? 0,
+          view_mode: viewMode,
+          pcb_compiled: !!current(),
+          ...summarizeProjectStatus(proj),
+        });
+      }
+      if (name === 'load_project') {
+        const preset = a.preset || 'zigbee_dongle';
+        if (preset !== 'zigbee_dongle') return errText(`Unknown project preset "${preset}".`);
+        const proj = createZigbeeProject({
+          usbConnector: a.usb_connector || 'USB-C',
+          injectUartConflict: a.inject_uart_conflict === true,
+        });
+        history = [
+          {
+            revision: 1,
+            label: `Started ${proj.meta.name} (${proj.requirements.usb_connector.value})`,
+            project: proj,
+            board: null,
+          },
+        ];
+        cursor = 0;
+        proposal = null;
+        viewMode = 'blocks';
+        return okJson({
+          loaded: true,
+          revision: 1,
+          view_mode: viewMode,
+          status: summarizeProjectStatus(proj),
+        });
+      }
+      if (name === 'set_requirement') {
+        const proj = requireProject();
+        const { project: next, impact } = setRequirement(proj, a);
+        const rev = commitRev({
+          label: `Requirement ${a.key} = ${impact.requirement.value}`,
+          project: next,
+        });
+        return okJson({ revision: rev.revision, impact, status: summarizeProjectStatus(next) });
+      }
+      if (name === 'add_block') {
+        const proj = requireProject();
+        const { project: next, block, updated } = addBlock(proj, a);
+        const rev = commitRev({
+          label: `${updated ? 'Updated' : 'Added'} block ${block.name}`,
+          project: next,
+        });
+        return okJson({ revision: rev.revision, updated, block, block_count: next.blocks.length });
+      }
+      if (name === 'search_parts') {
+        return okJson(searchParts(a));
+      }
+      if (name === 'bind_part') {
+        const proj = requireProject();
+        const { project: next, impact } = bindPart(proj, a);
+        const rev = commitRev({
+          label: `Bound ${a.ref} → ${a.part || a.footprint_id}`,
+          project: next,
+        });
+        return okJson({ revision: rev.revision, impact, erc: next.erc, status: summarizeProjectStatus(next) });
+      }
+      if (name === 'add_symbol') {
+        const proj = requireProject();
+        const { project: next, symbol } = addSymbol(proj, a);
+        const rev = commitRev({ label: `Added symbol ${symbol.ref} (${symbol.value})`, project: next });
+        return okJson({
+          revision: rev.revision,
+          symbol,
+          erc: {
+            passed: next.erc.passed,
+            error_count: next.erc.error_count,
+            warning_count: next.erc.warning_count,
+          },
+        });
+      }
+      if (name === 'connect_pins') {
+        const proj = requireProject();
+        let working = proj;
+        const updatedNets = [];
+        if (Array.isArray(a.wires) && a.wires.length > 0) {
+          for (const w of a.wires) {
+            const out = connectPins(working, w);
+            working = out.project;
+            updatedNets.push(out.net);
+          }
+        } else {
+          const out = connectPins(working, a);
+          working = out.project;
+          updatedNets.push(out.net);
+        }
+        const label =
+          updatedNets.length === 1
+            ? `Wired net ${updatedNets[0].name}`
+            : `Wired ${updatedNets.length} nets (${updatedNets.map((n) => n.name).join(', ')})`;
+        const rev = commitRev({ label, project: working });
+        return okJson({
+          revision: rev.revision,
+          nets: updatedNets,
+          erc: working.erc,
+          erc_summary: explainErcSummary(working.erc),
+        });
+      }
+      if (name === 'set_no_connect') {
+        const proj = requireProject();
+        const { project: next, pin, no_connect } = setNoConnect(proj, a);
+        const rev = commitRev({ label: `${no_connect ? 'Marked' : 'Cleared'} no-connect on ${pin}`, project: next });
+        return okJson({ revision: rev.revision, pin, no_connect, erc: next.erc, erc_summary: explainErcSummary(next.erc) });
+      }
+      if (name === 'check_schematic') {
+        const proj = requireProject();
+        const erc = runErc(proj);
+        proj.erc = erc;
+        proj.stale.erc = false;
+        return okJson({ revision: currentRev().revision, ...erc, summary: explainErcSummary(erc) });
+      }
+      if (name === 'estimate_cost') {
+        const proj = requireProject();
+        return okJson(estimateProjectCost(proj, a.quantity ?? 5));
+      }
+      if (name === 'compile_to_pcb') {
+        const proj = requireProject();
+        const compiled = compileProjectToKicad(proj, { allowErcErrors: a.allow_erc_errors === true });
+        const boardBytes = Buffer.from(compiled.kicadPcbText, 'utf8');
+        const proBytes = Buffer.from(compiled.kicadProText, 'utf8');
+        const { inspect, drc, ms } = await inspectNative({
+          filename: compiled.filename,
+          boardBytes,
+          proBytes,
+          druBytes: null,
+          routerBin,
+        });
+        const nextProj = {
+          ...JSON.parse(JSON.stringify(proj)),
+          stale: { erc: false, pcb: false, drc: false, fab: true },
+        };
+        const rev = commitRev({
+          label: `Compiled PCB (${compiled.summary.footprints} footprints, ${compiled.summary.nets} nets)`,
+          project: nextProj,
+          board: {
+            filename: compiled.filename,
+            format: inspect.format,
+            boardBytes,
+            proBytes,
+            druBytes: null,
+            routedOutputName: null,
+            routedOutputBytes: null,
+            inspect,
+            drc,
+          },
+          nextMode: 'pcb',
+        });
+        return okJson({
+          compiled: true,
+          revision: rev.revision,
+          filename: compiled.filename,
+          pro_filename: compiled.proFilename,
+          ms: Math.round(ms),
+          compile_summary: compiled.summary,
+          board: summaryOf(current()),
+          summary: explainBoardSummary(inspect),
+          drc_summary: explainDrcSummary(drc),
+        });
+      }
+
+      // --- Step 1 tools ---
       if (name === 'get_board_state') {
         return okJson(statePayload());
       }
       if (name === 'get_selection') {
         return okJson({
           mode: 'headless',
+          view_mode: viewMode,
           selection: null,
           note: 'No live browser tab is attached; headless sessions have no interactive pointer selection.',
           view,
@@ -158,19 +384,23 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         const rev = {
           revision: 1,
           label: `Loaded ${loaded.filename}`,
-          filename: loaded.filename,
-          format: inspect.format,
-          boardBytes: loaded.boardBytes,
-          proBytes: loaded.proBytes,
-          druBytes: loaded.druBytes,
-          routedOutputName: null,
-          routedOutputBytes: null,
-          inspect,
-          drc,
+          project: null,
+          board: {
+            filename: loaded.filename,
+            format: inspect.format,
+            boardBytes: loaded.boardBytes,
+            proBytes: loaded.proBytes,
+            druBytes: loaded.druBytes,
+            routedOutputName: null,
+            routedOutputBytes: null,
+            inspect,
+            drc,
+          },
         };
         history = [rev];
         cursor = 0;
         proposal = null;
+        viewMode = 'pcb';
         view.highlight_net = '';
         view.highlight_component = '';
         view.focus_issue = '';
@@ -178,14 +408,14 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           loaded: true,
           revision: 1,
           ms: Math.round(ms),
-          board: summaryOf(rev),
+          board: summaryOf(current()),
           summary: explainBoardSummary(inspect),
           drc_summary: explainDrcSummary(drc),
         });
       }
       if (name === 'route_board') {
         const cur = current();
-        if (!cur) return errText('No board is loaded. Call load_board first.');
+        if (!cur) return errText('No board is loaded. Call compile_to_pcb or load_board first.');
         const requestedWasm = a.engine === 'wasm';
         const res = await routeNative({
           filename: cur.filename,
@@ -219,24 +449,28 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           engine: 'server',
           diff,
         };
+        viewMode = 'pcb';
         if (a.apply === true) {
-          const nextRev = {
-            revision: cur.revision + 1,
+          const prevProj = currentProject();
+          const nextProj = prevProj
+            ? { ...prevProj, stale: { ...(prevProj.stale || {}), pcb: false, drc: false, fab: false } }
+            : null;
+          const nextRev = commitRev({
             label: `Routed (${res.inspect.stats.total_vias} vias, ${res.inspect.stats.open_connections} open)`,
-            filename: cur.filename,
-            format: cur.format,
-            boardBytes: candidate.boardBytes,
-            proBytes: candidate.proBytes,
-            druBytes: candidate.druBytes,
-            routedOutputName: candidate.routedOutputName,
-            routedOutputBytes: candidate.routedOutputBytes,
-            inspect: candidate.inspect,
-            drc: candidate.drc,
-          };
-          history = history.slice(0, cursor + 1);
-          history.push(nextRev);
-          cursor = history.length - 1;
-          proposal = null;
+            project: nextProj,
+            board: {
+              filename: cur.filename,
+              format: cur.format,
+              boardBytes: candidate.boardBytes,
+              proBytes: candidate.proBytes,
+              druBytes: candidate.druBytes,
+              routedOutputName: candidate.routedOutputName,
+              routedOutputBytes: candidate.routedOutputBytes,
+              inspect: candidate.inspect,
+              drc: candidate.drc,
+            },
+            nextMode: 'pcb',
+          });
           return okJson({
             applied: true,
             revision: nextRev.revision,
@@ -288,9 +522,9 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
             explanation: explainRoutingDiff(proposal.diff, { engine: proposal.engine, ms: proposal.ms }),
           });
         }
-        if (cursor > 0) {
+        if (cursor > 0 && history[cursor - 1]?.board) {
           const prev = history[cursor - 1];
-          const diff = computeBoardDiff(prev.inspect, cur.inspect);
+          const diff = computeBoardDiff(prev.board.inspect, cur.inspect);
           return okJson({
             comparing: `revision ${prev.revision} -> revision ${cur.revision}`,
             base_revision: prev.revision,
@@ -309,51 +543,88 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
             `Revision mismatch: expected base_revision ${cur.revision} (got ${a.base_revision}). Re-inspect before applying.`
           );
         }
-        const nextRev = {
-          revision: cur.revision + 1,
-          label: `Routed (${proposal.inspect.stats.total_vias} vias, ${proposal.inspect.stats.open_connections} open)`,
-          filename: proposal.filename,
-          format: proposal.format,
-          boardBytes: proposal.boardBytes,
-          proBytes: proposal.proBytes,
-          druBytes: proposal.druBytes,
-          routedOutputName: proposal.routedOutputName,
-          routedOutputBytes: proposal.routedOutputBytes,
-          inspect: proposal.inspect,
-          drc: proposal.drc,
-        };
-        history = history.slice(0, cursor + 1);
-        history.push(nextRev);
-        cursor = history.length - 1;
-        proposal = null;
+        const prevProj = currentProject();
+        const nextProj = prevProj
+          ? { ...prevProj, stale: { ...(prevProj.stale || {}), pcb: false, drc: false, fab: false } }
+          : null;
+        const p = proposal;
+        const nextRev = commitRev({
+          label: `Routed (${p.inspect.stats.total_vias} vias, ${p.inspect.stats.open_connections} open)`,
+          project: nextProj,
+          board: {
+            filename: p.filename,
+            format: p.format,
+            boardBytes: p.boardBytes,
+            proBytes: p.proBytes,
+            druBytes: p.druBytes,
+            routedOutputName: p.routedOutputName,
+            routedOutputBytes: p.routedOutputBytes,
+            inspect: p.inspect,
+            drc: p.drc,
+          },
+          nextMode: 'pcb',
+        });
         return okJson({
           applied: true,
           revision: nextRev.revision,
-          board: summaryOf(nextRev),
-          drc_summary: explainDrcSummary(nextRev.drc),
+          board: summaryOf(current()),
+          drc_summary: explainDrcSummary(p.drc),
         });
       }
       if (name === 'discard_proposal') {
         if (!proposal) return okJson({ discarded: false, message: 'No pending proposal.' });
         proposal = null;
-        return okJson({ discarded: true, revision: current()?.revision ?? 0 });
+        return okJson({ discarded: true, revision: currentRev()?.revision ?? 0 });
       }
       if (name === 'run_drc') {
         const entry = activeState(a.target || 'active');
         return okJson({
           target: entry === proposal ? 'proposal' : 'current',
-          revision: current()?.revision ?? 0,
+          revision: currentRev()?.revision ?? 0,
           ...entry.drc,
           summary: explainDrcSummary(entry.drc),
         });
       }
       if (name === 'explain_issue') {
+        const proj = currentProject();
+        const curBoard = current() || proposal;
+        const wantErc =
+          (typeof a.issue_id === 'string' && a.issue_id.startsWith('erc-')) ||
+          (!a.issue_id && !a.net && viewMode !== 'pcb' && proj?.erc?.issues?.length > 0) ||
+          (!curBoard && proj);
+
+        if (wantErc && proj) {
+          const erc = proj.erc || runErc(proj);
+          const issues = erc.issues || [];
+          let issue = null;
+          if (a.issue_id && a.issue_id !== 'this') {
+            issue = issues.find((i) => i.id === a.issue_id) || null;
+            if (!issue) return errText(`ERC issue "${a.issue_id}" not found.`);
+          } else {
+            issue = issues.find((i) => i.severity === 'error') || issues[0] || null;
+          }
+          if (!issue) {
+            return okJson({
+              issue: null,
+              explanation: explainErcSummary(erc),
+              unsupported_rules: erc.unsupported_rules,
+            });
+          }
+          if (a.focus !== false) {
+            viewMode = 'schematic';
+            view.focus_issue = issue.id;
+            view.highlight_net = issue.net || '';
+          }
+          return okJson(explainErcIssue(issue));
+        }
+
         const entry = activeState('active');
         if (a.net) {
           const netObj = (entry.inspect.nets || []).find((n) => n.name === a.net);
           if (!netObj) return errText(`Net "${a.net}" was not found on ${entry.inspect.design_name}.`);
           const relIssues = (entry.drc.issues || []).filter((i) => (i.nets || []).includes(a.net));
           if (a.focus !== false) {
+            viewMode = 'pcb';
             view.highlight_net = a.net;
             view.focus_issue = relIssues[0]?.id || '';
           }
@@ -383,12 +654,14 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           });
         }
         if (a.focus !== false) {
+          viewMode = 'pcb';
           view.focus_issue = issue.id;
           view.highlight_net = issue.nets?.[0] || '';
         }
         return okJson(explainDrcIssue(issue));
       }
       if (name === 'set_view') {
+        if (a.mode && ['blocks', 'schematic', 'pcb'].includes(a.mode)) viewMode = a.mode;
         for (const k of ['front', 'back', 'pads', 'zones', 'ratsnest', 'issues', 'keepouts']) {
           if (typeof a[k] === 'boolean') view[k] = a[k];
         }
@@ -396,21 +669,66 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         if (typeof a.highlight_component === 'string') view.highlight_component = a.highlight_component;
         if (typeof a.focus_issue === 'string') view.focus_issue = a.focus_issue;
         if (a.fit === true) view.focus_issue = '';
-        return okJson({ view });
+        return okJson({ view_mode: viewMode, view });
       }
       if (name === 'preview_board') {
-        const entry = activeState(a.target || 'active');
+        const width = a.width ?? 960;
+        const height = a.height ?? 640;
+        const reqMode = a.view_mode === 'active' || !a.view_mode ? viewMode : a.view_mode;
         const renderView = {
           ...view,
           ...(a.focus_issue ? { focus_issue: a.focus_issue } : {}),
           ...(a.highlight_net ? { highlight_net: a.highlight_net } : {}),
         };
-        const width = a.width ?? 960;
-        const height = a.height ?? 640;
+        if (reqMode === 'blocks') {
+          const proj = requireProject();
+          const png = renderBlocksPng(proj, { width, height });
+          return {
+            content: [
+              { type: 'image', data: png.toString('base64'), mimeType: 'image/png' },
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  view_mode: 'blocks',
+                  revision: currentRev()?.revision ?? 0,
+                  project_name: proj.meta.name,
+                  blocks: proj.blocks.length,
+                  width,
+                  height,
+                }),
+              },
+            ],
+          };
+        }
+        if (reqMode === 'schematic') {
+          const proj = requireProject();
+          const png = renderSchematicPng(proj, { view: renderView, width, height });
+          return {
+            content: [
+              { type: 'image', data: png.toString('base64'), mimeType: 'image/png' },
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  view_mode: 'schematic',
+                  revision: currentRev()?.revision ?? 0,
+                  project_name: proj.meta.name,
+                  symbols: proj.schematic.symbols.length,
+                  nets: proj.schematic.nets.length,
+                  erc_errors: proj.erc?.error_count ?? 0,
+                  erc_warnings: proj.erc?.warning_count ?? 0,
+                  width,
+                  height,
+                }),
+              },
+            ],
+          };
+        }
+        const entry = activeState(a.target || 'active');
         const png = renderBoardPng(entry.inspect, { drc: entry.drc, view: renderView, width, height });
         const meta = {
+          view_mode: 'pcb',
           target: entry === proposal ? 'proposal' : 'current',
-          revision: current()?.revision ?? 0,
+          revision: currentRev()?.revision ?? 0,
           design_name: entry.inspect.design_name,
           width,
           height,
@@ -517,13 +835,30 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         if (cursor <= 0) return errText('Nothing to undo.');
         cursor -= 1;
         proposal = null;
-        return okJson({ undone: true, revision: current().revision, label: current().label });
+        const rev = currentRev();
+        if (viewMode === 'pcb' && !rev?.board && rev?.project) viewMode = 'schematic';
+        return okJson({
+          undone: true,
+          revision: rev.revision,
+          label: rev.label,
+          erc: rev.project?.erc
+            ? { passed: rev.project.erc.passed, error_count: rev.project.erc.error_count, warning_count: rev.project.erc.warning_count }
+            : null,
+        });
       }
       if (name === 'redo') {
         if (cursor + 1 >= history.length) return errText('Nothing to redo.');
         cursor += 1;
         proposal = null;
-        return okJson({ redone: true, revision: current().revision, label: current().label });
+        const rev = currentRev();
+        return okJson({
+          redone: true,
+          revision: rev.revision,
+          label: rev.label,
+          erc: rev.project?.erc
+            ? { passed: rev.project.erc.passed, error_count: rev.project.erc.error_count, warning_count: rev.project.erc.warning_count }
+            : null,
+        });
       }
       return errText(`Unknown tool "${name}".`);
     } catch (err) {

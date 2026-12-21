@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// BoardLab project state store: revisions, undo/redo history, pending proposals, selection,
-// view flags, and conversation log.
+// BoardLab unified project & PCB revision store: requirements, blocks, schematic + ERC,
+// compiled/loaded PCB revisions, pending routing proposals, unified 1-step undo/redo,
+// selection, view mode, and designer conversation log.
 
 export function createStore() {
   const listeners = new Set();
 
   const state = {
-    /** @type {Array<{ revision: number, label: string, filename: string, format: string, boardBytes: Uint8Array, proBytes: Uint8Array | null, druBytes: Uint8Array | null, routedOutputName: string | null, routedOutputBytes: Uint8Array | null, inspect: object, drc: object }>} */
+    /**
+     * Unified revision history. Each entry has:
+     *   revision: number
+     *   label: string
+     *   project: object | null   (Step 2 requirements/blocks/schematic/ERC snapshot)
+     *   board: object | null     ({ filename, format, boardBytes, proBytes, druBytes, routedOutputName, routedOutputBytes, inspect, drc })
+     */
     history: [],
     cursor: -1,
     /** @type {object | null} */
@@ -17,6 +24,10 @@ export function createStore() {
     selectedIssueDetail: null,
     /** @type {object | null} */
     fabCache: null,
+    /** @type {object | null} */
+    lastImpact: null,
+    /** @type {'blocks' | 'schematic' | 'pcb'} */
+    viewMode: 'blocks',
     view: {
       front: true,
       back: true,
@@ -34,10 +45,11 @@ export function createStore() {
     serverAvailable: false,
     serverConsent: false,
     enginePref: 'wasm', // 'wasm' | 'server'
+    costQty: 5,
     /** @type {Array<{ id: number, role: 'user' | 'designer' | 'system', text: string, tool?: string, trace?: object, badge?: string }>} */
     messages: [],
     demoStep: 0,
-    demoId: 'sonde_xilinx',
+    demoId: 'zigbee_dongle',
   };
 
   let msgSeq = 1;
@@ -52,8 +64,21 @@ export function createStore() {
     }
   };
 
-  function current() {
+  function currentRev() {
     return state.cursor >= 0 ? state.history[state.cursor] : null;
+  }
+
+  function currentProject() {
+    return currentRev()?.project || null;
+  }
+
+  /**
+   * Returns current approved PCB entry (with revision & label merged) or null if no PCB is loaded/compiled yet.
+   */
+  function current() {
+    const rev = currentRev();
+    if (!rev || !rev.board) return null;
+    return { revision: rev.revision, label: rev.label, ...rev.board };
   }
 
   function active(target = 'active') {
@@ -62,18 +87,80 @@ export function createStore() {
     return current();
   }
 
+  /**
+   * Loads a standalone PCB board (Step 1 flow), resetting history to revision 1.
+   */
   function loadInitial(entry) {
-    state.history = [{ ...entry, revision: 1 }];
+    const { label, ...boardFields } = entry;
+    state.history = [
+      {
+        revision: 1,
+        label: label || `Loaded ${boardFields.filename}`,
+        project: null,
+        board: boardFields,
+      },
+    ];
     state.cursor = 0;
     state.proposal = null;
     state.selection = null;
     state.selectedIssueDetail = null;
     state.fabCache = null;
+    state.lastImpact = null;
+    state.viewMode = 'pcb';
     state.view.highlight_net = '';
     state.view.highlight_component = '';
     state.view.focus_issue = '';
     state.demoStep = 1;
     notify();
+  }
+
+  /**
+   * Loads a fresh Step 2 requirements + block diagram + schematic project, resetting history to revision 1.
+   */
+  function loadProject(project, label = 'Created project', viewMode = 'blocks') {
+    state.history = [
+      {
+        revision: 1,
+        label,
+        project,
+        board: null,
+      },
+    ];
+    state.cursor = 0;
+    state.proposal = null;
+    state.selection = null;
+    state.selectedIssueDetail = null;
+    state.fabCache = null;
+    state.lastImpact = null;
+    state.viewMode = viewMode;
+    state.view.highlight_net = '';
+    state.view.highlight_component = '';
+    state.view.focus_issue = '';
+    state.demoStep = 1;
+    notify();
+  }
+
+  /**
+   * Commits a new unified revision (updating project and/or board while preserving the other).
+   */
+  function commitRevision({ label, project, board, keepBoard = true, keepProject = true, impact = null, viewMode = null }) {
+    const prev = currentRev();
+    const nextNum = prev ? prev.revision + 1 : 1;
+    const nextEntry = {
+      revision: nextNum,
+      label: label || `Revision ${nextNum}`,
+      project: project !== undefined ? project : keepProject ? prev?.project ?? null : null,
+      board: board !== undefined ? board : keepBoard ? prev?.board ?? null : null,
+    };
+    state.history = state.history.slice(0, state.cursor + 1);
+    state.history.push(nextEntry);
+    state.cursor = state.history.length - 1;
+    state.proposal = null;
+    state.fabCache = null;
+    if (impact !== null) state.lastImpact = impact;
+    if (viewMode) state.viewMode = viewMode;
+    notify();
+    return nextEntry;
   }
 
   function setProposal(prop) {
@@ -83,19 +170,24 @@ export function createStore() {
   }
 
   function applyProposal(baseRevision) {
+    const rev = currentRev();
     const cur = current();
-    if (!cur || !state.proposal) {
+    if (!rev || !cur || !state.proposal) {
       throw new Error('No pending routing proposal to apply.');
     }
-    if (baseRevision !== cur.revision || state.proposal.baseRevision !== cur.revision) {
+    if (baseRevision !== rev.revision || state.proposal.baseRevision !== rev.revision) {
       throw new Error(
-        `Revision mismatch: expected base_revision ${cur.revision} (got ${baseRevision}).`
+        `Revision mismatch: expected base_revision ${rev.revision} (got ${baseRevision}).`
       );
     }
     const p = state.proposal;
-    const nextRev = {
-      revision: cur.revision + 1,
-      label: `Routed (${p.inspect.stats.total_vias} vias, ${p.inspect.stats.open_connections} open)`,
+    const nextProject = rev.project
+      ? {
+          ...rev.project,
+          stale: { ...(rev.project.stale || {}), pcb: false, drc: false, fab: false },
+        }
+      : null;
+    const nextBoard = {
       filename: p.filename,
       format: p.format,
       boardBytes: p.boardBytes,
@@ -106,13 +198,13 @@ export function createStore() {
       inspect: p.inspect,
       drc: p.drc,
     };
-    state.history = state.history.slice(0, state.cursor + 1);
-    state.history.push(nextRev);
-    state.cursor = state.history.length - 1;
-    state.proposal = null;
-    state.fabCache = null;
-    notify();
-    return nextRev;
+    const nextRev = commitRevision({
+      label: `Routed (${p.inspect.stats.total_vias} vias, ${p.inspect.stats.open_connections} open)`,
+      project: nextProject,
+      board: nextBoard,
+      viewMode: 'pcb',
+    });
+    return { revision: nextRev.revision, label: nextRev.label, ...nextRev.board };
   }
 
   function discardProposal() {
@@ -129,8 +221,13 @@ export function createStore() {
     state.cursor -= 1;
     state.proposal = null;
     state.fabCache = null;
+    state.selectedIssueDetail = null;
+    const rev = currentRev();
+    if (state.viewMode === 'pcb' && !rev?.board && rev?.project) {
+      state.viewMode = 'schematic';
+    }
     notify();
-    return current();
+    return rev;
   }
 
   function redo() {
@@ -138,12 +235,23 @@ export function createStore() {
     state.cursor += 1;
     state.proposal = null;
     state.fabCache = null;
+    state.selectedIssueDetail = null;
     notify();
-    return current();
+    return currentRev();
+  }
+
+  function setViewMode(mode) {
+    if (!['blocks', 'schematic', 'pcb'].includes(mode)) return;
+    state.viewMode = mode;
+    notify();
   }
 
   function setView(patch) {
-    Object.assign(state.view, patch);
+    if (patch.mode && ['blocks', 'schematic', 'pcb'].includes(patch.mode)) {
+      state.viewMode = patch.mode;
+    }
+    const { mode: _ignored, ...rest } = patch;
+    Object.assign(state.view, rest);
     notify();
   }
 
@@ -163,9 +271,14 @@ export function createStore() {
     notify();
   }
 
+  function setCostQty(qty) {
+    state.costQty = Math.max(1, Math.min(1000, Math.round(Number(qty) || 5)));
+    notify();
+  }
+
   function addMessage(msg) {
     state.messages.push({ id: msgSeq++, ...msg });
-    if (state.messages.length > 80) state.messages.shift();
+    if (state.messages.length > 100) state.messages.shift();
     notify();
   }
 
@@ -181,18 +294,24 @@ export function createStore() {
 
   return {
     state,
+    currentRev,
+    currentProject,
     current,
     active,
     loadInitial,
+    loadProject,
+    commitRevision,
     setProposal,
     applyProposal,
     discardProposal,
     undo,
     redo,
+    setViewMode,
     setView,
     setSelection,
     setBusy,
     setFabCache,
+    setCostQty,
     addMessage,
     clearMessages,
     subscribe,

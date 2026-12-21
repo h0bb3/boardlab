@@ -32,12 +32,17 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
 
   function resize() {
     const rect = canvas.getBoundingClientRect();
-    cssW = Math.max(100, Math.round(rect.width || 800));
-    cssH = Math.max(100, Math.round(rect.height || 500));
+    if (rect.width < 20 || rect.height < 20) return;
+    const nextW = Math.round(rect.width);
+    const nextH = Math.round(rect.height);
+    const sizeChanged = Math.abs(nextW - cssW) > 24 || Math.abs(nextH - cssH) > 24;
+    cssW = nextW;
+    cssH = nextH;
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = Math.round(cssW * dpr);
     canvas.height = Math.round(cssH * dpr);
-    draw();
+    if (sizeChanged && inspect && !view.focus_issue) fit();
+    else draw();
   }
 
   function toScreen(xMm, yMm) {
@@ -172,11 +177,20 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
 
     // 3. Keepout zones
     if (useView.keepouts !== false && useInspect.keepouts?.length) {
+      const labeledKeepouts = new Set();
       for (const k of useInspect.keepouts) {
         if (!k.pts?.length) continue;
+        let minSx = Infinity;
+        let maxSx = -Infinity;
+        let minSy = Infinity;
+        let maxSy = -Infinity;
         g.beginPath();
         k.pts.forEach(([x, y], i) => {
           const [sx, sy] = proj(x, y);
+          if (sx < minSx) minSx = sx;
+          if (sx > maxSx) maxSx = sx;
+          if (sy < minSy) minSy = sy;
+          if (sy > maxSy) maxSy = sy;
           if (i === 0) g.moveTo(sx, sy);
           else g.lineTo(sx, sy);
         });
@@ -186,6 +200,17 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
         g.strokeStyle = pal.keepoutStroke;
         g.lineWidth = 1;
         g.stroke();
+        const kw = maxSx - minSx;
+        const kh = maxSy - minSy;
+        const boxKey = `${Math.round(minSx / 10)},${Math.round(minSy / 10)}`;
+        if (kw >= 54 && kh >= 30 && !labeledKeepouts.has(boxKey)) {
+          labeledKeepouts.add(boxKey);
+          g.fillStyle = pal.keepoutStroke;
+          g.font = '700 10px "DM Sans", system-ui, sans-serif';
+          g.textAlign = 'center';
+          g.textBaseline = 'middle';
+          g.fillText('RF Keepout', (minSx + maxSx) * 0.5, (minSy + maxSy) * 0.5);
+        }
       }
     }
 
@@ -568,11 +593,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     { passive: false }
   );
 
-  const ro = new ResizeObserver(() => {
-    const prevH = cssH;
-    resize();
-    if (Math.abs(cssH - prevH) > 24 && inspect && !view.focus_issue) fit();
-  });
+  const ro = new ResizeObserver(() => resize());
   ro.observe(canvas);
   resize();
 

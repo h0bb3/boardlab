@@ -379,3 +379,174 @@ export function renderBoardPng(inspect, { drc = null, view = {}, width = 960, he
 
   return encodePng(w, h, c.buf);
 }
+
+import { getPart, getSymbol } from '../src/eda/library.js';
+import { pinSchematicPosition } from '../src/eda/erc.js';
+
+/**
+ * Renders a BoardLab block diagram into a PNG Buffer for headless MCP preview_board calls.
+ */
+export function renderBlocksPng(project, { width = 960, height = 640 } = {}) {
+  const w = Math.max(320, Math.min(1600, Math.round(width)));
+  const h = Math.max(240, Math.min(1200, Math.round(height)));
+  const c = createCanvas(w, h, [22, 34, 35]);
+
+  for (let gx = 24; gx < w; gx += 24) {
+    for (let gy = 24; gy < h; gy += 24) {
+      c.fillRect(gx, gy, gx, gy, [52, 76, 77, 0.7]);
+    }
+  }
+
+  const blocks = project?.blocks || [];
+  if (!blocks.length) return encodePng(w, h, c.buf);
+
+  const scaleX = (w - 80) / 96;
+  const scaleY = (h - 90) / 42;
+  const scale = Math.min(scaleX, scaleY);
+  const ox = (w - 96 * scale) * 0.5;
+  const oy = (h - 42 * scale) * 0.5;
+  const pt = (gx, gy) => [ox + gx * scale, oy + gy * scale];
+
+  const byId = new Map(blocks.map((b) => [b.id, b]));
+
+  // Draw inter-block links
+  for (const b of blocks) {
+    const [x1, y1] = pt(b.x + b.w, b.y + b.h * 0.5);
+    for (const lnk of b.links || []) {
+      const dst = byId.get(lnk.to);
+      if (!dst) continue;
+      const [x2, y2] = pt(dst.x, dst.y + dst.h * 0.5);
+      const midX = (x1 + x2) * 0.5;
+      c.drawSegment(x1, y1, midX, y1, 2.2, [101, 205, 185, 0.9]);
+      c.drawSegment(midX, y1, midX, y2, 2.2, [101, 205, 185, 0.9]);
+      c.drawSegment(midX, y2, x2, y2, 2.2, [101, 205, 185, 0.9]);
+      c.fillCircle(x2, y2, 3.5, [101, 205, 185, 1]);
+    }
+  }
+
+  // Draw functional blocks with requirement-status accent bar
+  for (const b of blocks) {
+    const [x0, y0] = pt(b.x, b.y);
+    const [x1, y1] = pt(b.x + b.w, b.y + b.h);
+    const reqStatuses = (b.requirements || []).map((k) => project.requirements?.[k]?.status || 'open');
+    const accent = reqStatuses.includes('open')
+      ? [242, 96, 88, 1]
+      : reqStatuses.includes('assumed')
+        ? [245, 184, 68, 1]
+        : [82, 204, 150, 1];
+    c.fillRect(x0, y0, x1, y1, [28, 46, 47, 0.96]);
+    c.fillRect(x0, y0, x0 + 6, y1, accent);
+    c.drawSegment(x0, y0, x1, y0, 1.8, [110, 155, 152, 0.9]);
+    c.drawSegment(x1, y0, x1, y1, 1.8, [110, 155, 152, 0.9]);
+    c.drawSegment(x1, y1, x0, y1, 1.8, [110, 155, 152, 0.9]);
+    c.drawSegment(x0, y1, x0, y0, 1.8, [110, 155, 152, 0.9]);
+    // Component reference indicators inside block
+    (b.refs || []).forEach((ref, idx) => {
+      const sym = project.schematic?.symbols?.find((s) => s.ref === ref);
+      const part = sym ? getPart(sym.part_id) : null;
+      const bx = x0 + 16 + (idx % 4) * 28;
+      const by = y1 - 18 - Math.floor(idx / 4) * 16;
+      c.fillRect(bx, by, bx + 22, by + 10, part ? [13, 115, 102, 0.9] : [80, 96, 98, 0.8]);
+    });
+  }
+
+  return encodePng(w, h, c.buf);
+}
+
+/**
+ * Renders a BoardLab schematic + ERC issue rings into a PNG Buffer for headless MCP preview_board calls.
+ */
+export function renderSchematicPng(project, { view = {}, width = 960, height = 640 } = {}) {
+  const w = Math.max(320, Math.min(1600, Math.round(width)));
+  const h = Math.max(240, Math.min(1200, Math.round(height)));
+  const c = createCanvas(w, h, [22, 34, 35]);
+
+  for (let gx = 24; gx < w; gx += 24) {
+    for (let gy = 24; gy < h; gy += 24) {
+      c.fillRect(gx, gy, gx, gy, [52, 76, 77, 0.7]);
+    }
+  }
+
+  const symbols = project?.schematic?.symbols || [];
+  if (!symbols.length) return encodePng(w, h, c.buf);
+
+  const scaleX = (w - 80) / 96;
+  const scaleY = (h - 80) / 42;
+  const scale = Math.min(scaleX, scaleY);
+  const ox = (w - 96 * scale) * 0.5;
+  const oy = (h - 42 * scale) * 0.5;
+  const pt = (gx, gy) => [ox + gx * scale, oy + gy * scale];
+
+  const symByRef = new Map(symbols.map((s) => [s.ref, s]));
+  const erc = project.erc;
+  const errorNets = new Set((erc?.issues || []).filter((i) => i.severity === 'error' && i.net).map((i) => i.net));
+
+  // 1. Draw schematic nets (orthogonal Manhattan wires)
+  for (const net of project.schematic.nets || []) {
+    const pts = [];
+    for (const pinRef of net.pins || []) {
+      const [ref, pnum] = pinRef.split('.');
+      const sym = symByRef.get(ref);
+      const def = sym ? getSymbol(sym.symbol_id) : null;
+      const pin = def?.pins?.find((p) => String(p.number) === String(pnum));
+      if (sym && pin) pts.push(pt(...pinSchematicPosition(sym, pin)));
+    }
+    const isErr = errorNets.has(net.name);
+    const isHl = view.highlight_net && view.highlight_net === net.name;
+    const isPower = /^(VBUS|3V3|5V|GND)$/i.test(net.name);
+    const col = isErr
+      ? [242, 92, 84, 1]
+      : isHl
+        ? [255, 240, 140, 1]
+        : isPower
+          ? [235, 179, 84, 0.85]
+          : [101, 205, 185, 0.9];
+    const lineW = isErr || isHl ? 2.6 : 1.7;
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const [x1, y1] = pts[i];
+      const [x2, y2] = pts[i + 1];
+      const mx = (x1 + x2) * 0.5;
+      c.drawSegment(x1, y1, mx, y1, lineW, col);
+      c.drawSegment(mx, y1, mx, y2, lineW, col);
+      c.drawSegment(mx, y2, x2, y2, lineW, col);
+    }
+    for (const [px, py] of pts) {
+      c.fillCircle(px, py, 2.8, col);
+    }
+  }
+
+  // 2. Draw symbols & pins
+  for (const sym of symbols) {
+    const def = getSymbol(sym.symbol_id);
+    if (!def) continue;
+    const [x0, y0] = pt(sym.x, sym.y);
+    const [x1, y1] = pt(sym.x + def.width, sym.y + def.height);
+    c.fillRect(x0, y0, x1, y1, [28, 48, 49, 0.96]);
+    c.drawSegment(x0, y0, x1, y0, 1.8, [160, 205, 198, 1]);
+    c.drawSegment(x1, y0, x1, y1, 1.8, [160, 205, 198, 1]);
+    c.drawSegment(x1, y1, x0, y1, 1.8, [160, 205, 198, 1]);
+    c.drawSegment(x0, y1, x0, y0, 1.8, [160, 205, 198, 1]);
+
+    for (const pin of def.pins) {
+      const [px, py] = pt(...pinSchematicPosition(sym, pin));
+      const edgeX = pin.side === 'left' ? x0 : pin.side === 'right' ? x1 : px;
+      const edgeY = pin.side === 'top' ? y0 : pin.side === 'bottom' ? y1 : py;
+      c.drawSegment(edgeX, edgeY, px, py, 1.8, [228, 188, 108, 0.95]);
+      c.fillCircle(px, py, 2.6, [238, 210, 130, 1]);
+    }
+  }
+
+  // 3. ERC issue callout rings
+  if (view.issues !== false && erc?.issues?.length) {
+    for (const iss of erc.issues) {
+      if (!Array.isArray(iss.location)) continue;
+      const [ix, iy] = pt(iss.location[0], iss.location[1]);
+      const isFocused = view.focus_issue && view.focus_issue === iss.id;
+      const col = iss.severity === 'error' ? [242, 92, 84, 0.98] : [245, 184, 68, 0.95];
+      c.strokeCircle(ix, iy, isFocused ? 20 : 13, isFocused ? 3.5 : 2.4, col);
+      if (isFocused) c.strokeCircle(ix, iy, 28, 1.5, [255, 236, 150, 0.9]);
+    }
+  }
+
+  return encodePng(w, h, c.buf);
+}

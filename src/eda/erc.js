@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Deterministic Electrical Rules Check (ERC) for BoardLab schematics.
+// Verifies output conflicts (TX<->TX), undriven inputs (RX<->RX), missing power,
+// symbol-to-footprint pin-map integrity, voltage domain compatibility, and unconnected pins.
+
+import { getFootprint, getSymbol } from './library.js';
+
+export const UNSUPPORTED_ERC_RULES = Object.freeze([
+  'SPICE analog / transient simulation (rise time, signal ringing, decoupling impedance)',
+  'USB 2.0 differential impedance (90 ohm) and pair length-matching verification',
+  '2.4 GHz RF antenna tuning, matching network S-parameters, and regulatory EMC/FCC/CE compliance',
+  'Thermal dissipation, LDO power-loss derating, and copper current-carrying capacity',
+  'Automatic cross-check against latest manufacturer PDF datasheet pinout revisions',
+]);
+
+/**
+ * Computes schematic canvas coordinates (grid units) for a given symbol pin so ERC issues
+ * can be ringed and focused directly in the 2D Schematic viewer.
+ */
+export function pinSchematicPosition(symInstance, pin) {
+  const def = getSymbol(symInstance.symbol_id);
+  const w = def?.width ?? 10;
+  const h = def?.height ?? 8;
+  const x = Number(symInstance.x) || 0;
+  const y = Number(symInstance.y) || 0;
+  if (pin.side === 'left') return [x - 2, y + pin.offset];
+  if (pin.side === 'right') return [x + w + 2, y + pin.offset];
+  if (pin.side === 'top') return [x + pin.offset, y - 2];
+  return [x + pin.offset, y + h + 2];
+}
+
+function parsePinRef(refStr) {
+  const s = String(refStr || '').trim();
+  const dot = s.lastIndexOf('.');
+  if (dot <= 0 || dot === s.length - 1) return null;
+  return { ref: s.slice(0, dot), pin: s.slice(dot + 1) };
+}
+
+/**
+ * Runs deterministic ERC over a BoardLab project's schematic and bound footprints.
+ * @param {object} project
+ */
+export function runErc(project) {
+  if (!project || !project.schematic) {
+    return {
+      passed: false,
+      error_count: 1,
+      warning_count: 0,
+      checked_symbols: 0,
+      checked_nets: 0,
+      issues: [
+        {
+          id: 'erc-1',
+          severity: 'error',
+          code: 'empty_schematic',
+          rule: 'Schematic completeness',
+          title: 'No schematic loaded',
+          message: 'Project has no schematic symbols or nets yet.',
+          suggestion: 'Add symbols and wire pins before running ERC.',
+          net: null,
+          refs: [],
+          pins: [],
+          location: [20, 20],
+        },
+      ],
+      unsupported_rules: [...UNSUPPORTED_ERC_RULES],
+    };
+  }
+
+  const symbols = project.schematic.symbols || [];
+  const nets = project.schematic.nets || [];
+  const noConnects = new Set(project.schematic.no_connects || []);
+  const symByRef = new Map(symbols.map((s) => [s.ref, s]));
+  const issues = [];
+  let seq = 1;
+
+  const pushIssue = (item) => {
+    issues.push({ id: `erc-${seq++}`, ...item });
+  };
+
+  // Track which pins belong to which nets
+  const netsByPin = new Map(); // "REF.PIN" -> [netName]
+  const resolvedNets = [];
+
+  for (const net of nets) {
+    const resolvedPins = [];
+    for (const rawPin of net.pins || []) {
+      const parsed = parsePinRef(rawPin);
+      if (!parsed) {
+        pushIssue({
+          severity: 'error',
+          code: 'pin_map_mismatch',
+          rule: 'Net pin reference',
+          title: `Malformed pin reference "${rawPin}" on net ${net.name}`,
+          message: `Net "${net.name}" references "${rawPin}", which is not in REF.PIN format.`,
+          suggestion: 'Use "U1.5" style pin references matching an existing symbol and pin number.',
+          net: net.name,
+          refs: [],
+          pins: [rawPin],
+          location: [15, 15],
+        });
+        continue;
+      }
+      const sym = symByRef.get(parsed.ref);
+      const symDef = sym ? getSymbol(sym.symbol_id) : null;
+      const pinDef = symDef?.pins?.find((p) => String(p.number) === String(parsed.pin));
+      if (!sym || !symDef || !pinDef) {
+        pushIssue({
+          severity: 'error',
+          code: 'pin_map_mismatch',
+          rule: 'Symbol pin integrity',
+          title: `Unknown pin ${rawPin} on net ${net.name}`,
+          message: `Net "${net.name}" connects to ${rawPin}, but ${
+            !sym
+              ? `symbol ${parsed.ref} does not exist`
+              : `symbol ${sym.ref} (${sym.symbol_id}) has no pin ${parsed.pin}`
+          }.`,
+          suggestion: `Remove ${rawPin} from net ${net.name} or bind the matching symbol.`,
+          net: net.name,
+          refs: sym ? [sym.ref] : [],
+          pins: [rawPin],
+          location: sym ? [sym.x + 5, sym.y + 4] : [15, 15],
+        });
+        continue;
+      }
+      const key = `${sym.ref}.${pinDef.number}`;
+      if (!netsByPin.has(key)) netsByPin.set(key, []);
+      netsByPin.get(key).push(net.name);
+      resolvedPins.push({
+        key,
+        ref: sym.ref,
+        sym,
+        pin: pinDef,
+        pos: pinSchematicPosition(sym, pinDef),
+      });
+    }
+    resolvedNets.push({ net, pins: resolvedPins });
+  }
+
+  // Build passive bridge graph so an input fed through a series resistor (e.g. pull-up/current limiter)
+  // from a driven net is recognized, while RX<->RX with no driver is strictly flagged!
+  const netHasActiveDriver = new Map();
+  for (const { net, pins } of resolvedNets) {
+    const hasDriver = pins.some(
+      (p) =>
+        p.pin.type === 'output' ||
+        p.pin.type === 'power_out' ||
+        p.pin.type === 'bidirectional'
+    );
+    netHasActiveDriver.set(net.name, hasDriver);
+  }
+  // Propagate through 2-pin passive components (e.g. resistor pull-up to 3V3)
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const sym of symbols) {
+      const def = getSymbol(sym.symbol_id);
+      if (!def || def.pins.length !== 2 || !def.pins.every((p) => p.type === 'passive')) continue;
+      const n1 = netsByPin.get(`${sym.ref}.${def.pins[0].number}`) || [];
+      const n2 = netsByPin.get(`${sym.ref}.${def.pins[1].number}`) || [];
+      const drv1 = n1.some((n) => netHasActiveDriver.get(n));
+      const drv2 = n2.some((n) => netHasActiveDriver.get(n));
+      if (drv1 && !drv2) {
+        for (const n of n2) {
+          if (!netHasActiveDriver.get(n)) {
+            netHasActiveDriver.set(n, true);
+            changed = true;
+          }
+        }
+      } else if (drv2 && !drv1) {
+        for (const n of n1) {
+          if (!netHasActiveDriver.get(n)) {
+            netHasActiveDriver.set(n, true);
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+
+  // 1. Check symbol-to-footprint pin map integrity & unconnected / unpowered pins
+  for (const sym of symbols) {
+    const symDef = getSymbol(sym.symbol_id);
+    if (!symDef) {
+      pushIssue({
+        severity: 'error',
+        code: 'pin_map_mismatch',
+        rule: 'Symbol library integrity',
+        title: `Unknown symbol "${sym.symbol_id}" on ${sym.ref}`,
+        message: `Component ${sym.ref} references unknown symbol "${sym.symbol_id}".`,
+        suggestion: 'Bind a valid part from the BoardLab catalog.',
+        net: null,
+        refs: [sym.ref],
+        pins: [],
+        location: [sym.x || 15, sym.y || 15],
+      });
+      continue;
+    }
+
+    const fp = getFootprint(sym.footprint_id);
+    if (!fp) {
+      pushIssue({
+        severity: 'error',
+        code: 'pin_map_mismatch',
+        rule: 'Symbol-to-footprint pin map',
+        title: `Missing footprint on ${sym.ref}`,
+        message: `${sym.ref} (${sym.value || symDef.name}) has no valid footprint ("${sym.footprint_id || 'none'}").`,
+        suggestion: `Bind an LCSC/JLCPCB part with a valid footprint to ${sym.ref}.`,
+        net: null,
+        refs: [sym.ref],
+        pins: [],
+        location: [sym.x + symDef.width * 0.5, sym.y + symDef.height * 0.5],
+      });
+    } else {
+      const padNums = new Set(fp.pads.map((p) => String(p.number)));
+      const missingPads = symDef.pins
+        .filter((p) => !padNums.has(String(p.number)))
+        .map((p) => `${p.number} (${p.name})`);
+      if (missingPads.length > 0) {
+        pushIssue({
+          severity: 'error',
+          code: 'pin_map_mismatch',
+          rule: 'Symbol-to-footprint pin map',
+          title: `Footprint pin-map mismatch on ${sym.ref}`,
+          message: `${sym.ref} symbol (${symDef.id}) defines pin(s) ${missingPads.join(', ')}, which do not exist in footprint "${fp.id}" (pads: ${[...padNums].join(', ')}).`,
+          suggestion: `Bind a compatible footprint to ${sym.ref} whose pads cover every symbol pin.`,
+          net: null,
+          refs: [sym.ref],
+          pins: symDef.pins
+            .filter((p) => !padNums.has(String(p.number)))
+            .map((p) => `${sym.ref}.${p.number}`),
+          location: [sym.x + symDef.width * 0.5, sym.y + symDef.height * 0.5],
+        });
+      }
+    }
+
+    for (const pin of symDef.pins) {
+      const key = `${sym.ref}.${pin.number}`;
+      const connectedNets = netsByPin.get(key) || [];
+      const pos = pinSchematicPosition(sym, pin);
+      if (connectedNets.length === 0) {
+        if (pin.type === 'power_in') {
+          pushIssue({
+            severity: 'error',
+            code: 'missing_power',
+            rule: 'Power supply completeness',
+            title: `Unpowered power pin ${sym.ref}.${pin.number} (${pin.name})`,
+            message: `Power input pin ${sym.ref}.${pin.number} (${pin.name}) is not connected to any power rail.`,
+            suggestion: `Connect ${key} to the appropriate supply net (e.g. ${pin.voltage_v === 0 ? 'GND' : pin.voltage_v ? `${pin.voltage_v}V rail` : 'power net'}).`,
+            net: null,
+            refs: [sym.ref],
+            pins: [key],
+            location: pos,
+          });
+        } else if (!noConnects.has(key)) {
+          if (pin.type === 'input') {
+            pushIssue({
+              severity: 'error',
+              code: 'input_undriven',
+              rule: 'Driven input pins',
+              title: `Floating input pin ${sym.ref}.${pin.number} (${pin.name})`,
+              message: `Input pin ${sym.ref}.${pin.number} (${pin.name}) is left floating with no driver and no no-connect marker.`,
+              suggestion: `Wire ${key} to a driving output/rail, or mark it no-connect if intentionally unused.`,
+              net: null,
+              refs: [sym.ref],
+              pins: [key],
+              location: pos,
+            });
+          } else {
+            pushIssue({
+              severity: 'warning',
+              code: 'unconnected_pin',
+              rule: 'Unconnected pins',
+              title: `Unconnected pin ${sym.ref}.${pin.number} (${pin.name})`,
+              message: `Pin ${sym.ref}.${pin.number} (${pin.name}, ${pin.type}) is not wired to any net.`,
+              suggestion: `Wire ${key} to a net or explicitly mark it as no-connect with set_no_connect.`,
+              net: null,
+              refs: [sym.ref],
+              pins: [key],
+              location: pos,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Per-net electrical checks: output_conflict, input_undriven, missing_power, voltage_domain_mismatch
+  for (const { net, pins } of resolvedNets) {
+    if (pins.length === 0) continue;
+    const avgX = pins.reduce((acc, p) => acc + p.pos[0], 0) / pins.length;
+    const avgY = pins.reduce((acc, p) => acc + p.pos[1], 0) / pins.length;
+
+    const outputs = pins.filter((p) => p.pin.type === 'output');
+    const powerOuts = pins.filter((p) => p.pin.type === 'power_out');
+    const inputs = pins.filter((p) => p.pin.type === 'input');
+    const powerIns = pins.filter((p) => p.pin.type === 'power_in');
+    const drivers = [...outputs, ...powerOuts];
+
+    // 2a. Output-to-output conflict (e.g. TX <-> TX or two regulators fighting)
+    if (drivers.length >= 2) {
+      const desc = drivers.map((p) => `${p.ref}.${p.pin.number} (${p.pin.name})`).join(' and ');
+      const isTxConflict = drivers.every((p) => /tx/i.test(p.pin.name));
+      pushIssue({
+        severity: 'error',
+        code: 'output_conflict',
+        rule: 'No output-to-output contention',
+        title: `Output conflict on net ${net.name} (${drivers.map((p) => `${p.ref}.${p.pin.name}`).join(' ↔ ')})`,
+        message: `Two outputs drive net "${net.name}" simultaneously: ${desc}. Direct output contention can short-circuit push-pull drivers and prevent communication.`,
+        suggestion: isTxConflict
+          ? `Cross the UART lines so each TXD output drives the opposite device's RXD input (TX ↔ RX).`
+          : `Remove one driver from net "${net.name}" so only a single output drives the net.`,
+        net: net.name,
+        refs: [...new Set(drivers.map((p) => p.ref))],
+        pins: drivers.map((p) => p.key),
+        location: [avgX, avgY],
+      });
+    }
+
+    // 2b. Undriven inputs (e.g. RX <-> RX wired together with no TX output!)
+    if (inputs.length > 0 && !netHasActiveDriver.get(net.name)) {
+      const desc = inputs.map((p) => `${p.ref}.${p.pin.number} (${p.pin.name})`).join(', ');
+      const isRxPair = inputs.length >= 2 && inputs.every((p) => /rx/i.test(p.pin.name));
+      pushIssue({
+        severity: 'error',
+        code: 'input_undriven',
+        rule: 'Driven input pins',
+        title: `Undriven input(s) on net ${net.name} (${inputs.map((p) => `${p.ref}.${p.pin.name}`).join(' ↔ ')})`,
+        message: `Net "${net.name}" connects input pin(s) ${desc} with no driving output, bidirectional pin, or power rail.`,
+        suggestion: isRxPair
+          ? `Cross the UART lines so each RXD input is driven by the partner device's TXD output.`
+          : `Connect net "${net.name}" to an output driver or pull-up/pull-down rail.`,
+        net: net.name,
+        refs: [...new Set(inputs.map((p) => p.ref))],
+        pins: inputs.map((p) => p.key),
+        location: [avgX, avgY],
+      });
+    }
+
+    // 2c. Missing power source on a power_in net
+    if (powerIns.length > 0 && powerOuts.length === 0) {
+      const desc = powerIns.map((p) => `${p.ref}.${p.pin.number} (${p.pin.name})`).join(', ');
+      pushIssue({
+        severity: 'error',
+        code: 'missing_power',
+        rule: 'Power supply completeness',
+        title: `No power source driving net ${net.name}`,
+        message: `Power input pin(s) ${desc} on net "${net.name}" have no power_out source driving this rail.`,
+        suggestion: `Connect a voltage regulator output or connector power source to net "${net.name}".`,
+        net: net.name,
+        refs: [...new Set(powerIns.map((p) => p.ref))],
+        pins: powerIns.map((p) => p.key),
+        location: [avgX, avgY],
+      });
+    }
+
+    // 2d. Voltage domain mismatch (e.g. 5V VBUS connected to a 3.3V-max radio pin)
+    const drivenVoltages = drivers
+      .map((p) => p.pin.voltage_v)
+      .filter((v) => typeof v === 'number' && Number.isFinite(v));
+    if (drivenVoltages.length > 0) {
+      const maxDrivenV = Math.max(...drivenVoltages);
+      const minDrivenV = Math.min(...drivenVoltages);
+      if (maxDrivenV - minDrivenV > 0.5) {
+        pushIssue({
+          severity: 'error',
+          code: 'voltage_domain_mismatch',
+          rule: 'Voltage domain compatibility',
+          title: `Conflicting supply voltages on net ${net.name} (${minDrivenV}V vs ${maxDrivenV}V)`,
+          message: `Net "${net.name}" shorts drivers at ${minDrivenV}V and ${maxDrivenV}V together.`,
+          suggestion: `Separate the ${minDrivenV}V and ${maxDrivenV}V nets.`,
+          net: net.name,
+          refs: [...new Set(drivers.map((p) => p.ref))],
+          pins: drivers.map((p) => p.key),
+          location: [avgX, avgY],
+        });
+      }
+      for (const p of pins) {
+        const limitV =
+          typeof p.pin.max_voltage_v === 'number'
+            ? p.pin.max_voltage_v
+            : typeof p.pin.voltage_v === 'number'
+              ? p.pin.voltage_v + 0.4
+              : null;
+        if (limitV !== null && maxDrivenV > limitV + 0.05) {
+          pushIssue({
+            severity: 'error',
+            code: 'voltage_domain_mismatch',
+            rule: 'Voltage domain compatibility',
+            title: `Over-voltage on ${p.ref}.${p.pin.number} (${p.pin.name}) via net ${net.name}`,
+            message: `Net "${net.name}" is driven at ${maxDrivenV}V, exceeding ${p.ref}.${p.pin.number} (${p.pin.name}) maximum rating of ${limitV}V.`,
+            suggestion: `Move ${p.key} to a ${p.pin.voltage_v ?? 3.3}V rail or insert a voltage regulator / level shifter.`,
+            net: net.name,
+            refs: [p.ref],
+            pins: [p.key],
+            location: p.pos,
+          });
+        }
+      }
+    }
+  }
+
+  const errorCount = issues.filter((i) => i.severity === 'error').length;
+  const warningCount = issues.filter((i) => i.severity === 'warning').length;
+
+  return {
+    passed: errorCount === 0,
+    error_count: errorCount,
+    warning_count: warningCount,
+    checked_symbols: symbols.length,
+    checked_nets: nets.length,
+    issues,
+    unsupported_rules: [...UNSUPPORTED_ERC_RULES],
+  };
+}
+
+/**
+ * Plain-English summary of an ERC report.
+ */
+export function explainErcSummary(erc) {
+  if (!erc) return 'ERC has not been run on this schematic yet.';
+  const status = erc.passed
+    ? 'ERC passed with 0 errors'
+    : `ERC caught ${erc.error_count} error${erc.error_count === 1 ? '' : 's'}`;
+  const warn =
+    erc.warning_count > 0
+      ? ` and ${erc.warning_count} warning${erc.warning_count === 1 ? '' : 's'}`
+      : ' and 0 warnings';
+  return `${status}${warn} across ${erc.checked_symbols} symbols and ${erc.checked_nets} nets. (${erc.unsupported_rules?.length || 0} verification domains remain outside built-in ERC.)`;
+}
+
+/**
+ * Plain-English explanation for a single ERC issue.
+ */
+export function explainErcIssue(issue) {
+  if (!issue) return null;
+  return {
+    id: issue.id,
+    kind: 'erc',
+    severity: issue.severity,
+    code: issue.code,
+    rule: issue.rule,
+    title: issue.title,
+    net: issue.net,
+    refs: issue.refs,
+    pins: issue.pins,
+    location: issue.location,
+    explanation: issue.message,
+    recommended_action: issue.suggestion,
+  };
+}

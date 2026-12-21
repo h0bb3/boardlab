@@ -4,12 +4,22 @@
 
 export const DEMO_BOARDS = Object.freeze([
   {
+    id: 'zigbee_dongle',
+    label: 'Zigbee 3.0 USB Dongle (Step 2: Full AI Workflow)',
+    filename: 'zigbee-dongle.kicad_pcb',
+    proFilename: 'zigbee-dongle.kicad_pro',
+    format: 'project',
+    description:
+      'End-to-end Step 2 design flow: requirements → block diagram → LCSC/JLCPCB parts → schematic + ERC → compiled 2-layer KiCad PCB → WASM autoroute → DRC → Gerbers.',
+  },
+  {
     id: 'sonde_xilinx',
     label: 'Sonde Xilinx (KiCad 2L · 42 nets)',
     filename: 'sonde_xilinx.kicad_pcb',
     proFilename: 'sonde_xilinx.kicad_pro',
     format: 'kicad_pcb',
-    description: '2-layer KiCad demo probe with 42 nets and 66 connections; routes cleanly in ~0.8 s in WASM with 2 vias and 0 DRC errors.',
+    description:
+      '2-layer KiCad demo probe with 42 nets and 66 connections; routes cleanly in ~0.8 s in WASM with 2 vias and 0 DRC errors.',
   },
   {
     id: 'ecc83',
@@ -17,7 +27,8 @@ export const DEMO_BOARDS = Object.freeze([
     filename: 'ecc83.kicad_pcb',
     proFilename: 'ecc83.kicad_pro',
     format: 'kicad_pcb',
-    description: 'Compact 2-layer board with a bottom copper pour carrying GND; routes in ~0.1 s in WASM with 0 vias.',
+    description:
+      'Compact 2-layer board with a bottom copper pour carrying GND; routes in ~0.1 s in WASM with 0 vias.',
   },
   {
     id: 'pic_programmer',
@@ -25,7 +36,8 @@ export const DEMO_BOARDS = Object.freeze([
     filename: 'pic_programmer.kicad_pcb',
     proFilename: 'pic_programmer.kicad_pro',
     format: 'kicad_pcb',
-    description: 'Larger 2-layer through-hole programmer with 111 nets and 125 connections; routes in ~2 s in WASM with 5 vias and demonstrates DRC warnings + full Gerber/drill export.',
+    description:
+      'Larger 2-layer through-hole programmer with 111 nets and 125 connections; routes in ~2 s in WASM with 5 vias and demonstrates DRC warnings + full Gerber/drill export.',
   },
   {
     id: 'sonde_xilinx-dsn',
@@ -33,7 +45,8 @@ export const DEMO_BOARDS = Object.freeze([
     filename: 'sonde_xilinx.dsn',
     proFilename: null,
     format: 'dsn',
-    description: 'Specctra DSN input that routes to a .ses session file, illustrating the DSN/SES exchange flow and its rule boundaries.',
+    description:
+      'Specctra DSN input that routes to a .ses session file, illustrating the DSN/SES exchange flow and its rule boundaries.',
   },
   {
     id: 'ecc83-dsn',
@@ -46,18 +59,22 @@ export const DEMO_BOARDS = Object.freeze([
 ]);
 
 export const INSTRUCTIONS =
-  'BoardLab is a browser-based PCB design, autorouting, DRC, and fabrication workspace driven by an AI designer over MCP. ' +
-  'Units are millimetres. Start with get_board_state to see the loaded board, revision, open connections, pending routing proposal, and DRC summary. ' +
-  'Load an existing KiCad .kicad_pcb (with optional .kicad_pro/.kicad_dru), a Specctra .dsn, or a bundled demo board ("sonde_xilinx", "ecc83", "pic_programmer", "sonde_xilinx-dsn", "ecc83-dsn") using load_board. ' +
-  'Call route_board to run the freerouting-rs engine (local browser WebAssembly by default, or multi-threaded native server fallback when explicitly consented or in headless mode). ' +
-  'By default route_board creates a reviewable proposal without overwriting the board; inspect it with inspect_diff, run_drc, explain_issue, and preview_board, then commit it with apply_proposal (passing base_revision) or discard it with discard_proposal. ' +
-  'When the user says "this" or "here", call get_selection first to see what component, pad, net, trace, via, or DRC issue they clicked in the 2D viewer. ' +
-  'Use preview_board to inspect the 2D layout visually (returned as a PNG image) and set_view to toggle copper layers or focus on an issue or net. ' +
-  'Every built-in DRC report explicitly lists unsupported checks (such as silkscreen clearance and full KiCad polygon pour refilling) — always surface those limits honestly before manufacturing. ' +
-  'Use export_files to produce routed .kicad_pcb, .ses, or RS-274X Gerber + Excellon drill files; exports over 64 KiB require download: true. ' +
-  'All changes are undoable revisions (undo, redo). Never initiate real PCB purchases or transmit private boards off-device without explicit user consent.';
+  'BoardLab is a browser-based electronics & PCB design workspace driven by an AI designer over MCP: requirements, block diagrams, read-only LCSC/JLCPCB component selection, schematic capture, ERC, KiCad PCB compilation, WebAssembly freerouting-rs autorouting, DRC, and RS-274X Gerber/Excellon export. ' +
+  'Units are millimetres on PCB views and schematic grid units on block/schematic views. ' +
+  'Start with project_status and get_board_state to see open requirements (confirmed vs assumed vs open), functional blocks, schematic symbols/nets, ERC issues, loaded PCB revision, and pending routing proposals. ' +
+  'Use load_project to start a guided project (e.g. "zigbee_dongle"), set_requirement to confirm or change requirements (such as swapping USB-C <-> USB-A, which propagates impacts across blocks, parts, schematic, PCB staleness, and BOM cost), and add_block to edit the block diagram. ' +
+  'Use search_parts (read-only LCSC/JLCPCB catalog — never places orders) and bind_part to bind real part numbers, footprints, stock snapshots, and price breaks, and estimate_cost to compute BOM + bare PCB estimates. ' +
+  'Edit the schematic with add_symbol, connect_pins, and set_no_connect, then run check_schematic (ERC) to verify zero output conflicts (TX<->TX), undriven inputs (RX<->RX), missing power, voltage mismatches, or symbol-to-footprint pin-map errors. ' +
+  'Once ERC passes, call compile_to_pcb to generate a real KiCad 9 .kicad_pcb + .kicad_pro (including RF antenna keepout zones), then route_board, inspect_diff, run_drc, apply_proposal, and export_files. ' +
+  'Every built-in ERC and DRC report explicitly lists unsupported checks — always surface those limits honestly before manufacturing. ' +
+  'When the user says "this" or "here", call get_selection first; use preview_board (with view_mode "blocks", "schematic", "pcb", or "active") to inspect any view visually as a PNG. ' +
+  'All requirement, part, schematic, compilation, and routing edits are undoable revisions (undo, redo). Never initiate real component or PCB purchases or transmit private boards off-device without explicit user consent.';
 
 export const READS = new Set([
+  'project_status',
+  'search_parts',
+  'check_schematic',
+  'estimate_cost',
   'get_board_state',
   'get_selection',
   'inspect_diff',
@@ -80,20 +97,182 @@ const tool = (name, description, properties = {}, required = []) => ({
 });
 
 export const TOOLS = [
+  // --- Step 2: Requirements, Block Diagram, LCSC/JLCPCB Catalog, Schematic & ERC ---
+  tool(
+    'project_status',
+    'Summary of the active BoardLab electronics project: confirmed vs assumed vs open requirements, block diagram, schematic symbol/net counts, bound LCSC/JLCPCB parts, ERC summary, stale PCB/DRC/fab flags, and 5-board cost estimate.'
+  ),
+  tool(
+    'load_project',
+    'Creates or resets a BoardLab requirements + block diagram + schematic project (such as the guided Zigbee 3.0 USB Dongle).',
+    {
+      preset: str('Project preset to create ("zigbee_dongle").', { enum: ['zigbee_dongle'] }),
+      usb_connector: str('Initial USB connector choice: "USB-C" (default) or "USB-A".', {
+        enum: ['USB-C', 'USB-A'],
+      }),
+      inject_uart_conflict: bool(
+        'If true, intentionally wires TX<->TX and RX<->RX so check_schematic (ERC) demonstrates real conflict detection.'
+      ),
+    }
+  ),
+  tool(
+    'set_requirement',
+    'Sets or updates a design requirement (confirmed, assumed, or open) and returns all downstream impacts: affected blocks, swapped/added/removed parts, invalidated PCB/DRC/fab artifacts, ERC status, and BOM cost delta. Undoable in 1 step.',
+    {
+      key: str('Requirement key such as "usb_connector", "power_source", "enclosure_size", "debug_header", or "cert_target".'),
+      label: str('Optional human-readable label for a new requirement.'),
+      value: str('Requirement value, e.g. "USB-A" or "USB-C" for usb_connector.'),
+      status: str('Requirement certainty state: "confirmed", "assumed", or "open".', {
+        enum: ['confirmed', 'assumed', 'open'],
+      }),
+      note: str('Optional explanation or rationale.'),
+    },
+    ['key']
+  ),
+  tool(
+    'add_block',
+    'Adds or updates a functional block in the editable block diagram, linking it to requirement keys, component refs, and outgoing power/signal links. Undoable in 1 step.',
+    {
+      id: str('Optional stable block id (e.g. "blk_usb"); generated from name if omitted.'),
+      name: str('Display title of the functional block.'),
+      role: str('Short description of what this block does.'),
+      requirements: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Requirement keys satisfied by this block.',
+      },
+      refs: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Component references owned by this block (e.g. ["J1", "R1", "R2"]).',
+      },
+      links: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            to: { type: 'string' },
+            label: { type: 'string' },
+          },
+          required: ['to', 'label'],
+          additionalProperties: false,
+        },
+        description: 'Outgoing connections to other block ids.',
+      },
+      x: num('Optional grid X position.'),
+      y: num('Optional grid Y position.'),
+    },
+    ['name']
+  ),
+  tool(
+    'search_parts',
+    'Read-only search of the curated LCSC / JLCPCB component catalog (MPN, LCSC code, Basic/Extended feeder type, distributor stock snapshot, unit price breaks, datasheet link). Never places orders.',
+    {
+      query: str('Free-text search (e.g. "USB-C", "Zigbee", "CP2102", "C165948", "3.3V LDO", "Basic").'),
+      category: str('Optional category filter.', {
+        enum: ['usb_connector', 'usb_uart', 'regulator', 'zigbee_radio', 'resistor', 'capacitor', 'led', 'header'],
+      }),
+      jlc_type: str('Optional JLCPCB SMT tier filter: "Basic" or "Extended".', {
+        enum: ['Basic', 'Extended'],
+      }),
+      in_stock_only: bool('Filter to in-stock parts only (default true).'),
+      quantity: int('Order quantity for unit price-break evaluation (default 5).', { minimum: 1, maximum: 10000 }),
+      limit: int('Maximum matches to return (default 20, max 50).', { minimum: 1, maximum: 50 }),
+    }
+  ),
+  tool(
+    'bind_part',
+    'Binds a catalog part (by id, LCSC code, or MPN) or explicit footprint to a schematic component reference (e.g. "U3" -> "C2909978"). Updates BOM cost, runs ERC, and marks PCB/DRC/fab stale. Undoable in 1 step.',
+    {
+      ref: str('Schematic component reference such as "J1", "U1", "U2", or "U3".'),
+      part: str('Catalog part id, LCSC code (e.g. "C2909978"), or MPN.'),
+      footprint_id: str('Optional explicit footprint id override (useful for footprint verification or testing ERC pin_map_mismatch).'),
+    },
+    ['ref']
+  ),
+  tool(
+    'add_symbol',
+    'Places a new open schematic symbol (optionally bound to a catalog part and block). Undoable in 1 step.',
+    {
+      ref: str('Optional reference designator such as "R4" (auto-assigned if omitted).'),
+      symbol_id: str('Open symbol id (e.g. "resistor", "capacitor", "led", "usb_c_6p", "usb_a_4p", "ldo_3v3", "usb_uart_bridge", "zigbee_module", "swd_header").'),
+      part: str('Optional catalog part id or LCSC code to bind immediately.'),
+      value: str('Optional display value (e.g. "10k").'),
+      block_id: str('Optional block id to attach this component to.'),
+      x: num('Optional schematic grid X position.'),
+      y: num('Optional schematic grid Y position.'),
+    }
+  ),
+  tool(
+    'connect_pins',
+    'Wires schematic pins ("REF.PIN" format) onto one or more named nets, runs ERC, and marks PCB/DRC/fab stale. Pass either (net + pins) or an atomic "wires" array so multi-net fixes undo in 1 step.',
+    {
+      net: str('Net name such as "UART_HOST_TX" (when connecting a single net).'),
+      pins: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Pin references in REF.PIN format, e.g. ["U1.5", "U3.4"].',
+      },
+      replace: bool('If true, replaces existing pins on the target net instead of appending.'),
+      wires: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            net: { type: 'string' },
+            pins: { type: 'array', items: { type: 'string' } },
+            replace: { type: 'boolean' },
+          },
+          required: ['net', 'pins'],
+          additionalProperties: false,
+        },
+        description: 'Atomic list of net updates committed as one undoable revision.',
+      },
+    }
+  ),
+  tool(
+    'set_no_connect',
+    'Marks or unmarks a schematic pin ("REF.PIN") as intentionally no-connect, clearing ERC unconnected_pin warnings. Undoable in 1 step.',
+    {
+      pin: str('Pin reference in REF.PIN format, e.g. "U1.8".'),
+      no_connect: bool('True to mark no-connect (default), false to clear the marker.'),
+    },
+    ['pin']
+  ),
+  tool(
+    'check_schematic',
+    'Runs deterministic Electrical Rules Check (ERC) on the active schematic: detects output conflicts (TX<->TX), undriven inputs (RX<->RX), missing power, voltage-domain mismatches, symbol-vs-footprint pin-map mismatches, and unconnected pins, plus explicit unsupported_rules.'
+  ),
+  tool(
+    'compile_to_pcb',
+    'Compiles the verified schematic and bound footprints (including RF antenna keepouts) into a real KiCad 9 .kicad_pcb + .kicad_pro, inspects it in freerouting-rs, runs initial DRC, and opens the PCB view. Blocks compilation if ERC has errors unless allow_erc_errors: true. Undoable in 1 step.',
+    {
+      allow_erc_errors: bool('Allow compiling even when ERC reports errors (default false).'),
+    }
+  ),
+  tool(
+    'estimate_cost',
+    'Read-only BOM (LCSC/JLCPCB price breaks, Basic vs Extended feeder counts) and bare 2-layer PCB area cost estimate for a given build quantity. Explicitly excludes shipping, taxes, and assembly labor.',
+    {
+      quantity: int('Number of boards to estimate (1..1000, default 5).', { minimum: 1, maximum: 1000 }),
+    }
+  ),
+
+  // --- Step 1: PCB Inspection, Autorouting, DRC, Visual Preview & Fabrication Export ---
   tool(
     'get_board_state',
-    'Summary of the open PCB project: name, input format (.kicad_pcb or .dsn), revision number, undo/redo depth, dimensions (mm), layers, design rules, net/pad/trace/via/open counts, pending routing proposal status, latest DRC counts, current selection, and available demo boards. Start here.'
+    'Summary of the open PCB project: name, input format (.kicad_pcb or .dsn), revision number, undo/redo depth, dimensions (mm), layers, design rules, net/pad/trace/via/open counts, pending routing proposal status, latest DRC counts, active view mode, selection, and available demos.'
   ),
   tool(
     'get_selection',
-    'What the user selected in the 2D board viewer (component, pad, net, trace, via, or DRC issue) with coordinates in mm and active view layers. Call this when the user refers to "this", "here", or "that".'
+    'What the user selected in the 2D viewer (block, schematic symbol/net/ERC issue, or PCB component/pad/net/trace/via/DRC issue) with coordinates and active view mode. Call this when the user refers to "this", "here", or "that".'
   ),
   tool(
     'load_board',
     'Loads a KiCad .kicad_pcb (with optional .kicad_pro and .kicad_dru), a Specctra .dsn file, or a bundled demo board. Parses geometry and runs an initial DRC check. Resets history to revision 1.',
     {
       demo: str('Bundled open-source demo board id to load.', {
-        enum: DEMO_BOARDS.map((d) => d.id),
+        enum: DEMO_BOARDS.filter((d) => d.format !== 'project').map((d) => d.id),
       }),
       filename: str('Filename ending in .kicad_pcb or .dsn when providing board content directly.'),
       content: str('UTF-8 text of the .kicad_pcb or .dsn file (or base64 if encoding is "base64").'),
@@ -104,7 +283,7 @@ export const TOOLS = [
   ),
   tool(
     'route_board',
-    'Autoroutes the open board with freerouting-rs. Creates a reviewable routing proposal by default (apply: false) so the user can inspect the diff, DRC, and 2D preview before applying.',
+    'Autoroutes the open PCB with freerouting-rs. Creates a reviewable routing proposal by default (apply: false) so the user can inspect the diff, DRC, and 2D preview before applying.',
     {
       engine: str('Routing engine: "wasm" (local in-browser WebAssembly, offline), "server" (multi-threaded native server fallback), or "auto" (WASM in browser, native in headless server).', {
         enum: ['auto', 'wasm', 'server'],
@@ -152,38 +331,44 @@ export const TOOLS = [
   ),
   tool(
     'explain_issue',
-    'Explains a DRC issue, net, or overall board/routing result in plain English with rule name, measured vs limit values, coordinates, and recommended next action. Optionally focuses the 2D viewer on the issue.',
+    'Explains an ERC issue (e.g. "erc-1"), a DRC issue (e.g. "drc-1"), a net, or overall ERC/DRC status in plain English with rule name, location, and recommended next action. Optionally focuses the active 2D viewer on the issue.',
     {
-      issue_id: str('DRC issue id such as "drc-1", or "this" for the selected issue. Omit to explain the highest-priority issue or overall DRC summary.'),
-      net: str('Optional net name to inspect and explain (pin count, open status, vias, length, and any related DRC issues).'),
-      focus: bool('If true (default), pans/highlights the 2D preview onto the explained issue or net.'),
+      issue_id: str('Issue id such as "erc-1" or "drc-1", or "this" for the selected issue. Omit to explain the highest-priority ERC/DRC issue.'),
+      net: str('Optional net name to inspect and explain.'),
+      focus: bool('If true (default), pans/highlights the 2D viewer onto the explained issue or net.'),
     }
   ),
   tool(
     'set_view',
-    'Controls the 2D board viewport: toggle visibility of layers/overlays, highlight a net, component, or DRC issue, or fit/zoom the board.',
+    'Controls the 2D workspace viewport: switch between "blocks", "schematic", and "pcb" modes, toggle copper layers/overlays, highlight a net, component, or issue, or fit/zoom the view.',
     {
+      mode: str('Workspace canvas view mode: "blocks", "schematic", or "pcb".', {
+        enum: ['blocks', 'schematic', 'pcb'],
+      }),
       front: bool('Show top copper (F.Cu).'),
       back: bool('Show bottom copper (B.Cu).'),
       pads: bool('Show component pads and drill holes.'),
       zones: bool('Show copper pour zone outlines.'),
       ratsnest: bool('Show unconnected airwires.'),
-      issues: bool('Show DRC issue callout rings.'),
+      issues: bool('Show ERC/DRC issue callout rings.'),
       keepouts: bool('Show keepout / obstacle regions.'),
       highlight_net: str('Net name to highlight ("" clears highlight).'),
       highlight_component: str('Component reference such as "U1" to highlight ("" clears).'),
-      focus_issue: str('DRC issue id such as "drc-1" to zoom and focus on.'),
-      fit: bool('Reset camera to fit the entire board.'),
+      focus_issue: str('ERC or DRC issue id such as "erc-1" or "drc-1" to zoom and focus on.'),
+      fit: bool('Reset camera to fit the entire diagram or board.'),
     }
   ),
   tool(
     'preview_board',
-    'Renders a 2D PNG image of the current board (or pending routing proposal) with active layers, highlights, and DRC callouts, returned as an MCP image block alongside metadata.',
+    'Renders a 2D PNG image of the Block Diagram, Schematic (with ERC rings), or PCB (current or pending proposal), returned as an MCP image block alongside metadata.',
     {
-      target: str('Which geometry to render: "active" (pending proposal if present, else current), "current", or "proposal".', {
+      view_mode: str('Which view to render: "active" (current UI mode), "blocks", "schematic", or "pcb".', {
+        enum: ['active', 'blocks', 'schematic', 'pcb'],
+      }),
+      target: str('For PCB previews: "active" (pending proposal if present, else current), "current", or "proposal".', {
         enum: ['active', 'current', 'proposal'],
       }),
-      focus_issue: str('Optional DRC issue id to ring and focus in the preview.'),
+      focus_issue: str('Optional ERC or DRC issue id to ring and focus in the preview.'),
       highlight_net: str('Optional net name to highlight in the preview.'),
       width: int('Image width in pixels (320..1600, default 960).', { minimum: 320, maximum: 1600 }),
       height: int('Image height in pixels (240..1200, default 640).', { minimum: 240, maximum: 1200 }),
@@ -203,6 +388,6 @@ export const TOOLS = [
     },
     ['kind']
   ),
-  tool('undo', 'Steps back one board revision in the undo history.'),
-  tool('redo', 'Steps forward one board revision in the redo history.'),
+  tool('undo', 'Steps back one revision in the unified undo history (covers requirements, parts, schematic edits, PCB compilation, and routing).'),
+  tool('redo', 'Steps forward one revision in the unified redo history.'),
 ];

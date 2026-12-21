@@ -1,29 +1,55 @@
 # BoardLab
 
-Browser-based PCB design, autorouting, DRC, and fabrication export — driven by
-an AI designer over MCP or the built-in conversation panel.
+Browser-based AI-assisted electronics & PCB workspace — from requirements and
+block diagrams to read-only LCSC/JLCPCB part selection, schematic capture, ERC,
+KiCad 9 PCB compilation, local WebAssembly `freerouting-rs` autorouting, DRC,
+and RS-274X Gerber + Excellon drill export.
 
-## What Step 1 Includes
+## What Is Included (Steps 1 & 2)
 
+- **Requirements & editable block diagram (`src/eda/project.js`, `src/view/schematic2d.js`):**
+  Separates `confirmed`, `assumed` (defaults), and `open` requirements, links
+  them to functional blocks and components, and propagates changes live (for
+  example swapping **USB-C ↔ USB-A** updates the USB block, swaps `J1`,
+  adds/removes 5.1 kΩ CC1/CC2 pull-downs, marks PCB/DRC/fab stale, and shows
+  the exact BOM cost delta).
+- **Open component library & read-only LCSC/JLCPCB catalog (`src/eda/library.js`):**
+  Open symbols with electrical pin types and voltage ratings, KiCad-compatible
+  footprints (including RF antenna keepouts), and a curated read-only
+  LCSC/JLCPCB snapshot with stock, Basic/Extended feeder tiers, unit price
+  breaks, and BOM + bare 2-layer PCB cost estimates. **Read-only: BoardLab
+  never places orders.**
+- **Schematic editor & deterministic ERC (`src/eda/erc.js`):**
+  Interactive 2D schematic canvas with orthogonal wires, local power flags,
+  no-connect markers, and ERC detecting output conflicts (TX↔TX), undriven
+  inputs (RX↔RX), missing power, voltage-domain mismatches, symbol-to-footprint
+  pin-map mismatches, and unconnected pins, alongside explicit unsupported
+  rules. Every fix is undoable in one step.
+- **Schematic → real KiCad 9 PCB compiler (`src/eda/pcb-compiler.js`):**
+  Compiles the verified schematic + footprints + RF antenna keepout zones into
+  real `.kicad_pcb` + `.kicad_pro` files ready for autorouting.
 - **Local WebAssembly autorouter (`router/`):** `freerouting-rs` (`066f806`,
   pure `std` Rust, `GPL-3.0-only`) compiled to `wasm32-wasip1` and executed in
   a Web Worker with an in-memory WASI Preview 1 harness. Produces byte-identical
-  results to native `--deterministic` runs, with optional multi-threaded native
-  server fallback for heavy boards.
+  results to native `--deterministic` runs, with explicit UI-consented
+  multi-threaded native server fallback for heavy boards.
 - **CoreCAD-style MCP server & relay (`bridge/`):**
   - Browser-tab relay: `WS /BoardLab/ws` + Streamable HTTP MCP
     `POST /BoardLab/mcp/<code>`
   - Standalone headless MCP endpoint: `POST /BoardLab/mcp` (native Rust
-    engine + server-rendered PNG previews)
-  - Tools: `boardlab_status`, `get_board_state`, `get_selection`,
-    `load_board`, `route_board`, `inspect_diff`, `apply_proposal`,
-    `discard_proposal`, `run_drc`, `explain_issue`, `set_view`,
-    `preview_board`, `export_files`, `undo`, `redo`.
-- **Mobile-first 2D PCB web app (`index.html`, `src/`):** Interactive pan/zoom
-  2D board viewer, layer toggles, click-to-select (`"this"`), DRC issue
-  inspector with plain-English explanations, RS-274X Gerber + Excellon `.drl`
-  fabrication export, and a live AI Designer demo on open-source KiCad bench
-  boards (`sonde_xilinx`, `ecc83`, `pic_programmer`, and Specctra `.dsn`).
+    engine + server-rendered PNG previews for Blocks, Schematic, and PCB views)
+  - Read-only part catalog endpoint: `GET /BoardLab/api/parts`
+  - 27 canonical MCP tools: `project_status`, `load_project`,
+    `set_requirement`, `add_block`, `search_parts`, `bind_part`, `add_symbol`,
+    `connect_pins`, `set_no_connect`, `check_schematic`, `compile_to_pcb`,
+    `estimate_cost`, `get_board_state`, `get_selection`, `load_board`,
+    `route_board`, `inspect_diff`, `apply_proposal`, `discard_proposal`,
+    `run_drc`, `explain_issue`, `set_view`, `preview_board`, `export_files`,
+    `undo`, `redo`, plus `boardlab_status`.
+- **Mobile-first web app (`index.html`, `src/`):**
+  Guided end-to-end **Zigbee 3.0 USB Dongle** AI Designer walkthrough starting
+  from *"I want a Zigbee dongle."*, plus bundled open-source KiCad & Specctra
+  DSN bench boards (`sonde_xilinx`, `ecc83`, `pic_programmer`).
 
 ## Quick Start
 

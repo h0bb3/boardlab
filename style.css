@@ -231,7 +231,8 @@ code {
   background: var(--paper);
 }
 
-#board-canvas {
+#board-canvas,
+#schematic-canvas {
   display: block;
   width: 100%;
   height: 100%;
@@ -239,7 +240,8 @@ code {
   cursor: grab;
 }
 
-#board-canvas:active {
+#board-canvas:active,
+#schematic-canvas:active {
   cursor: grabbing;
 }
 
@@ -322,6 +324,48 @@ code {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.meta-chip {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: var(--soft);
+  color: var(--accent);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.meta-chip.err {
+  background: var(--err-bg);
+  color: var(--err-ink);
+  border-color: var(--err-ink);
+}
+
+.meta-chip.warn {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border-color: var(--warn-ink);
+}
+
+.stale-banner {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 52px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border: 2px solid var(--warn-ink);
+  box-shadow: 0 8px 24px var(--shadow);
 }
 
 .proposal-banner {
@@ -422,10 +466,10 @@ code {
 .panel-tabs {
   flex: none;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   border-bottom: 1px solid var(--border);
-  padding: 6px 8px 0;
-  gap: 4px;
+  padding: 6px 6px 0;
+  gap: 3px;
 }
 
 .panel-tabs [role='tab'] {
@@ -434,12 +478,14 @@ code {
   border-radius: 6px 6px 0 0;
   background: transparent;
   font-weight: 600;
-  font-size: 13px;
+  font-size: 12.5px;
+  padding: 6px 4px;
   color: var(--muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
+  white-space: nowrap;
 }
 
 .panel-tabs [role='tab'][aria-selected='true'] {
@@ -816,6 +862,177 @@ code {
   gap: 4px;
 }
 
+/* Step 2: Requirements, LCSC/JLCPCB catalog, BOM & ERC */
+.inline-toggle,
+.qty-group {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.mini-btn {
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.mini-btn[aria-pressed='true'] {
+  background: var(--soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.pill-ro {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--accent);
+}
+
+.req-list,
+.catalog-list,
+.bom-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.req-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.req-row-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.req-row-main strong {
+  font-size: 12.5px;
+}
+
+.req-row-main span {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.req-badge {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--accent);
+}
+
+.req-badge.assumed {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+}
+
+.req-badge.open {
+  background: var(--err-bg);
+  color: var(--err-ink);
+}
+
+.search-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 128px;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.part-card {
+  padding: 8px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.part-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.part-head strong {
+  font-size: 12.5px;
+}
+
+.part-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.jlc-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--soft);
+  color: var(--accent);
+}
+
+.jlc-tag.extended {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+}
+
+.bom-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.bom-row-left {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.bom-row-left span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+#erc-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 /* Status bar */
 .statusbar {
   flex: none;
@@ -983,9 +1200,24 @@ code {
     flex-direction: column;
   }
 
-  #board-canvas {
+  #board-canvas,
+  #schematic-canvas {
     flex: 1;
     min-height: 0;
+  }
+
+  .stale-banner {
+    position: static;
+    border-radius: 0;
+    border: 0;
+    border-bottom: 2px solid var(--warn-ink);
+    padding: 6px 8px;
+    box-shadow: none;
+  }
+
+  .panel-tabs [role='tab'] {
+    font-size: 11.5px;
+    padding: 5px 2px;
   }
 
   .view-overlay.top-bar {
@@ -1008,7 +1240,49 @@ code {
     flex: none;
   }
 
-  .proposal-banner {
+  .meta-chip {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: var(--soft);
+  color: var(--accent);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.meta-chip.err {
+  background: var(--err-bg);
+  color: var(--err-ink);
+  border-color: var(--err-ink);
+}
+
+.meta-chip.warn {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border-color: var(--warn-ink);
+}
+
+.stale-banner {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 52px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border: 2px solid var(--warn-ink);
+  box-shadow: 0 8px 24px var(--shadow);
+}
+
+.proposal-banner {
     position: static;
     border-radius: 0;
     border: 0;

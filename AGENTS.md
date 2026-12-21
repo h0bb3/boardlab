@@ -70,6 +70,31 @@ non-obvious facts here in the same commit as the work.
   `UserFixed` items imported from existing `.kicad_pcb` files) on both
   rectangular and polygon board outlines, and explicitly lists unsupported
   rules (silkscreen, full zone refill, NPTH mounting holes).
+- **Step 2 schematic, parts, and ERC (`src/eda/`):**
+  - Requirements explicitly separate `confirmed`, `assumed` (defaults), and
+    `open` (unanswered) entries. Requirement swaps (such as `USB-C` ↔ `USB-A`)
+    propagate across blocks, bound parts/footprints, schematic nets (e.g.
+    adding/removing 5.1 kΩ CC1/CC2 pull-downs), PCB/DRC/fab staleness, and BOM
+    cost deltas.
+  - Component lookup (`search_parts`, `GET /BoardLab/api/parts`, `bind_part`,
+    `estimate_cost`) uses a **read-only** curated LCSC/JLCPCB snapshot with
+    stock, Basic/Extended feeder tiers, unit price breaks, and explicit
+    distributor-vs-assembly stock & cost exclusions disclaimers. **BoardLab
+    never places component or PCB orders.**
+  - Deterministic ERC (`src/eda/erc.js`) checks `output_conflict` (e.g. TX↔TX),
+    `input_undriven` (e.g. RX↔RX), `missing_power`, `pin_map_mismatch` (symbol
+    pins vs bound footprint pads), `voltage_domain_mismatch`, and
+    `unconnected_pin` (cleared via `set_no_connect`), and explicitly lists
+    unsupported checks (SPICE, USB differential impedance, RF tuning/EMC,
+    thermal derating, manufacturer datasheet revision sync).
+  - Unified undo/redo history (`src/doc/state.js` & `bridge/mcp-headless.js`)
+    covers requirement changes, part binds, schematic edits (including atomic
+    multi-net `connect_pins` fixes), `compile_to_pcb`, and `apply_proposal`
+    so every edit reverses in one step.
+  - `compile_to_pcb` (`src/eda/pcb-compiler.js`) refuses compilation while ERC
+    errors exist (unless `allow_erc_errors: true`), emits real KiCad 9
+    `.kicad_pcb` + `.kicad_pro` including RF antenna copper/via/pour keepout
+    zones, and feeds directly into `freerouting-rs` (WASM & native).
 - **No build step for frontend:** Plain ES modules under `src/`, zero frontend
   bundler. Run `python3 tools/stamp.py` after changing any page file and keep
   all CSS colours as `light-dark(light, dark)` pairs checked by
@@ -118,6 +143,12 @@ This checks:
 2. Native + `wasm32-wasip1` builds and **byte-identical SHA-256** verification
    of WASM vs native `--deterministic` routing on `ecc83` and `sonde_xilinx`
 3. Gerber RS-274X + Excellon `.drl` export validation (parse-back check)
+4. Step 2 EDA tests (`bridge/test/eda-step2.test.js`): USB-C ↔ USB-A impact
+   propagation, read-only LCSC/JLCPCB catalog & BOM cost, ERC rule coverage,
+   1-step undo/redo, KiCad 9 Zigbee PCB compilation, bit-identical WASM vs
+   native routing of the compiled Zigbee PCB, headless MCP, and `/api/parts`
+5. Real headless Chrome E2E (`tools/e2e.mjs`) on desktop (1440×900) and mobile
+   (390×844) covering the full Zigbee dongle workflow + live MCP tab relay
 4. Frontend checks (`tools/stamp.py --check`, `tools/pair_colours.py`)
 5. Bridge & MCP server unit/integration tests (`bridge/test/*.test.js`)
 6. Real headless Chrome E2E verification on desktop (1440×900) and mobile
