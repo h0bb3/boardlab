@@ -1,0 +1,49 @@
+Kortlabbet — Third-Party Licenses and Attribution Notices
+=========================================================
+
+Kortlabbet is licensed under the GNU General Public License v3.0 only
+(SPDX-License-Identifier: GPL-3.0-only). See LICENSE in the repository root.
+
+1. freerouting-rs and Freerouting 1.9.0 (GPL-3.0-only)
+------------------------------------------------------
+The autorouter engine under `router/` is copied from `freerouting-rs`
+(commit `066f806`, GPL-3.0-only), which is a standalone Rust port derived from
+Freerouting v1.9.0 (https://github.com/freerouting/freerouting), originally
+authored by Alfons Wirtz and maintained by the Freerouting contributors under
+the GNU General Public License v3.0.
+
+GPLv3 §5(a) prominent modification notices:
+- 2026-12-16: Ported from Freerouting v1.9.0 to standalone native Rust CLI
+  (`freerouting-rs`).
+- 2026-12-17..2026-12-19: Added native KiCad `.kicad_pcb` / `.kicad_pro` /
+  `.kicad_dru` I/O, PathFinder negotiated-congestion engine, Cooperative Island
+  search, copper pour modeling, and deterministic mode (`066f806`).
+- 2026-12-21: Copied into Kortlabbet (`router/`) with permission of the
+  copyright holder and extended with `--inspect` JSON geometry export,
+  `--drc-json` structured DRC reporting, and `--export-fab` RS-274X Gerber /
+  Excellon drill generation, preserving original routing behavior and
+  `wasm32-wasip1` browser compilation.
+
+Any binary or WebAssembly distribution of `router/` to external recipients must
+accompany or offer the exact Corresponding Source under GPLv3 §6.
+
+2. CoreCAD Architecture and Bridge Patterns (MIT License)
+---------------------------------------------------------
+Kortlabbet's MCP relay architecture (`bridge/relay.js`, `src/api/bridge.js`),
+command-schema structure (`src/api/commands.js`), build stamp (`tools/stamp.py`),
+and light/dark stylesheet conventions are inspired by CoreCAD
+(https://github.com/h0bb3/corecad), copyright its author, MIT License.
+
+3. KiCad Demo Boards (`assets/demos/`) (CC-BY-SA-4.0)
+-----------------------------------------------------
+The stripped demo board fixtures (`ecc83`, `sonde_xilinx`, `pic_programmer`)
+under `assets/demos/` are derived from the official KiCad demonstration
+projects distributed with KiCad 9.0.2 (https://www.kicad.org), licensed under
+Creative Commons Attribution-ShareAlike 4.0 International (CC-BY-SA-4.0) with
+the KiCad Library License exception for designs. Tracks were stripped for
+autorouting demonstration and testing.
+
+4. Algorithmic Inspiration Notes (MIT License)
+----------------------------------------------
+As noted in `router/`, parts of the PathFinder congestion engine draw ideas
+from Huckcity/tracewright and TheWingTheWong/copperline (MIT License).

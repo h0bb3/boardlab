@@ -1,0 +1,623 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Interactive high-DPI 2D PCB Canvas renderer with pan/zoom, touch pinch, hit-testing ("this"),
+// layer toggles, ratsnest, DRC callout rings, and PNG screenshot export for MCP preview_board.
+
+import { canvasPalette } from '../theme.js';
+
+export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} } = {}) {
+  const ctx = canvas.getContext('2d');
+  let inspect = null;
+  let drc = null;
+  let view = {
+    front: true,
+    back: true,
+    pads: true,
+    zones: true,
+    ratsnest: true,
+    issues: true,
+    keepouts: true,
+    highlight_net: '',
+    highlight_component: '',
+    focus_issue: '',
+  };
+  let selection = null;
+
+  // Camera state in board Y-up mm coordinates
+  const cam = { cx: 0, cy: 0, scale: 8, minScale: 0.5, maxScale: 160 };
+  let cssW = 800;
+  let cssH = 500;
+  let dpr = Math.min(window.devicePixelRatio || 1, 2);
+  let netNameById = new Map();
+  let netIdByName = new Map();
+
+  function resize() {
+    const rect = canvas.getBoundingClientRect();
+    cssW = Math.max(100, Math.round(rect.width || 800));
+    cssH = Math.max(100, Math.round(rect.height || 500));
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+    draw();
+  }
+
+  function toScreen(xMm, yMm) {
+    return [cssW * 0.5 + (xMm - cam.cx) * cam.scale, cssH * 0.5 - (yMm - cam.cy) * cam.scale];
+  }
+
+  function toBoard(sx, sy) {
+    return [cam.cx + (sx - cssW * 0.5) / cam.scale, cam.cy - (sy - cssH * 0.5) / cam.scale];
+  }
+
+  function fit() {
+    if (!inspect?.bounds_mm) return;
+    const b = inspect.bounds_mm;
+    const bw = Math.max(1, b.width || 20);
+    const bh = Math.max(1, b.height || 20);
+    cam.cx = (b.min_x + b.max_x) * 0.5;
+    cam.cy = (b.min_y + b.max_y) * 0.5;
+    const margin = 0.84;
+    cam.scale = Math.max(cam.minScale, Math.min(cam.maxScale, Math.min((cssW * margin) / bw, (cssH * margin) / bh)));
+    draw();
+  }
+
+  function focusPoint(xMm, yMm, zoomFactor = 2.4) {
+    if (!inspect?.bounds_mm) return;
+    const b = inspect.bounds_mm;
+    const fitScale = Math.min((cssW * 0.84) / Math.max(1, b.width), (cssH * 0.84) / Math.max(1, b.height));
+    cam.cx = xMm;
+    cam.cy = yMm;
+    cam.scale = Math.max(cam.minScale, Math.min(cam.maxScale, fitScale * zoomFactor));
+    draw();
+  }
+
+  function zoomBy(factor, anchorX = cssW * 0.5, anchorY = cssH * 0.5) {
+    const [bx, by] = toBoard(anchorX, anchorY);
+    cam.scale = Math.max(cam.minScale, Math.min(cam.maxScale, cam.scale * factor));
+    const [nx, ny] = toScreen(bx, by);
+    cam.cx += (nx - anchorX) / cam.scale;
+    cam.cy -= (ny - anchorY) / cam.scale;
+    draw();
+  }
+
+  function setData(nextInspect, nextDrc, nextView, nextSelection, { refit = false } = {}) {
+    const prevName = inspect?.design_name;
+    inspect = nextInspect;
+    drc = nextDrc;
+    if (nextView) view = { ...view, ...nextView };
+    selection = nextSelection ?? null;
+    netNameById = new Map((inspect?.nets || []).map((n) => [n.id, n.name]));
+    netIdByName = new Map((inspect?.nets || []).map((n) => [n.name, n.id]));
+    if (refit || (inspect && inspect.design_name !== prevName)) {
+      fit();
+    } else {
+      draw();
+    }
+  }
+
+  function renderToContext(g, w, h, opts = {}) {
+    const pal = canvasPalette();
+    const useView = opts.view || view;
+    const useInspect = opts.inspect || inspect;
+    const useDrc = opts.drc ?? drc;
+    const useCam = opts.cam || cam;
+
+    const proj = (xMm, yMm) => [
+      w * 0.5 + (xMm - useCam.cx) * useCam.scale,
+      h * 0.5 - (yMm - useCam.cy) * useCam.scale,
+    ];
+
+    g.save();
+    g.fillStyle = pal.bg;
+    g.fillRect(0, 0, w, h);
+
+    // Subtle technical dot grid
+    const gridPx = Math.max(14, Math.min(36, useCam.scale * 2.54));
+    g.fillStyle = pal.grid;
+    const ox = ((w * 0.5 - useCam.cx * useCam.scale) % gridPx + gridPx) % gridPx;
+    const oy = ((h * 0.5 + useCam.cy * useCam.scale) % gridPx + gridPx) % gridPx;
+    for (let x = ox; x < w; x += gridPx) {
+      for (let y = oy; y < h; y += gridPx) {
+        g.fillRect(x, y, 1.3, 1.3);
+      }
+    }
+
+    if (!useInspect) {
+      g.fillStyle = pal.dim;
+      g.font = '600 14px "DM Sans", system-ui, sans-serif';
+      g.textAlign = 'center';
+      g.fillText('Load a KiCad .kicad_pcb, Specctra .dsn, or demo board', w * 0.5, h * 0.5);
+      g.restore();
+      return;
+    }
+
+    // 1. Board outline substrate
+    const outline = useInspect.outline_mm || [];
+    if (outline.length >= 3) {
+      g.beginPath();
+      outline.forEach(([x, y], i) => {
+        const [sx, sy] = proj(x, y);
+        if (i === 0) g.moveTo(sx, sy);
+        else g.lineTo(sx, sy);
+      });
+      g.closePath();
+      g.fillStyle = pal.boardFill;
+      g.fill();
+    }
+
+    // 2. Copper pour zones
+    const layerCount = Math.max(1, (useInspect.layers || []).length);
+    if (useView.zones !== false && useInspect.zones?.length) {
+      for (const z of useInspect.zones) {
+        if (!z.pts?.length) continue;
+        const isTop = z.layer === 0;
+        const isBot = z.layer === layerCount - 1 && layerCount > 1;
+        if (isTop && useView.front === false) continue;
+        if (isBot && useView.back === false) continue;
+        g.beginPath();
+        z.pts.forEach(([x, y], i) => {
+          const [sx, sy] = proj(x, y);
+          if (i === 0) g.moveTo(sx, sy);
+          else g.lineTo(sx, sy);
+        });
+        g.closePath();
+        g.fillStyle = z.layer === 0 ? pal.zoneTop : pal.zoneBot;
+        g.fill();
+        g.strokeStyle = z.layer === 0 ? 'rgba(235,180,87,0.45)' : 'rgba(107,174,233,0.45)';
+        g.lineWidth = 1;
+        g.setLineDash([5, 4]);
+        g.stroke();
+        g.setLineDash([]);
+      }
+    }
+
+    // 3. Keepout zones
+    if (useView.keepouts !== false && useInspect.keepouts?.length) {
+      for (const k of useInspect.keepouts) {
+        if (!k.pts?.length) continue;
+        g.beginPath();
+        k.pts.forEach(([x, y], i) => {
+          const [sx, sy] = proj(x, y);
+          if (i === 0) g.moveTo(sx, sy);
+          else g.lineTo(sx, sy);
+        });
+        g.closePath();
+        g.fillStyle = pal.keepout;
+        g.fill();
+        g.strokeStyle = pal.keepoutStroke;
+        g.lineWidth = 1;
+        g.stroke();
+      }
+    }
+
+    const localNetIds = new Map((useInspect.nets || []).map((n) => [n.name, n.id]));
+    const hlNetId = useView.highlight_net ? localNetIds.get(useView.highlight_net) ?? -1 : -1;
+    const hlComp = useView.highlight_component || '';
+
+    // 4. Copper traces (back/inner first, top on top)
+    const traces = [...(useInspect.traces || [])].sort((a, b) => b.layer - a.layer);
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    for (const tr of traces) {
+      const isTop = tr.layer === 0;
+      const isBot = tr.layer === layerCount - 1 && layerCount > 1;
+      if (isTop && useView.front === false) continue;
+      if (isBot && useView.back === false) continue;
+      if (!tr.pts || tr.pts.length < 2) continue;
+
+      const isHl = hlNetId > 0 && tr.net_id === hlNetId;
+      g.globalAlpha = hlNetId > 0 && !isHl ? 0.25 : 0.94;
+      g.strokeStyle = isHl
+        ? pal.highlight
+        : isTop
+          ? pal.topCopper
+          : isBot
+            ? pal.botCopper
+            : pal.innerCopper;
+      g.lineWidth = Math.max(1.3, (tr.width_mm || 0.2) * useCam.scale);
+      g.beginPath();
+      tr.pts.forEach(([x, y], i) => {
+        const [sx, sy] = proj(x, y);
+        if (i === 0) g.moveTo(sx, sy);
+        else g.lineTo(sx, sy);
+      });
+      g.stroke();
+    }
+    g.globalAlpha = 1;
+
+    // 5. Pads & drills
+    if (useView.pads !== false && useInspect.pads?.length) {
+      for (const p of useInspect.pads) {
+        if (p.is_smd && p.layers?.length === 1) {
+          if (p.layers[0] === 0 && useView.front === false) continue;
+          if (p.layers[0] === layerCount - 1 && layerCount > 1 && useView.back === false) continue;
+        }
+        const [px, py] = proj(p.x_mm, p.y_mm);
+        const isHl =
+          (hlNetId > 0 && p.net_id === hlNetId) ||
+          (hlComp && p.comp_ref === hlComp) ||
+          (selection?.kind === 'pad' && selection.id === p.id);
+        g.globalAlpha = hlNetId > 0 && !isHl ? 0.42 : 1;
+        g.fillStyle = isHl
+          ? pal.highlight
+          : p.is_smd
+            ? p.layers?.[0] === 0
+              ? pal.padTop
+              : pal.padBot
+            : pal.padTht;
+        const sh = p.shape || { kind: 'circle', r: 0.4 };
+        if (sh.kind === 'circle') {
+          const [cx, cy] = proj(p.x_mm + (sh.cx || 0), p.y_mm + (sh.cy || 0));
+          g.beginPath();
+          g.arc(cx, cy, Math.max(1.4, (sh.r || 0.4) * useCam.scale), 0, Math.PI * 2);
+          g.fill();
+        } else if (sh.kind === 'rect') {
+          const [x0, y0] = proj(p.x_mm + sh.lx, p.y_mm + sh.uy);
+          const [x1, y1] = proj(p.x_mm + sh.rx, p.y_mm + sh.ly);
+          g.fillRect(x0, y0, Math.max(2, x1 - x0), Math.max(2, y1 - y0));
+        } else if (sh.kind === 'oval') {
+          const [x0, y0] = proj(p.x_mm + sh.lx, p.y_mm + sh.uy);
+          const [x1, y1] = proj(p.x_mm + sh.rx, p.y_mm + sh.ly);
+          const rw = Math.max(2, x1 - x0);
+          const rh = Math.max(2, y1 - y0);
+          const rad = Math.min(rw, rh) * 0.5;
+          g.beginPath();
+          g.roundRect(x0, y0, rw, rh, rad);
+          g.fill();
+        } else if (sh.kind === 'poly' && sh.pts?.length >= 3) {
+          g.beginPath();
+          sh.pts.forEach(([dx, dy], i) => {
+            const [sx, sy] = proj(p.x_mm + dx, p.y_mm + dy);
+            if (i === 0) g.moveTo(sx, sy);
+            else g.lineTo(sx, sy);
+          });
+          g.closePath();
+          g.fill();
+        } else if (sh.kind === 'path' && sh.pts?.length >= 2) {
+          g.strokeStyle = g.fillStyle;
+          g.lineWidth = Math.max(2, (sh.w || 0.4) * useCam.scale);
+          g.beginPath();
+          sh.pts.forEach(([dx, dy], i) => {
+            const [sx, sy] = proj(p.x_mm + dx, p.y_mm + dy);
+            if (i === 0) g.moveTo(sx, sy);
+            else g.lineTo(sx, sy);
+          });
+          g.stroke();
+        } else {
+          g.beginPath();
+          g.arc(px, py, Math.max(1.4, 0.4 * useCam.scale), 0, Math.PI * 2);
+          g.fill();
+        }
+        if (p.drill_mm > 0) {
+          g.fillStyle = pal.drill;
+          g.beginPath();
+          g.arc(px, py, Math.max(0.9, p.drill_mm * 0.5 * useCam.scale), 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+      g.globalAlpha = 1;
+    }
+
+    // 6. Vias
+    for (const v of useInspect.vias || []) {
+      const [vx, vy] = proj(v.x_mm, v.y_mm);
+      const isHl =
+        (hlNetId > 0 && v.net_id === hlNetId) ||
+        (selection?.kind === 'via' && selection.id === v.id);
+      g.fillStyle = isHl ? pal.highlight : pal.viaRing;
+      g.beginPath();
+      g.arc(vx, vy, Math.max(2.2, (v.radius_mm || 0.35) * useCam.scale), 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = pal.drill;
+      g.beginPath();
+      g.arc(vx, vy, Math.max(1.1, (v.drill_mm || 0.3) * 0.5 * useCam.scale), 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // 7. Ratsnest airwires
+    if (useView.ratsnest !== false && useInspect.ratsnest?.length) {
+      g.save();
+      g.setLineDash([4, 4]);
+      for (const wire of useInspect.ratsnest) {
+        const [x1, y1] = proj(wire.from[0], wire.from[1]);
+        const [x2, y2] = proj(wire.to[0], wire.to[1]);
+        const isHl = hlNetId > 0 && wire.net_id === hlNetId;
+        g.strokeStyle = isHl ? pal.highlight : pal.ratsnest;
+        g.lineWidth = isHl ? 2 : 1.1;
+        g.beginPath();
+        g.moveTo(x1, y1);
+        g.lineTo(x2, y2);
+        g.stroke();
+      }
+      g.restore();
+    }
+
+    // 8. Board outline edge + dimensions
+    if (outline.length >= 3) {
+      g.beginPath();
+      outline.forEach(([x, y], i) => {
+        const [sx, sy] = proj(x, y);
+        if (i === 0) g.moveTo(sx, sy);
+        else g.lineTo(sx, sy);
+      });
+      g.closePath();
+      g.strokeStyle = pal.boardEdge;
+      g.lineWidth = 2;
+      g.stroke();
+    }
+
+    // 9. Component reference labels (when zoomed enough to remain legible)
+    if (useCam.scale >= 3.2 && useInspect.components?.length) {
+      g.fillStyle = pal.label;
+      g.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      for (const comp of useInspect.components) {
+        if (!comp.ref_des) continue;
+        const [cx, cy] = proj(comp.x_mm, comp.y_mm);
+        if (cx < -30 || cx > w + 30 || cy < -20 || cy > h + 20) continue;
+        g.fillText(comp.ref_des, cx, cy);
+      }
+    }
+
+    // 10. DRC issue callout rings
+    if (useView.issues !== false && useDrc?.issues?.length) {
+      for (const iss of useDrc.issues.slice(0, 80)) {
+        if (!Array.isArray(iss.location_mm)) continue;
+        const [ix, iy] = proj(iss.location_mm[0], iss.location_mm[1]);
+        const isFocused = useView.focus_issue === iss.id || (selection?.kind === 'issue' && selection.id === iss.id);
+        const col = iss.severity === 'error' ? pal.issueError : pal.issueWarn;
+        g.beginPath();
+        g.arc(ix, iy, isFocused ? 16 : 9, 0, Math.PI * 2);
+        g.fillStyle = iss.severity === 'error' ? 'rgba(242, 96, 88, 0.22)' : 'rgba(245, 184, 68, 0.22)';
+        g.fill();
+        g.strokeStyle = col;
+        g.lineWidth = isFocused ? 3 : 1.8;
+        g.stroke();
+        if (isFocused) {
+          g.beginPath();
+          g.arc(ix, iy, 23, 0, Math.PI * 2);
+          g.strokeStyle = pal.highlight;
+          g.lineWidth = 1.4;
+          g.stroke();
+        }
+      }
+    }
+
+    // 11. Board size badge (drawn clearly inside board bottom-right or clear of overlays)
+    if (useInspect.bounds_mm) {
+      const dimText = `${Number(useInspect.bounds_mm.width).toFixed(1)} × ${Number(useInspect.bounds_mm.height).toFixed(1)} mm`;
+      g.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      g.textAlign = 'right';
+      g.textBaseline = 'top';
+      g.fillStyle = pal.dim;
+      g.fillText(dimText, w - 12, w > 700 ? 50 : 8);
+    }
+
+    g.restore();
+  }
+
+  function draw() {
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    renderToContext(ctx, cssW, cssH);
+  }
+
+  function hitTest(sx, sy) {
+    if (!inspect) return null;
+    const [bx, by] = toBoard(sx, sy);
+    const tolMm = Math.max(0.7, 14 / cam.scale);
+
+    // Priority 1: DRC issues
+    if (view.issues !== false && drc?.issues?.length) {
+      let best = null;
+      for (const iss of drc.issues) {
+        if (!Array.isArray(iss.location_mm)) continue;
+        const d = Math.hypot(iss.location_mm[0] - bx, iss.location_mm[1] - by);
+        if (d <= tolMm * 1.4 && (!best || d < best.d)) best = { d, iss };
+      }
+      if (best) {
+        return {
+          kind: 'issue',
+          id: best.iss.id,
+          label: `${best.iss.id} · ${best.iss.title}`,
+          net: best.iss.nets?.[0] || '',
+          point_mm: best.iss.location_mm,
+          issue: best.iss,
+        };
+      }
+    }
+
+    // Priority 2: Vias
+    for (const v of inspect.vias || []) {
+      const d = Math.hypot(v.x_mm - bx, v.y_mm - by);
+      if (d <= Math.max(tolMm, (v.radius_mm || 0.35) * 1.4)) {
+        const net = netNameById.get(v.net_id) || '';
+        return {
+          kind: 'via',
+          id: v.id,
+          label: `Via #${v.id} (${net || 'no net'})`,
+          net,
+          point_mm: [v.x_mm, v.y_mm],
+        };
+      }
+    }
+
+    // Priority 3: Pads
+    let bestPad = null;
+    for (const p of inspect.pads || []) {
+      const d = Math.hypot(p.x_mm - bx, p.y_mm - by);
+      if (d <= tolMm * 1.1 && (!bestPad || d < bestPad.d)) bestPad = { d, p };
+    }
+    if (bestPad) {
+      const p = bestPad.p;
+      const net = netNameById.get(p.net_id) || '';
+      return {
+        kind: 'pad',
+        id: p.id,
+        component: p.comp_ref,
+        pin: p.pin_name,
+        net,
+        label: `${p.comp_ref || 'Pad'} pin ${p.pin_name || p.id}${net ? ` · ${net}` : ''}`,
+        point_mm: [p.x_mm, p.y_mm],
+      };
+    }
+
+    // Priority 4: Traces (skip hidden layers)
+    const layerCount = Math.max(1, (inspect.layers || []).length);
+    for (const tr of inspect.traces || []) {
+      if (!tr.pts || tr.pts.length < 2) continue;
+      if (tr.layer === 0 && view.front === false) continue;
+      if (tr.layer === layerCount - 1 && layerCount > 1 && view.back === false) continue;
+      for (let i = 0; i + 1 < tr.pts.length; i++) {
+        const [x1, y1] = tr.pts[i];
+        const [x2, y2] = tr.pts[i + 1];
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const l2 = dx * dx + dy * dy;
+        const t = l2 > 1e-8 ? Math.max(0, Math.min(1, ((bx - x1) * dx + (by - y1) * dy) / l2)) : 0;
+        const d = Math.hypot(bx - (x1 + t * dx), by - (y1 + t * dy));
+        if (d <= Math.max(tolMm * 0.7, (tr.width_mm || 0.25) * 1.5)) {
+          const net = netNameById.get(tr.net_id) || '';
+          const lname = inspect.layers?.[tr.layer]?.name || `L${tr.layer}`;
+          return {
+            kind: 'trace',
+            id: tr.id,
+            net,
+            layer: lname,
+            label: `Trace #${tr.id} (${lname}${net ? ` · ${net}` : ''})`,
+            point_mm: [Number(bx.toFixed(2)), Number(by.toFixed(2))],
+          };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  // Pointer pan, click-select, wheel zoom, and 2-finger pinch zoom
+  const pointers = new Map();
+  let dragStart = null;
+  let moved = false;
+  let pinchDist = 0;
+
+  canvas.addEventListener('pointerdown', (e) => {
+    canvas.setPointerCapture?.(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 1) {
+      dragStart = { x: e.clientX, y: e.clientY, cx: cam.cx, cy: cam.cy };
+      moved = false;
+    } else if (pointers.size === 2) {
+      const [p1, p2] = [...pointers.values()];
+      pinchDist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    }
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    if (inspect) {
+      const [bx, by] = toBoard(sx, sy);
+      onHover([Number(bx.toFixed(2)), Number(by.toFixed(2))]);
+    }
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 1 && dragStart) {
+      const dx = e.clientX - dragStart.x;
+      const dy = e.clientY - dragStart.y;
+      if (Math.hypot(dx, dy) > 4) moved = true;
+      if (moved) {
+        cam.cx = dragStart.cx - dx / cam.scale;
+        cam.cy = dragStart.cy + dy / cam.scale;
+        draw();
+      }
+    } else if (pointers.size === 2) {
+      const [p1, p2] = [...pointers.values()];
+      const d = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      if (pinchDist > 10 && d > 10) {
+        const midX = (p1.x + p2.x) * 0.5 - rect.left;
+        const midY = (p1.y + p2.y) * 0.5 - rect.top;
+        zoomBy(d / pinchDist, midX, midY);
+        pinchDist = d;
+        moved = true;
+      }
+    }
+  });
+
+  const endPointer = (e) => {
+    const wasSingleClick = pointers.size === 1 && !moved && e.type === 'pointerup';
+    pointers.delete(e.pointerId);
+    if (pointers.size === 0) dragStart = null;
+    if (wasSingleClick) {
+      const rect = canvas.getBoundingClientRect();
+      const hit = hitTest(e.clientX - rect.left, e.clientY - rect.top);
+      onSelect(hit);
+    }
+  };
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+
+  canvas.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      zoomBy(factor, e.clientX - rect.left, e.clientY - rect.top);
+    },
+    { passive: false }
+  );
+
+  const ro = new ResizeObserver(() => {
+    const prevH = cssH;
+    resize();
+    if (Math.abs(cssH - prevH) > 24 && inspect && !view.focus_issue) fit();
+  });
+  ro.observe(canvas);
+  resize();
+
+  /**
+   * Captures a PNG data URL (used by MCP preview_board, matching CoreCAD's screenshot).
+   */
+  function screenshot({ width = 960, height = 640, targetInspect = null, targetDrc = null, viewOverride = null } = {}) {
+    const off = document.createElement('canvas');
+    off.width = width;
+    off.height = height;
+    const octx = off.getContext('2d');
+    const useInspect = targetInspect || inspect;
+    const useDrc = targetDrc ?? drc;
+    const useView = viewOverride ? { ...view, ...viewOverride } : view;
+    let useCam = { ...cam };
+    if (useInspect?.bounds_mm) {
+      const b = useInspect.bounds_mm;
+      useCam.cx = (b.min_x + b.max_x) * 0.5;
+      useCam.cy = (b.min_y + b.max_y) * 0.5;
+      useCam.scale = Math.min((width * 0.84) / Math.max(1, b.width), (height * 0.84) / Math.max(1, b.height));
+      if (useView.focus_issue && useDrc?.issues) {
+        const iss = useDrc.issues.find((i) => i.id === useView.focus_issue);
+        if (iss?.location_mm) {
+          useCam.cx = iss.location_mm[0];
+          useCam.cy = iss.location_mm[1];
+          useCam.scale *= 2.3;
+        }
+      }
+    }
+    renderToContext(octx, width, height, {
+      inspect: useInspect,
+      drc: useDrc,
+      view: useView,
+      cam: useCam,
+    });
+    return off.toDataURL('image/png');
+  }
+
+  return {
+    setData,
+    draw,
+    fit,
+    focusPoint,
+    zoomBy,
+    resize,
+    screenshot,
+  };
+}

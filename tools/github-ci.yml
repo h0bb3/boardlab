@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c8181273ba90b1 # v7.0.1
+
+      - name: Install wasm32-wasip1 target
+        run: rustup target add wasm32-wasip1
+
+      - name: Rust clippy, tests, native + WASM build
+        run: |
+          cd router
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+          cd ..
+          ./tools/build-router.sh
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Frontend stamp and colour pair checks
+        run: |
+          python3 tools/stamp.py --check
+          python3 tools/pair_colours.py
+
+      - name: Install bridge dependencies and run unit/integration tests
+        run: |
+          npm --prefix bridge ci
+          npm --prefix bridge test

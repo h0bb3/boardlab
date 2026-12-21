@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Theme switcher and light/dark canvas palette helper.
+
+const KEY = 'kortlabbet.theme';
+
+export function currentTheme() {
+  try {
+    const saved = localStorage.getItem(KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    /* ignore */
+  }
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+export function isDark() {
+  return currentTheme() === 'dark';
+}
+
+export function setTheme(mode) {
+  try {
+    if (mode === 'light' || mode === 'dark') {
+      localStorage.setItem(KEY, mode);
+      document.documentElement.style.colorScheme = mode;
+      document.documentElement.dataset.theme = mode;
+    } else {
+      localStorage.removeItem(KEY);
+      document.documentElement.style.colorScheme = '';
+      delete document.documentElement.dataset.theme;
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+export function toggleTheme() {
+  const next = isDark() ? 'light' : 'dark';
+  setTheme(next);
+  return next;
+}
+
+export function canvasPalette() {
+  const dark = isDark();
+  return dark
+    ? {
+        bg: '#162223',
+        grid: '#2a3d3f',
+        boardFill: '#0e4741',
+        boardEdge: '#7ec0aa',
+        topCopper: '#ebb457',
+        botCopper: '#6baee9',
+        innerCopper: '#8cd490',
+        padTop: '#f0c46f',
+        padBot: '#7db8ef',
+        padTht: '#e8bd6c',
+        viaRing: '#d2e2df',
+        drill: '#101d1f',
+        zoneTop: 'rgba(235, 180, 87, 0.14)',
+        zoneBot: 'rgba(107, 174, 233, 0.14)',
+        keepout: 'rgba(238, 102, 86, 0.08)',
+        keepoutStroke: 'rgba(238, 102, 86, 0.32)',
+        ratsnest: 'rgba(126, 240, 230, 0.72)',
+        highlight: '#fff08a',
+        label: 'rgba(220, 240, 234, 0.85)',
+        issueError: '#f26058',
+        issueWarn: '#f5b844',
+        dim: '#9bb5b7',
+      }
+    : {
+        bg: '#e7efee',
+        grid: '#c7d8d6',
+        boardFill: '#12534c',
+        boardEdge: '#97cab8',
+        topCopper: '#efb85b',
+        botCopper: '#6cb0ee',
+        innerCopper: '#8dd691',
+        padTop: '#f2c873',
+        padBot: '#84bef3',
+        padTht: '#edc16e',
+        viaRing: '#dce9e6',
+        drill: '#112224',
+        zoneTop: 'rgba(239, 184, 91, 0.16)',
+        zoneBot: 'rgba(108, 176, 238, 0.16)',
+        keepout: 'rgba(230, 90, 76, 0.09)',
+        keepoutStroke: 'rgba(230, 90, 76, 0.34)',
+        ratsnest: 'rgba(136, 248, 238, 0.82)',
+        highlight: '#fff394',
+        label: 'rgba(234, 247, 243, 0.9)',
+        issueError: '#f25c54',
+        issueWarn: '#f5b844',
+        dim: '#3b5659',
+      };
+}

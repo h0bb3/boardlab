@@ -1,0 +1,10 @@
+node_modules/
+bridge/node_modules/
+router/target/
+*.bundle
+.DS_Store
+.scratch/
+tmp/
+dist-tmp/
+assets/router/*.wasm
+!assets/router/.gitkeep

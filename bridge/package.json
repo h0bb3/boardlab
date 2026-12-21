@@ -1,0 +1,20 @@
+{
+  "name": "kortlabbet-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "description": "CoreCAD-style MCP relay, headless PCB MCP server, and native multi-threaded freerouting-rs server fallback for Kortlabbet.",
+  "main": "relay.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test --test-reporter=spec test/*.test.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.27.1",
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

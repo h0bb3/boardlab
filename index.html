@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Kortlabbet — Browser-based PCB autorouter (WebAssembly freerouting-rs), DRC inspector, RS-274X Gerber export, and CoreCAD-style MCP workspace." />
+    <title>Kortlabbet — PCB Design &amp; Autorouting with Your AI Designer</title>
+    <link rel="icon" href="./assets/kortlabbet.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./style.css" />
+    <script src="./src/theme-first.js"></script>
+  </head>
+  <body>
+    <header class="appbar">
+      <a class="brand" href="./" title="Kortlabbet · PCB Designer &amp; Autorouter">
+        <img src="./assets/kortlabbet.svg" alt="" width="24" height="24" />
+        <span>kort<span>labbet</span></span>
+        <small>0.1</small>
+      </a>
+      <span class="bar-divider"></span>
+      <select id="demo-select" class="demo-select" aria-label="Demo board" title="Load a bundled open-source bench board"></select>
+      <span id="rev-pill" class="rev-pill" title="Current board revision">No board</span>
+      <div class="app-actions">
+        <button id="import-btn" type="button" title="Import a KiCad .kicad_pcb (+ .kicad_pro) or Specctra .dsn file">Import</button>
+        <button id="undo-btn" type="button" class="icon-btn" title="Undo revision" aria-label="Undo" disabled>↶</button>
+        <button id="redo-btn" type="button" class="icon-btn" title="Redo revision" aria-label="Redo" disabled>↷</button>
+        <button id="connect-btn" type="button" class="connect-btn off" title="Connect an external AI agent (Claude, Codex, Cursor) over MCP">
+          <i></i><span>Connect</span>
+        </button>
+        <button id="theme-btn" type="button" class="icon-btn" aria-label="Toggle light or dark theme" title="Toggle light or dark theme">
+          <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
+            <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6" />
+            <path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="viewport-pane" aria-label="2D PCB viewer">
+        <div class="view-overlay top-bar">
+          <div class="chip-group" role="group" aria-label="Layer visibility">
+            <button type="button" class="chip" data-layer="front" aria-pressed="true"><i class="dot front"></i>F.Cu</button>
+            <button type="button" class="chip" data-layer="back" aria-pressed="true"><i class="dot back"></i>B.Cu</button>
+            <button type="button" class="chip" data-layer="zones" aria-pressed="true">Zones</button>
+            <button type="button" class="chip" data-layer="ratsnest" aria-pressed="true">Airwires</button>
+            <button type="button" class="chip" data-layer="issues" aria-pressed="true">DRC</button>
+          </div>
+          <div class="chip-group">
+            <button type="button" id="fit-btn" class="chip" title="Fit board in view">Fit</button>
+            <button type="button" id="zoom-out-btn" class="chip icon-chip" aria-label="Zoom out">−</button>
+            <button type="button" id="zoom-in-btn" class="chip icon-chip" aria-label="Zoom in">+</button>
+          </div>
+        </div>
+
+        <canvas id="board-canvas" aria-label="Interactive 2D PCB canvas"></canvas>
+
+        <div id="proposal-banner" class="proposal-banner" hidden>
+          <div class="proposal-info">
+            <strong id="proposal-title">Routing proposal preview</strong>
+            <span id="proposal-meta"></span>
+          </div>
+          <div class="proposal-actions">
+            <button type="button" id="banner-discard-btn" class="btn-ghost">Discard</button>
+            <button type="button" id="banner-apply-btn" class="btn-primary">Apply revision</button>
+          </div>
+        </div>
+
+        <button type="button" id="agent-banner" class="agent-banner" hidden>
+          <i></i><span id="agent-banner-text"></span>
+        </button>
+
+        <div class="view-overlay bottom-bar">
+          <span id="selection-pill" class="meta-pill">Tap any pad, trace, via, or DRC ring</span>
+          <span id="coords-pill" class="meta-pill mono">0.00, 0.00 mm</span>
+        </div>
+
+        <div id="busy-overlay" class="busy-overlay" hidden>
+          <div class="busy-card">
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="busy-text">Working…</span>
+            <button type="button" id="cancel-job-btn" class="btn-ghost">Cancel</button>
+          </div>
+        </div>
+      </section>
+
+      <aside class="inspector-pane" aria-label="AI Designer and PCB tools">
+        <div class="panel-tabs" role="tablist">
+          <button type="button" role="tab" data-tab="designer" aria-selected="true">Designer</button>
+          <button type="button" role="tab" data-tab="route" aria-selected="false">Route</button>
+          <button type="button" role="tab" data-tab="drc" aria-selected="false">
+            DRC <span id="drc-tab-badge" class="tab-badge" hidden>0</span>
+          </button>
+          <button type="button" role="tab" data-tab="export" aria-selected="false">Export</button>
+        </div>
+
+        <section id="tab-designer" class="tab-body" role="tabpanel">
+          <div id="board-kpi-strip" class="kpi-strip"></div>
+          <div id="chat-log" class="chat-log" aria-live="polite"></div>
+          <div class="designer-footer">
+            <div class="guided-row">
+              <button type="button" id="guided-next-btn" class="btn-primary guided-btn">Start guided demo →</button>
+            </div>
+            <form id="chat-form" class="chat-form">
+              <input
+                id="chat-input"
+                type="text"
+                placeholder='Ask the designer ("route", "check DRC", "explain this", "export Gerbers")…'
+                autocomplete="off"
+              />
+              <button type="submit" class="btn-secondary">Send</button>
+            </form>
+          </div>
+        </section>
+
+        <section id="tab-route" class="tab-body" role="tabpanel" hidden>
+          <div class="section-card">
+            <h3>Autorouter engine</h3>
+            <p class="hint">
+              Runs <code>freerouting-rs</code> (GPLv3). Local WebAssembly keeps files on your device and produces
+              bit-identical results to deterministic native Rust.
+            </p>
+            <div class="segmented" role="group" aria-label="Routing engine">
+              <button type="button" id="eng-wasm" aria-pressed="true">Browser WASM (local)</button>
+              <button type="button" id="eng-server" aria-pressed="false">Server fallback (4 threads)</button>
+            </div>
+            <div id="server-consent-box" class="consent-box" hidden>
+              <label class="checkbox-row">
+                <input type="checkbox" id="server-consent-chk" />
+                <span>I consent to uploading the open board and rules to the Kortlabbet server for multi-threaded routing.</span>
+              </label>
+              <p id="server-status-note" class="hint"></p>
+            </div>
+            <div class="field-grid">
+              <label>
+                <span>Max passes</span>
+                <input id="opt-passes" type="number" min="1" max="100" value="40" />
+              </label>
+              <label>
+                <span>Seed</span>
+                <input id="opt-seed" type="number" min="0" max="999999" value="0" />
+              </label>
+            </div>
+            <button type="button" id="run-route-btn" class="btn-primary full-btn">Route board (preview proposal)</button>
+          </div>
+
+          <div id="proposal-card" class="section-card" hidden>
+            <h3>Pending proposal diff</h3>
+            <div id="proposal-diff-body"></div>
+            <div class="btn-row">
+              <button type="button" id="card-discard-btn" class="btn-ghost">Discard</button>
+              <button type="button" id="card-apply-btn" class="btn-primary">Apply revision</button>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-drc" class="tab-body" role="tabpanel" hidden>
+          <div class="section-card">
+            <div class="card-head">
+              <h3>Design Rule Check</h3>
+              <button type="button" id="rerun-drc-btn" class="btn-secondary">Re-run DRC</button>
+            </div>
+            <div id="drc-summary-box" class="status-box"></div>
+          </div>
+          <div id="drc-detail-box" class="section-card" hidden></div>
+          <div id="drc-issue-list" class="issue-list"></div>
+          <details class="section-card" open>
+            <summary>Rules not checked by built-in DRC</summary>
+            <ul id="drc-unsupported-list" class="bullet-list"></ul>
+          </details>
+        </section>
+
+        <section id="tab-export" class="tab-body" role="tabpanel" hidden>
+          <div class="section-card">
+            <h3>Board &amp; fabrication files</h3>
+            <p class="hint">
+              Export the routed board file or generate RS-274X Gerbers (copper, solder mask, board outline) and
+              Excellon metric drill files directly in your browser.
+            </p>
+            <div id="export-notice" class="hint" hidden></div>
+            <div class="btn-stack">
+              <button type="button" id="dl-board-btn" class="btn-secondary full-btn">Download routed board (.kicad_pcb / .ses)</button>
+              <button type="button" id="gen-fab-btn" class="btn-primary full-btn">Generate Gerbers &amp; Excellon drill</button>
+            </div>
+          </div>
+          <div id="fab-results" class="section-card" hidden>
+            <div class="card-head">
+              <h3>Fabrication package</h3>
+              <button type="button" id="dl-fab-bundle-btn" class="btn-secondary">Download JSON bundle</button>
+            </div>
+            <div id="fab-summary" class="hint"></div>
+            <div id="fab-file-list" class="file-list"></div>
+            <ul id="fab-notes" class="bullet-list"></ul>
+          </div>
+          <div class="section-card">
+            <h3>License &amp; source</h3>
+            <p class="hint">
+              Kortlabbet and its embedded <code>freerouting-rs</code> WebAssembly router are licensed under
+              <strong>GNU GPLv3 (GPL-3.0-only)</strong> and provided with <strong>no warranty</strong>.
+              See <a href="./LICENSE" target="_blank" rel="noopener">LICENSE</a> and
+              <a href="./NOTICE" target="_blank" rel="noopener">NOTICE</a>. Demo boards derive from KiCad demos (CC-BY-SA-4.0).
+            </p>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <footer class="statusbar">
+      <span id="status-dot" class="status-dot"></span>
+      <span id="status-text">Initializing WebAssembly router…</span>
+      <span class="spacer"></span>
+      <span id="engine-badge" class="mono">WASM · offline ready</span>
+    </footer>
+
+    <input id="file-input" type="file" accept=".kicad_pcb,.kicad_pro,.kicad_dru,.dsn" multiple hidden />
+
+    <div id="modal-backdrop" class="modal-backdrop" hidden>
+      <div id="modal-dialog" class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <div class="modal-head">
+          <h2 id="modal-title">Connect your AI agent (MCP)</h2>
+          <button type="button" id="modal-close" class="icon-btn" aria-label="Close">×</button>
+        </div>
+        <div id="modal-body" class="modal-body"></div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" role="status" hidden></div>
+    <noscript>Kortlabbet requires JavaScript and WebAssembly to inspect, route, and verify PCBs in the browser.</noscript>
+    <script type="module" src="./src/app.js"></script>
+  </body>
+</html>

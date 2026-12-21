@@ -1,0 +1,20 @@
+[package]
+name = "freerouting-rs"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Standalone native Rust PCB autorouter CLI (Specctra DSN -> SES), derived from Freerouting 1.9.0"
+
+[[bin]]
+name = "freerouting-rs"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+[lints.rust]
+# `--cfg fr_prof` builds the development profiler (src/prof.rs).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fr_prof)"] }
