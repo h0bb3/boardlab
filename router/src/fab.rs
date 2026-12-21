@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Kortlabbet fabrication exporter: RS-274X Gerber layers + Excellon metric drill + manifest.
-// Copyright (C) 2026 Kortlabbet contributors. Licensed under GPL-3.0-only.
+// BoardLab fabrication exporter: RS-274X Gerber layers + Excellon metric drill + manifest.
+// Copyright (C) 2026 BoardLab contributors. Licensed under GPL-3.0-only.
 
 //! Generates standard RS-274X Gerber copper, solder-mask, and board-outline files plus an
 //! Excellon metric drill file directly from the internal `Board` geometry (works in both native
@@ -133,12 +133,12 @@ impl GerberLayer {
 
     fn render(&self, design_name: &str) -> String {
         let mut out = String::with_capacity(self.body.len() + 1024);
-        let _ = writeln!(out, "%TF.GenerationSoftware,Kortlabbet,freerouting-rs,0.1.0*%");
+        let _ = writeln!(out, "%TF.GenerationSoftware,BoardLab,freerouting-rs,0.1.0*%");
         let _ = writeln!(out, "%TF.FileFunction,{}*%", self.function);
         let _ = writeln!(out, "%TF.SameCoordinates,Original*%");
         let _ = writeln!(out, "%FSLAX46Y46*%");
         let _ = writeln!(out, "%MOMM*%");
-        let _ = writeln!(out, "G04 Kortlabbet RS-274X Gerber for {}*", sanitize_comment(design_name));
+        let _ = writeln!(out, "G04 BoardLab RS-274X Gerber for {}*", sanitize_comment(design_name));
         let _ = writeln!(out, "%LPD*%");
         // Sort apertures by D-code so output is deterministic.
         let mut by_code: Vec<(usize, &ApertureKey)> =
@@ -366,7 +366,7 @@ pub fn export_fab(board: &Board, out_dir: &Path, stem: &str) -> Result<String, S
     let drl_name = format!("{stem}.drl");
     let mut drl = String::with_capacity(4096);
     let _ = writeln!(drl, "M48");
-    let _ = writeln!(drl, ";DRILL file {{Kortlabbet freerouting-rs 0.1.0}}");
+    let _ = writeln!(drl, ";DRILL file {{BoardLab freerouting-rs 0.1.0}}");
     let _ = writeln!(drl, ";FORMAT={{-:-/ absolute / metric / decimal}}");
     let _ = writeln!(drl, "FMAT,2");
     let _ = writeln!(drl, "METRIC");

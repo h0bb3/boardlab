@@ -1,10 +1,10 @@
 {
-  "name": "kortlabbet-bridge",
+  "name": "boardlab-bridge",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "license": "GPL-3.0-only",
-  "description": "CoreCAD-style MCP relay, headless PCB MCP server, and native multi-threaded freerouting-rs server fallback for Kortlabbet.",
+  "description": "CoreCAD-style MCP relay, headless PCB MCP server, and native multi-threaded freerouting-rs server fallback for BoardLab.",
   "main": "relay.js",
   "scripts": {
     "start": "node server.js",

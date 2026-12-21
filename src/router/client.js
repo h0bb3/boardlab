@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Client orchestrating the WASM Web Worker (local, offline, cancelable) and the optional
-// native server-fallback routing endpoint (/Kortlabbet/api/route) with explicit consent.
+// native server-fallback routing endpoint (/BoardLab/api/route) with explicit consent.
 
 function bytesToBase64(bytes) {
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -21,7 +21,7 @@ function base64ToBytes(b64) {
 
 export function createRouterClient({
   wasmPath = new URL('../../assets/router/freerouting-rs.wasm', import.meta.url).href,
-  serverBase = '/Kortlabbet',
+  serverBase = '/BoardLab',
 } = {}) {
   let worker = null;
   let seq = 0;

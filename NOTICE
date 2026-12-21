@@ -1,7 +1,7 @@
-Kortlabbet — Third-Party Licenses and Attribution Notices
+BoardLab — Third-Party Licenses and Attribution Notices
 =========================================================
 
-Kortlabbet is licensed under the GNU General Public License v3.0 only
+BoardLab is licensed under the GNU General Public License v3.0 only
 (SPDX-License-Identifier: GPL-3.0-only). See LICENSE in the repository root.
 
 1. freerouting-rs and Freerouting 1.9.0 (GPL-3.0-only)
@@ -18,7 +18,7 @@ GPLv3 §5(a) prominent modification notices:
 - 2026-12-17..2026-12-19: Added native KiCad `.kicad_pcb` / `.kicad_pro` /
   `.kicad_dru` I/O, PathFinder negotiated-congestion engine, Cooperative Island
   search, copper pour modeling, and deterministic mode (`066f806`).
-- 2026-12-21: Copied into Kortlabbet (`router/`) with permission of the
+- 2026-12-21: Copied into BoardLab (`router/`) with permission of the
   copyright holder and extended with `--inspect` JSON geometry export,
   `--drc-json` structured DRC reporting, and `--export-fab` RS-274X Gerber /
   Excellon drill generation, preserving original routing behavior and
@@ -29,7 +29,7 @@ accompany or offer the exact Corresponding Source under GPLv3 §6.
 
 2. CoreCAD Architecture and Bridge Patterns (MIT License)
 ---------------------------------------------------------
-Kortlabbet's MCP relay architecture (`bridge/relay.js`, `src/api/bridge.js`),
+BoardLab's MCP relay architecture (`bridge/relay.js`, `src/api/bridge.js`),
 command-schema structure (`src/api/commands.js`), build stamp (`tools/stamp.py`),
 and light/dark stylesheet conventions are inspired by CoreCAD
 (https://github.com/h0bb3/corecad), copyright its author, MIT License.

@@ -80,7 +80,7 @@ function runRouterProcess(binPath, args, cwd, timeoutMs) {
 }
 
 async function withJobDir({ filename, boardBytes, proBytes, druBytes, routerBin }, fn) {
-  const bin = routerBin || process.env.KORTLABBET_ROUTER_BIN || DEFAULT_ROUTER_BIN;
+  const bin = routerBin || process.env.BOARDLAB_ROUTER_BIN || DEFAULT_ROUTER_BIN;
   if (!fs.existsSync(bin)) {
     throw new Error('Native freerouting-rs binary is not built. Run ./tools/build-router.sh.');
   }
@@ -92,7 +92,7 @@ async function withJobDir({ filename, boardBytes, proBytes, druBytes, routerBin 
   const safeName = validateFilename(filename);
   const stem = safeName.replace(/\.(kicad_pcb|dsn)$/i, '');
   const boardBuf = toBuffer(boardBytes, 'Board file');
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kortlabbet-job-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boardlab-job-'));
   activeJobs += 1;
   try {
     fs.writeFileSync(path.join(tmpDir, safeName), boardBuf);
@@ -132,7 +132,7 @@ export async function routeNative(opts) {
   const threads = deterministic ? 1 : Math.max(1, Math.min(4, Math.round(Number(opts.threads ?? 4) || 4)));
 
   return withJobDir(opts, async ({ bin, tmpDir, safeName, isDsn }) => {
-    const outputName = isDsn ? '_kortlabbet_out.ses' : '_kortlabbet_out.kicad_pcb';
+    const outputName = isDsn ? '_boardlab_out.ses' : '_boardlab_out.kicad_pcb';
     const displayOutputName = isDsn
       ? safeName.replace(/\.dsn$/i, '.ses')
       : safeName.replace(/\.kicad_pcb$/i, '_routed.kicad_pcb');

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Kortlabbet main browser application controller.
+// BoardLab main browser application controller.
 
 import { activity, createBridge, relayUrl } from './api/bridge.js';
 import { createCommands, triggerDownload } from './api/commands.js';
@@ -84,8 +84,8 @@ const bridge = createBridge({
   },
 });
 
-// Expose window.kortlabbet for console scripting and automated E2E tests (CoreCAD pattern)
-window.kortlabbet = {
+// Expose window.boardlab for console scripting and automated E2E tests (CoreCAD pattern)
+window.boardlab = {
   run: commands.run,
   tools: TOOLS,
   state: () => store.state,
@@ -624,7 +624,7 @@ renderAll();
     if (!isTestMode || params.has('demo')) {
       store.addMessage({
         role: 'designer',
-        text: `Welcome to Kortlabbet (WASM compiled in ${Math.round(
+        text: `Welcome to BoardLab (WASM compiled in ${Math.round(
           warm.compileMs
         )} ms). Let's walk through a real bench board — load, autoroute locally in WebAssembly, inspect DRC, and generate Gerbers + drill files.`,
       });

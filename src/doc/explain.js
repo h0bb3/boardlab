@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Plain-English AI Designer explanations for Kortlabbet board states, diffs, DRC issues, and fab packages.
+// Plain-English AI Designer explanations for BoardLab board states, diffs, DRC issues, and fab packages.
 
 /**
  * Formats a millimetre value cleanly for display.

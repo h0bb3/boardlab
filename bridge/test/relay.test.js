@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Integration tests for Kortlabbet MCP relay, headless MCP endpoint, server-fallback route API,
+// Integration tests for BoardLab MCP relay, headless MCP endpoint, server-fallback route API,
 // and real @modelcontextprotocol/sdk Client <-> StreamableHTTPClientTransport round trips.
 
 import assert from 'node:assert/strict';
@@ -11,7 +11,7 @@ import { loadDemoFiles } from '../native-router.js';
 import { start } from '../server.js';
 
 async function connectMcp(url, headers = {}) {
-  const client = new Client({ name: 'kortlabbet-test', version: '0.1.0' });
+  const client = new Client({ name: 'boardlab-test', version: '0.1.0' });
   const transport = new StreamableHTTPClientTransport(new URL(url), {
     requestInit: { headers },
   });
@@ -29,15 +29,15 @@ test('headless MCP server end-to-end: load -> route proposal -> diff -> DRC -> p
   const srv = await start({
     port: 0,
     host: '127.0.0.1',
-    base: '/Kortlabbet',
+    base: '/BoardLab',
     relayOptions: { allowLocalOrigins: true },
   });
-  const baseUrl = `http://127.0.0.1:${srv.port}/Kortlabbet`;
-  const mcp = await connectMcp(`${baseUrl}/mcp`, { 'X-Kortlabbet-Session': 'test-e2e-1' });
+  const baseUrl = `http://127.0.0.1:${srv.port}/BoardLab`;
+  const mcp = await connectMcp(`${baseUrl}/mcp`, { 'X-BoardLab-Session': 'test-e2e-1' });
   try {
     const listed = await mcp.client.listTools();
     const names = listed.tools.map((t) => t.name);
-    assert.ok(names.includes('kortlabbet_status'));
+    assert.ok(names.includes('boardlab_status'));
     assert.ok(names.includes('load_board'));
     assert.ok(names.includes('route_board'));
     assert.ok(names.includes('run_drc'));
@@ -46,7 +46,7 @@ test('headless MCP server end-to-end: load -> route proposal -> diff -> DRC -> p
     assert.ok(names.includes('export_files'));
 
     // Status
-    const st = await mcp.client.callTool({ name: 'kortlabbet_status', arguments: {} });
+    const st = await mcp.client.callTool({ name: 'boardlab_status', arguments: {} });
     const stJson = JSON.parse(st.content[0].text);
     assert.equal(stJson.mode, 'headless');
     assert.equal(stJson.connected, true);
@@ -119,7 +119,7 @@ test('headless MCP server end-to-end: load -> route proposal -> diff -> DRC -> p
     const denied = await fetch(`${baseUrl}/files/${dlJson.fileId}`);
     assert.equal(denied.status, 403);
     const fetched = await fetch(`${baseUrl}/files/${dlJson.fileId}`, {
-      headers: { 'X-Kortlabbet-File': dlJson.fileId },
+      headers: { 'X-BoardLab-File': dlJson.fileId },
     });
     assert.equal(fetched.status, 200);
     const fabPayload = await fetched.json();
@@ -146,11 +146,11 @@ test('browser-tab WebSocket relay forwards MCP tools and enforces origin/code ch
   const srv = await start({
     port: 0,
     host: '127.0.0.1',
-    base: '/Kortlabbet',
+    base: '/BoardLab',
     relayOptions: { origins: ['https://allowed.example'], allowLocalOrigins: false },
   });
-  const wsUrl = `ws://127.0.0.1:${srv.port}/Kortlabbet/ws`;
-  const mcpBase = `http://127.0.0.1:${srv.port}/Kortlabbet/mcp`;
+  const wsUrl = `ws://127.0.0.1:${srv.port}/BoardLab/ws`;
+  const mcpBase = `http://127.0.0.1:${srv.port}/BoardLab/mcp`;
 
   // 1. Disallowed origin gets 4403
   const badWs = new WebSocket(wsUrl, { headers: { Origin: 'https://evil.example' } });
@@ -194,7 +194,7 @@ test('browser-tab WebSocket relay forwards MCP tools and enforces origin/code ch
   let mcp = null;
   try {
     mcp = await connectMcp(`${mcpBase}/${code}`);
-    const st = await mcp.client.callTool({ name: 'kortlabbet_status', arguments: {} });
+    const st = await mcp.client.callTool({ name: 'boardlab_status', arguments: {} });
     assert.equal(JSON.parse(st.content[0].text).connected, true);
 
     const res = await mcp.client.callTool({ name: 'get_board_state', arguments: {} });
@@ -210,12 +210,12 @@ test('server-fallback /api/route enforces Origin, Content-Type, consent, and sta
   const srv = await start({
     port: 0,
     host: '127.0.0.1',
-    base: '/Kortlabbet',
+    base: '/BoardLab',
     serveStatic: true,
     relayOptions: { allowLocalOrigins: true },
   });
   const base = `http://127.0.0.1:${srv.port}`;
-  const url = `${base}/Kortlabbet/api/route`;
+  const url = `${base}/BoardLab/api/route`;
   try {
     const demo = loadDemoFiles('ecc83');
 
@@ -242,7 +242,7 @@ test('server-fallback /api/route enforces Origin, Content-Type, consent, and sta
       body: JSON.stringify({ consent: true, filename: demo.filename, board: '' }),
     });
     assert.equal(badOrigRoute.status, 403);
-    const badOrigMcp = await fetch(`${base}/Kortlabbet/mcp`, {
+    const badOrigMcp = await fetch(`${base}/BoardLab/mcp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
       body: '{}',

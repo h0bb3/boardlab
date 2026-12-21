@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Kortlabbet board inspector: exports Board geometry, nets, ratsnest, and stats as JSON.
-// Copyright (C) 2026 Kortlabbet contributors. Licensed under GPL-3.0-only.
+// BoardLab board inspector: exports Board geometry, nets, ratsnest, and stats as JSON.
+// Copyright (C) 2026 BoardLab contributors. Licensed under GPL-3.0-only.
 
 //! Compact JSON board export for the 2D web viewer, MCP tools, and diff inspection.
 

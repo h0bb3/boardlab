@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Browser-tab end of the CoreCAD-style Kortlabbet MCP relay (bridge/relay.js).
+// Browser-tab end of the CoreCAD-style BoardLab MCP relay (bridge/relay.js).
 
 import { INSTRUCTIONS, READS } from './schema.js';
 
@@ -16,7 +16,7 @@ export function relayUrl(search = location.search) {
     }
   }
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${location.host}/Kortlabbet/ws`;
+  return `${proto}//${location.host}/BoardLab/ws`;
 }
 
 export const addressFor = (wsUrl, code) =>
@@ -77,8 +77,8 @@ export function createBridge({
   url = relayUrl(),
   keySuffix = '',
 }) {
-  const KEY_CODE = `kortlabbet.bridge.code${keySuffix}`;
-  const KEY_ON = `kortlabbet.bridge.on${keySuffix}`;
+  const KEY_CODE = `boardlab.bridge.code${keySuffix}`;
+  const KEY_ON = `boardlab.bridge.on${keySuffix}`;
   const read = (k) => {
     try {
       return localStorage.getItem(k);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Kortlabbet project state store: revisions, undo/redo history, pending proposals, selection,
+// BoardLab project state store: revisions, undo/redo history, pending proposals, selection,
 // view flags, and conversation log.
 
 export function createStore() {

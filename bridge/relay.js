@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Kortlabbet MCP relay (CoreCAD architecture):
-//   MCP client --Streamable HTTP--> relay <--WebSocket-- browser tab  (/Kortlabbet/mcp/<code>)
-//   MCP client --Streamable HTTP--> headless native engine            (/Kortlabbet/mcp)
+// BoardLab MCP relay (CoreCAD architecture):
+//   MCP client --Streamable HTTP--> relay <--WebSocket-- browser tab  (/BoardLab/mcp/<code>)
+//   MCP client --Streamable HTTP--> headless native engine            (/BoardLab/mcp)
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -27,9 +27,9 @@ function toMcpTools(list) {
 }
 
 const STATUS_TOOL = {
-  name: 'kortlabbet_status',
+  name: 'boardlab_status',
   description:
-    'Whether a Kortlabbet browser tab is connected at this address (or whether this endpoint is running in standalone headless server mode), relay version, and available tool count.',
+    'Whether a BoardLab browser tab is connected at this address (or whether this endpoint is running in standalone headless server mode), relay version, and available tool count.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
 };
 
@@ -92,7 +92,7 @@ export function createRelay(options = {}) {
     const seen = new Set();
     for (const t of raw) {
       if (!t || typeof t !== 'object') return null;
-      if (!TOOL_NAME_RE.test(String(t.name || '')) || t.name === 'kortlabbet_status' || seen.has(t.name)) {
+      if (!TOOL_NAME_RE.test(String(t.name || '')) || t.name === 'boardlab_status' || seen.has(t.name)) {
         return null;
       }
       seen.add(t.name);
@@ -185,7 +185,7 @@ export function createRelay(options = {}) {
         clearTimeout(helloTimer);
         const prev = rooms.get(code);
         if (prev) {
-          failAllPending(prev, 'Another Kortlabbet tab replaced this connection.');
+          failAllPending(prev, 'Another BoardLab tab replaced this connection.');
           try {
             prev.ws.send(JSON.stringify({ type: 'replaced' }));
             prev.ws.close(4409, 'replaced');
@@ -222,7 +222,7 @@ export function createRelay(options = {}) {
       clearTimeout(helloTimer);
       if (room && rooms.get(room.code) === room) {
         rooms.delete(room.code);
-        failAllPending(room, 'The Kortlabbet browser tab disconnected while running this command.');
+        failAllPending(room, 'The BoardLab browser tab disconnected while running this command.');
       }
     });
   }
@@ -244,7 +244,7 @@ export function createRelay(options = {}) {
       } catch {
         clearTimeout(timer);
         room.pending.delete(id);
-        resolve(textResult('Could not send command to the Kortlabbet browser tab.', true));
+        resolve(textResult('Could not send command to the BoardLab browser tab.', true));
       }
     });
   }
@@ -266,7 +266,7 @@ export function createRelay(options = {}) {
       const toolList = [STATUS_TOOL, ...toMcpTools(session.tools)];
       listToolsFn = async () => ({ tools: toolList });
       callToolFn = async (name, args) => {
-        if (name === 'kortlabbet_status') {
+        if (name === 'boardlab_status') {
           return textResult(
             JSON.stringify({
               mode: 'headless',
@@ -282,7 +282,7 @@ export function createRelay(options = {}) {
     } else {
       if (!CODE_RE.test(String(code || ''))) {
         res.writeHead(404, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Invalid or missing Kortlabbet tab code.' }));
+        res.end(JSON.stringify({ error: 'Invalid or missing BoardLab tab code.' }));
         return;
       }
       const room = rooms.get(code);
@@ -300,7 +300,7 @@ export function createRelay(options = {}) {
       };
       callToolFn = async (name, args) => {
         const live = rooms.get(code);
-        if (name === 'kortlabbet_status') {
+        if (name === 'boardlab_status') {
           return textResult(
             JSON.stringify({
               mode: 'tab-relay',
@@ -314,7 +314,7 @@ export function createRelay(options = {}) {
         }
         if (!live) {
           return textResult(
-            'No Kortlabbet browser tab is connected at this address. Open Kortlabbet and click Connect, or use the headless /Kortlabbet/mcp endpoint.',
+            'No BoardLab browser tab is connected at this address. Open BoardLab and click Connect, or use the headless /BoardLab/mcp endpoint.',
             true
           );
         }
@@ -323,7 +323,7 @@ export function createRelay(options = {}) {
     }
 
     const server = new Server(
-      { name: 'kortlabbet', version: VERSION },
+      { name: 'boardlab', version: VERSION },
       { capabilities: { tools: {} }, instructions }
     );
     server.setRequestHandler(ListToolsRequestSchema, listToolsFn);
@@ -342,7 +342,7 @@ export function createRelay(options = {}) {
 
   function handleMcp(req, res, code) {
     const isHeadless = !code;
-    const sessionKey = req.headers['x-kortlabbet-session'] || 'default';
+    const sessionKey = req.headers['x-boardlab-session'] || 'default';
     return runMcpServer(req, res, {
       mode: isHeadless ? 'headless' : 'tab',
       code,
@@ -360,7 +360,7 @@ export function createRelay(options = {}) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(
       JSON.stringify({
-        service: 'kortlabbet-bridge',
+        service: 'boardlab-bridge',
         version: VERSION,
         connected_tabs: rooms.size,
         server_router: true,
@@ -372,7 +372,7 @@ export function createRelay(options = {}) {
   function close() {
     clearInterval(pingInterval);
     for (const room of rooms.values()) {
-      failAllPending(room, 'Kortlabbet relay shutting down.');
+      failAllPending(room, 'BoardLab relay shutting down.');
       try {
         room.ws.close(1001, 'shutdown');
       } catch {

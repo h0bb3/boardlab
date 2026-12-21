@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Interactive AI Designer walkthrough & command interpreter for Kortlabbet Step 1.
+// Interactive AI Designer walkthrough & command interpreter for BoardLab Step 1.
 // Runs REAL commands through commands.run() — zero faked numbers or canned results.
 
 import { DEMO_BOARDS } from '../api/schema.js';

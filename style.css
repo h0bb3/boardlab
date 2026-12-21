@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* Kortlabbet stylesheet (CoreCAD visual family). Every colour is a light-dark(light, dark) pair. */
+/* BoardLab stylesheet (CoreCAD visual family). Every colour is a light-dark(light, dark) pair. */
 
 :root {
   color-scheme: light dark;

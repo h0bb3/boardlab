@@ -3,17 +3,17 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="Kortlabbet — Browser-based PCB autorouter (WebAssembly freerouting-rs), DRC inspector, RS-274X Gerber export, and CoreCAD-style MCP workspace." />
-    <title>Kortlabbet — PCB Design &amp; Autorouting with Your AI Designer</title>
-    <link rel="icon" href="./assets/kortlabbet.svg" type="image/svg+xml" />
+    <meta name="description" content="BoardLab — Browser-based PCB autorouter (WebAssembly freerouting-rs), DRC inspector, RS-274X Gerber export, and CoreCAD-style MCP workspace." />
+    <title>BoardLab — PCB Design &amp; Autorouting with Your AI Designer</title>
+    <link rel="icon" href="./assets/boardlab.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="./style.css" />
     <script src="./src/theme-first.js"></script>
   </head>
   <body>
     <header class="appbar">
-      <a class="brand" href="./" title="Kortlabbet · PCB Designer &amp; Autorouter">
-        <img src="./assets/kortlabbet.svg" alt="" width="24" height="24" />
-        <span>kort<span>labbet</span></span>
+      <a class="brand" href="./" title="BoardLab · PCB Designer &amp; Autorouter">
+        <img src="./assets/boardlab.svg" alt="" width="24" height="24" />
+        <span>board<span>lab</span></span>
         <small>0.1</small>
       </a>
       <span class="bar-divider"></span>
@@ -126,7 +126,7 @@
             <div id="server-consent-box" class="consent-box" hidden>
               <label class="checkbox-row">
                 <input type="checkbox" id="server-consent-chk" />
-                <span>I consent to uploading the open board and rules to the Kortlabbet server for multi-threaded routing.</span>
+                <span>I consent to uploading the open board and rules to the BoardLab server for multi-threaded routing.</span>
               </label>
               <p id="server-status-note" class="hint"></p>
             </div>
@@ -194,7 +194,7 @@
           <div class="section-card">
             <h3>License &amp; source</h3>
             <p class="hint">
-              Kortlabbet and its embedded <code>freerouting-rs</code> WebAssembly router are licensed under
+              BoardLab and its embedded <code>freerouting-rs</code> WebAssembly router are licensed under
               <strong>GNU GPLv3 (GPL-3.0-only)</strong> and provided with <strong>no warranty</strong>.
               See <a href="./LICENSE" target="_blank" rel="noopener">LICENSE</a> and
               <a href="./NOTICE" target="_blank" rel="noopener">NOTICE</a>. Demo boards derive from KiCad demos (CC-BY-SA-4.0).
@@ -224,7 +224,7 @@
     </div>
 
     <div id="toast" class="toast" role="status" hidden></div>
-    <noscript>Kortlabbet requires JavaScript and WebAssembly to inspect, route, and verify PCBs in the browser.</noscript>
+    <noscript>BoardLab requires JavaScript and WebAssembly to inspect, route, and verify PCBs in the browser.</noscript>
     <script type="module" src="./src/app.js"></script>
   </body>
 </html>

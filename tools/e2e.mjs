@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: GPL-3.0-only
-// Real headless Chrome E2E verification for Kortlabbet:
+// Real headless Chrome E2E verification for BoardLab:
 //   - Desktop (1440x900) & Mobile (390x844) layout & overflow checks
 //   - Real in-browser WASM autorouting (byte-identical SHA-256 verification)
 //   - AI Designer guided conversation walkthrough (load -> route -> DRC -> apply -> Gerber/Excellon)
@@ -148,11 +148,11 @@ class CdpSession {
 async function main() {
   const shotDir = process.env.E2E_SCREENSHOTS || '';
   const chromeBin = findChrome();
-  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kortlabbet-chrome-'));
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boardlab-chrome-'));
   const srv = await start({
     port: 0,
     host: '127.0.0.1',
-    base: '/Kortlabbet',
+    base: '/BoardLab',
     serveStatic: true,
     relayOptions: { allowLocalOrigins: true },
   });
@@ -184,7 +184,7 @@ async function main() {
     // Wait for WASM warmup + sonde_xilinx initial load + MCP bridge connection
     await cdp.waitFor(
       sessionId,
-      `Boolean(window.kortlabbet && window.kortlabbet.state().cursor === 0 && window.kortlabbet.bridge().status === 'on')`,
+      `Boolean(window.boardlab && window.boardlab.state().cursor === 0 && window.boardlab.bridge().status === 'on')`,
       20_000
     );
     await sleep(250);
@@ -192,7 +192,7 @@ async function main() {
     const desktopCheck = await cdp.evalJs(
       sessionId,
       `(() => {
-        const s = window.kortlabbet.state();
+        const s = window.boardlab.state();
         const cur = s.history[s.cursor];
         return {
           overflowX: document.documentElement.scrollWidth > window.innerWidth,
@@ -212,14 +212,14 @@ async function main() {
     await cdp.evalJs(sessionId, `document.getElementById('guided-next-btn').click()`);
     await cdp.waitFor(
       sessionId,
-      `Boolean(window.kortlabbet.state().proposal && !window.kortlabbet.state().busy)`,
+      `Boolean(window.boardlab.state().proposal && !window.boardlab.state().busy)`,
       25_000
     );
     await sleep(200);
     const propInfo = await cdp.evalJs(
       sessionId,
       `(() => {
-        const p = window.kortlabbet.state().proposal;
+        const p = window.boardlab.state().proposal;
         return { engine: p.engine, openAfter: p.diff.open_after, vias: p.diff.vias_after, sha256: p.sha256, drcErrors: p.drc.error_count };
       })()`
     );
@@ -236,23 +236,23 @@ async function main() {
 
     // Step 3: Run DRC & explain
     await cdp.evalJs(sessionId, `document.getElementById('guided-next-btn').click()`);
-    await cdp.waitFor(sessionId, `window.kortlabbet.state().demoStep >= 3 && !window.kortlabbet.state().busy`, 10_000);
+    await cdp.waitFor(sessionId, `window.boardlab.state().demoStep >= 3 && !window.boardlab.state().busy`, 10_000);
 
     // Step 4: Apply proposal
     await cdp.evalJs(sessionId, `document.getElementById('guided-next-btn').click()`);
     await cdp.waitFor(
       sessionId,
-      `window.kortlabbet.state().cursor === 1 && !window.kortlabbet.state().proposal`,
+      `window.boardlab.state().cursor === 1 && !window.boardlab.state().proposal`,
       10_000
     );
 
     // Step 5: Export Gerbers & Excellon drill in WASM
     await cdp.evalJs(sessionId, `document.getElementById('guided-next-btn').click()`);
-    await cdp.waitFor(sessionId, `Boolean(window.kortlabbet.state().fabCache && !window.kortlabbet.state().busy)`, 15_000);
+    await cdp.waitFor(sessionId, `Boolean(window.boardlab.state().fabCache && !window.boardlab.state().busy)`, 15_000);
     const fabSummary = await cdp.evalJs(
       sessionId,
       `(() => {
-        const f = window.kortlabbet.state().fabCache;
+        const f = window.boardlab.state().fabCache;
         return { count: f.files.length, names: f.files.map(x => x.name), holes: f.manifest.total_holes };
       })()`
     );
@@ -269,12 +269,12 @@ async function main() {
 
     // 2. Real external MCP Client -> relay -> live Chrome browser tab!
     console.log('2) Live MCP client -> relay -> Chrome tab round trip (preview_board PNG + server fallback)...');
-    const mcpUrl = await cdp.evalJs(sessionId, `window.kortlabbet.bridge().address`);
-    const client = new Client({ name: 'kortlabbet-e2e-mcp', version: '0.1.0' });
+    const mcpUrl = await cdp.evalJs(sessionId, `window.boardlab.bridge().address`);
+    const client = new Client({ name: 'boardlab-e2e-mcp', version: '0.1.0' });
     const transport = new StreamableHTTPClientTransport(new URL(mcpUrl));
     await client.connect(transport);
     try {
-      const st = await client.callTool({ name: 'kortlabbet_status', arguments: {} });
+      const st = await client.callTool({ name: 'boardlab_status', arguments: {} });
       const stJson = JSON.parse(st.content[0].text);
       assert.equal(stJson.connected, true);
       assert.equal(stJson.mode, 'tab-relay');
@@ -360,13 +360,13 @@ async function main() {
     try {
       await cdp.waitFor(
         mobSession,
-        `Boolean(location.search.includes('mobile=1') && window.kortlabbet && window.kortlabbet.state().cursor === 0 && !window.kortlabbet.state().busy)`,
+        `Boolean(location.search.includes('mobile=1') && window.boardlab && window.boardlab.state().cursor === 0 && !window.boardlab.state().busy)`,
         20_000
       );
     } catch (e) {
       const diag = await cdp.evalJs(
         mobSession,
-        `({ href: location.href, status: document.getElementById('status-text')?.textContent, hasKl: Boolean(window.kortlabbet), cursor: window.kortlabbet?.state().cursor, busy: window.kortlabbet?.state().busy })`
+        `({ href: location.href, status: document.getElementById('status-text')?.textContent, hasKl: Boolean(window.boardlab), cursor: window.boardlab?.state().cursor, busy: window.boardlab?.state().busy })`
       ).catch(() => null);
       throw new Error(`${e.message} | diag=${JSON.stringify(diag)} | errors=${JSON.stringify(cdp.errors)}`);
     }
@@ -391,7 +391,7 @@ async function main() {
     await cdp.evalJs(mobSession, `document.getElementById('guided-next-btn').click()`);
     await cdp.waitFor(
       mobSession,
-      `Boolean(window.kortlabbet.state().proposal && !window.kortlabbet.state().busy)`,
+      `Boolean(window.boardlab.state().proposal && !window.boardlab.state().busy)`,
       25_000
     );
     await sleep(200);

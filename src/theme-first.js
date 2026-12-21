@@ -2,7 +2,7 @@
 // Early light/dark initialization before first paint (CoreCAD pattern).
 (() => {
   try {
-    const saved = localStorage.getItem('kortlabbet.theme');
+    const saved = localStorage.getItem('boardlab.theme');
     if (saved === 'light' || saved === 'dark') {
       document.documentElement.style.colorScheme = saved;
       document.documentElement.dataset.theme = saved;

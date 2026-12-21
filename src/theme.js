@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Theme switcher and light/dark canvas palette helper.
 
-const KEY = 'kortlabbet.theme';
+const KEY = 'boardlab.theme';
 
 export function currentTheme() {
   try {

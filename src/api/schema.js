@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Canonical Kortlabbet MCP tool definitions, JSON Schemas, and agent instructions.
+// Canonical BoardLab MCP tool definitions, JSON Schemas, and agent instructions.
 // Shared identically by the browser tab (src/api/commands.js) and the headless MCP server (bridge/mcp-headless.js).
 
 export const DEMO_BOARDS = Object.freeze([
@@ -46,7 +46,7 @@ export const DEMO_BOARDS = Object.freeze([
 ]);
 
 export const INSTRUCTIONS =
-  'Kortlabbet is a browser-based PCB design, autorouting, DRC, and fabrication workspace driven by an AI designer over MCP. ' +
+  'BoardLab is a browser-based PCB design, autorouting, DRC, and fabrication workspace driven by an AI designer over MCP. ' +
   'Units are millimetres. Start with get_board_state to see the loaded board, revision, open connections, pending routing proposal, and DRC summary. ' +
   'Load an existing KiCad .kicad_pcb (with optional .kicad_pro/.kicad_dru), a Specctra .dsn, or a bundled demo board ("sonde_xilinx", "ecc83", "pic_programmer", "sonde_xilinx-dsn", "ecc83-dsn") using load_board. ' +
   'Call route_board to run the freerouting-rs engine (local browser WebAssembly by default, or multi-threaded native server fallback when explicitly consented or in headless mode). ' +

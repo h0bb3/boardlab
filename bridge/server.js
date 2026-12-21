@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Stand-alone HTTP + WebSocket host for Kortlabbet:
+// Stand-alone HTTP + WebSocket host for BoardLab:
 //   GET   {BASE}                service info JSON
 //   WS    {BASE}/ws             browser tab connection for MCP relay
 //   POST  {BASE}/mcp/<code>     Streamable HTTP MCP endpoint for a live browser tab
 //   POST  {BASE}/mcp            Streamable HTTP headless MCP endpoint (native freerouting-rs)
 //   POST  {BASE}/api/route      explicit server-fallback native routing (requires consent: true)
-//   GET   {BASE}/files/<id>     private exported file download (requires matching X-Kortlabbet-File)
-//   GET   /* (with SERVE_STATIC=1) static Kortlabbet web app for local dev/preview/E2E
+//   GET   {BASE}/files/<id>     private exported file download (requires matching X-BoardLab-File)
+//   GET   /* (with SERVE_STATIC=1) static BoardLab web app for local dev/preview/E2E
 
 import fs from 'node:fs';
 import http from 'node:http';
@@ -153,7 +153,7 @@ function serveStaticFile(req, res, urlPath, rootDir) {
 export function start({
   port = 8790,
   host = '127.0.0.1',
-  base = '/Kortlabbet',
+  base = '/BoardLab',
   serveStatic = false,
   staticRoot = REPO_ROOT,
   relayOptions = {},
@@ -240,10 +240,10 @@ export function start({
     // Private file download from export_files(download: true)
     if (lowerPath.startsWith(`${prefix}/files/`) && (req.method === 'GET' || req.method === 'DELETE')) {
       const idFromPath = cleanPath.slice(prefix.length + '/files/'.length);
-      const idFromHeader = String(req.headers['x-kortlabbet-file'] || '');
+      const idFromHeader = String(req.headers['x-boardlab-file'] || '');
       if (!idFromPath || idFromPath !== idFromHeader) {
         res.writeHead(403, { 'Content-Type': 'application/json' });
-        res.end('{"error":"matching X-Kortlabbet-File header required"}');
+        res.end('{"error":"matching X-BoardLab-File header required"}');
         return;
       }
       if (req.method === 'DELETE') {
@@ -341,7 +341,7 @@ export function start({
       return;
     }
 
-    // MCP endpoints: /Kortlabbet/mcp (headless) or /Kortlabbet/mcp/<code> (browser tab relay)
+    // MCP endpoints: /BoardLab/mcp (headless) or /BoardLab/mcp/<code> (browser tab relay)
     if (lowerPath === `${prefix}/mcp` || lowerPath.startsWith(`${prefix}/mcp/`)) {
       if (!isAllowedHostHeader(req)) {
         res.writeHead(403, { 'Content-Type': 'application/json' });
@@ -415,7 +415,7 @@ if (isMain) {
   const trustProxy = (process.env.TRUST_PROXY || '').split(',').map((s) => s.trim()).filter(Boolean);
   const port = Number(process.env.PORT || 8790);
   const host = process.env.HOST || '127.0.0.1';
-  const base = process.env.BASE || '/Kortlabbet';
+  const base = process.env.BASE || '/BoardLab';
   const serveStatic = process.env.SERVE_STATIC === '1';
   start({
     port,
@@ -430,7 +430,7 @@ if (isMain) {
     },
   }).then((s) => {
     console.log(
-      `Kortlabbet bridge listening on http://${s.host}:${s.port}${s.base}` +
+      `BoardLab bridge listening on http://${s.host}:${s.port}${s.base}` +
         `${serveStatic ? ` (web app at http://${s.host}:${s.port}/)` : ''}`
     );
   });

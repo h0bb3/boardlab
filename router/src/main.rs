@@ -2,11 +2,11 @@
 // Derived from Freerouting v1.9.0 (https://github.com/freerouting/freerouting),
 // originally authored by Alfons Wirtz and Freerouting contributors (GPLv3).
 // Modified 2026-12-16: ported to standalone native Rust CLI (freerouting-rs).
-// Modified 2026-12-21: copied into Kortlabbet and extended with opt-in --inspect, --drc-json,
+// Modified 2026-12-21: copied into BoardLab and extended with opt-in --inspect, --drc-json,
 // --drc-only, and --export-fab flags while preserving autorouter behavior and wasm32-wasip1 support.
 
 //! freerouting-rs: Standalone native Rust PCB autorouter CLI (Specctra DSN -> Specctra SES
-//! and native KiCad .kicad_pcb -> .kicad_pcb), plus Kortlabbet inspect/DRC/fab tools.
+//! and native KiCad .kicad_pcb -> .kicad_pcb), plus BoardLab inspect/DRC/fab tools.
 //! Zero JVM, zero JNI, zero GUI, zero Xvfb.
 
 #![allow(dead_code)]

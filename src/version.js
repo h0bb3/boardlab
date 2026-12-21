@@ -1,8 +1,9 @@
 // Written by tools/stamp.py: do not edit.
-export const BUILD = '89f2c319c8';
+export const BUILD = '0ae3a2f32a';
 export const FILES = [
   "index.html",
   "style.css",
+  "assets/boardlab.svg",
   "assets/demos/ecc83.dsn",
   "assets/demos/ecc83.kicad_pcb",
   "assets/demos/ecc83.kicad_pro",
@@ -11,7 +12,6 @@ export const FILES = [
   "assets/demos/sonde_xilinx.dsn",
   "assets/demos/sonde_xilinx.kicad_pcb",
   "assets/demos/sonde_xilinx.kicad_pro",
-  "assets/kortlabbet.svg",
   "src/api/bridge.js",
   "src/api/commands.js",
   "src/api/schema.js",

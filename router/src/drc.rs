@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Kortlabbet structured DRC engine: clearance, edge, connectivity, dangling ends, and annular ring checks.
-// Copyright (C) 2026 Kortlabbet contributors. Licensed under GPL-3.0-only.
+// BoardLab structured DRC engine: clearance, edge, connectivity, dangling ends, and annular ring checks.
+// Copyright (C) 2026 BoardLab contributors. Licensed under GPL-3.0-only.
 
 //! Structured Design Rule Check (DRC) report with rule metadata, coordinates, and unsupported-rule honesty.
 

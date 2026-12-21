@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Headless Kortlabbet MCP session: executes the canonical Kortlabbet tool set directly on the
+// Headless BoardLab MCP session: executes the canonical BoardLab tool set directly on the
 // native freerouting-rs engine and renders PNG board previews via preview-png.js.
 
 import crypto from 'node:crypto';
@@ -447,7 +447,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
               sha256,
               downloaded: true,
               fileId: stored.fileId,
-              header: 'X-Kortlabbet-File',
+              header: 'X-BoardLab-File',
             });
           }
           if (bytes.length > INLINE_LIMIT_BYTES) {
@@ -493,7 +493,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
             filename: stored.filename,
             downloaded: true,
             fileId: stored.fileId,
-            header: 'X-Kortlabbet-File',
+            header: 'X-BoardLab-File',
             bytes: bundleJson.length,
             sha256,
             manifest: fab.manifest,

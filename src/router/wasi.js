@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Kortlabbet WASI Preview 1 harness for running freerouting-rs.wasm in memory (browser Worker or Node).
+// BoardLab WASI Preview 1 harness for running freerouting-rs.wasm in memory (browser Worker or Node).
 // Adapted from the t720-wasm feasibility proof (953ce78); zero host filesystem paths, deterministic.
 
 const enc = new TextEncoder();
@@ -390,7 +390,7 @@ export async function routeBoardWasm(
 ) {
   const { safeName, map } = makeInputMap({ filename, boardBytes, proBytes, druBytes });
   const isDsn = /\.dsn$/i.test(safeName);
-  const internalOut = isDsn ? '_kortlabbet_out.ses' : '_kortlabbet_out.kicad_pcb';
+  const internalOut = isDsn ? '_boardlab_out.ses' : '_boardlab_out.kicad_pcb';
   const outputName = isDsn
     ? safeName.replace(/\.dsn$/i, '.ses')
     : safeName.replace(/\.kicad_pcb$/i, '_routed.kicad_pcb');

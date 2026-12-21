@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Kortlabbet command executor (CoreCAD pattern): one command queue shared by the UI,
+// BoardLab command executor (CoreCAD pattern): one command queue shared by the UI,
 // the in-app AI Designer conversation, and external MCP clients via bridge.js.
 
 import {
@@ -189,7 +189,7 @@ export function createCommands({ store, routerClient, board2d, demosBase = './as
 
       if (wantEngine === 'server' && store.state.serverConsent !== true) {
         throw new Error(
-          'Server fallback routing requires explicit user consent in the Kortlabbet UI (Route tab → consent checkbox). External MCP arguments cannot override local privacy consent.'
+          'Server fallback routing requires explicit user consent in the BoardLab UI (Route tab → consent checkbox). External MCP arguments cannot override local privacy consent.'
         );
       }
 

@@ -1,26 +1,30 @@
-# Kortlabbet — Agent Notes and Project Rules
+# BoardLab — Agent Notes and Project Rules
 
-Read this file before changing Kortlabbet. Record durable project decisions and
+Read this file before changing BoardLab. Record durable project decisions and
 non-obvious facts here in the same commit as the work.
 
-## Ownership, Privacy, and Language
+## Ownership, Name, Privacy, and Language
 
+- **Name:** **BoardLab** (renamed from the Swedish working name on 2026-12-21
+  per Tobias's decision for an English title and English repository; Tobias may
+  refine the name later).
 - **Owner:** Tobias's personal project (not Sourceful).
-- **Repository:** `https://github.com/h0bb3/kortlabbet`, **private** until Tobias
+- **Repository:** `https://github.com/h0bb3/boardlab`, **private** until Tobias
   explicitly decides to make it public. Never make the repository or a preview
   public without the owner's explicit yes.
-- **Never push to `srcfl/*`.** Kortlabbet is completely separate from Sourceful
+- **Never push to `srcfl/*`.** BoardLab is completely separate from Sourceful
   repositories.
 - **Never commit proprietary boards** (such as `MG21` or private customer
   designs). Only open-source demo fixtures (`ecc83`, `sonde_xilinx`,
   `pic_programmer` from KiCad demos) or synthetic test fixtures belong in git.
-- **App language:** **English** for all user-facing text: UI, AI designer
-  conversation and demo, schematics/board labels, MCP tool descriptions,
-  explanations, error messages, and user docs (decision 2026-12-21, Circus m142).
+- **App language:** **English** for all user-facing text, repository/package
+  names, MCP server/tool names, UI, AI designer conversation and demo,
+  schematics/board labels, explanations, error messages, and user docs
+  (decisions 2026-12-21, Circus m142 & t732).
 
 ## License and GPLv3 Compliance
 
-- Kortlabbet is licensed under **GNU GPLv3 only (`GPL-3.0-only`)**; see
+- BoardLab is licensed under **GNU GPLv3 only (`GPL-3.0-only`)**; see
   `LICENSE` and `NOTICE`.
 - `router/` incorporates `freerouting-rs` (commit `066f806`, `GPL-3.0-only`,
   derived from Freerouting 1.9.0) with permission (decision 2026-12-21, m141).
@@ -28,7 +32,7 @@ non-obvious facts here in the same commit as the work.
   dates whenever modifying files in `router/`.
 - When distributing compiled WASM (`freerouting-rs.wasm`) to external users in
   the future, always provide exact Corresponding Source per GPLv3 §6.
-- AGPLv3 for a hosted network service remains a future option for Kortlabbet's
+- AGPLv3 for a hosted network service remains a future option for BoardLab's
   own server code, while `router/` keeps its `GPL-3.0-only` headers.
 
 ## Product and Architecture Principles
@@ -38,9 +42,9 @@ non-obvious facts here in the same commit as the work.
   deterministic JSON commands. The 2D PCB viewer is where the user inspects,
   points (`"this"`), reviews proposals, and approves or undoes.
 - **CoreCAD-style MCP bridge:** The browser tab announces its JSON Schema tools
-  over WebSocket (`/Kortlabbet/ws`) to the stateless Streamable HTTP MCP relay
-  (`/Kortlabbet/mcp/<code>`). The relay adds `kortlabbet_status`. When no tab
-  is attached, the standalone headless MCP endpoint (`/Kortlabbet/mcp`) runs
+  over WebSocket (`/BoardLab/ws`) to the stateless Streamable HTTP MCP relay
+  (`/BoardLab/mcp/<code>`). The relay adds `boardlab_status`. When no tab
+  is attached, the standalone headless MCP endpoint (`/BoardLab/mcp`) runs
   the exact same tool set on the native Rust engine and renders PNG board
   previews server-side.
 - **Proposals and revision safety:** `route_board` produces a previewable
@@ -49,7 +53,7 @@ non-obvious facts here in the same commit as the work.
 - **Local WASM first, explicit server fallback:** Browser routing runs
   `freerouting-rs` compiled to `wasm32-wasip1` in a dedicated Web Worker with
   in-memory WASI Preview 1 (zero host paths, works offline). Server fallback
-  (`POST /Kortlabbet/api/route`) uses multi-threaded native `freerouting-rs`
+  (`POST /BoardLab/api/route`) uses multi-threaded native `freerouting-rs`
   for heavy boards and requires explicit user consent in the UI checkbox
   (external MCP tool arguments cannot override local UI consent), plus strict
   `Origin`, `Host`, and `Content-Type: application/json` enforcement.
@@ -57,7 +61,7 @@ non-obvious facts here in the same commit as the work.
   after rejecting `..`/nulls/backslashes and verifying `fs.realpathSync` stays
   strictly inside `index.html`, `style.css`, `LICENSE`, `NOTICE`, `src/`, or
   `assets/`. Export downloads sanitize filenames and require matching
-  `X-Kortlabbet-File` headers. Error strings are sanitized at HTTP/MCP
+  `X-BoardLab-File` headers. Error strings are sanitized at HTTP/MCP
   boundaries so no host paths leak.
 - **Specctra DSN vs KiCad fabrication:** Specctra `.dsn` routing outputs a
   `.ses` session file; Gerber/Excellon fabrication export is refused on `.dsn`
@@ -83,7 +87,7 @@ non-obvious facts here in the same commit as the work.
 - Internal `Board` coordinates are math Y-up (KiCad Y is negated on load).
   Gerber RS-274X and Excellon `.drl` exports use standard Y-up millimetres;
   the 2D canvas negates Y for KiCad-style top-down visual orientation.
-- Extensions added in Kortlabbet (`inspect.rs`, `drc.rs`, `fab.rs`) are
+- Extensions added in BoardLab (`inspect.rs`, `drc.rs`, `fab.rs`) are
   opt-in CLI flags (`--inspect`, `--drc-json`, `--drc-only`, `--export-fab`)
   and never change default routing output.
 
@@ -128,14 +132,14 @@ det privata repot. Frågor går till direktören (Mira), aldrig till användaren
 (Circus Minnet m100, m101, m35.)
 
 - **Who:** The agent that makes a change takes it all the way: tests,
-  independent review, commit, push to `main` on `h0bb3/kortlabbet`, and
+  independent review, commit, push to `main` on `h0bb3/boardlab`, and
   verification afterwards. Do not ask the user with `ask_user` or `task_done`
   questions about pushing or merging to the private repo. In doubt, ask the
   ringmaster (`Mira`) with `message_agent`.
 - **Review:** Independent review before pushing by a different agent on Opus
   (or `gemini-4-neon-xhigh` if Claude quota is depleted). Visual UI changes are
   checked in both desktop (1440 px) and mobile (390 px) screenshots.
-- **Private preview:** While `h0bb3/kortlabbet` is private, share previews via
+- **Private preview:** While `h0bb3/boardlab` is private, share previews via
   Circus (`show_ui` / `show_image`, `for: user`). Do **not** deploy a public
   URL or flip the GitHub repository to public without the owner's explicit yes.
 - **Always requires owner approval first** (ask the ringmaster, who escalates

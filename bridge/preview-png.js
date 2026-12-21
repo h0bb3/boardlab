@@ -192,7 +192,7 @@ function createCanvas(width, height, bg) {
 }
 
 /**
- * Renders a Kortlabbet board inspect JSON + optional DRC report into a PNG Buffer.
+ * Renders a BoardLab board inspect JSON + optional DRC report into a PNG Buffer.
  */
 export function renderBoardPng(inspect, { drc = null, view = {}, width = 960, height = 640 } = {}) {
   const w = Math.max(320, Math.min(1600, Math.round(width)));
