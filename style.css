@@ -1240,49 +1240,7 @@ code {
     flex: none;
   }
 
-  .meta-chip {
-  font-size: 11.5px;
-  font-weight: 700;
-  padding: 4px 9px;
-  border-radius: 7px;
-  background: var(--soft);
-  color: var(--accent);
-  border: 1px solid var(--border);
-  white-space: nowrap;
-}
-
-.meta-chip.err {
-  background: var(--err-bg);
-  color: var(--err-ink);
-  border-color: var(--err-ink);
-}
-
-.meta-chip.warn {
-  background: var(--warn-bg);
-  color: var(--warn-ink);
-  border-color: var(--warn-ink);
-}
-
-.stale-banner {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  top: 52px;
-  z-index: 3;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 9px 12px;
-  border-radius: 10px;
-  background: var(--warn-bg);
-  color: var(--warn-ink);
-  border: 2px solid var(--warn-ink);
-  box-shadow: 0 8px 24px var(--shadow);
-}
-
-.proposal-banner {
+  .proposal-banner {
     position: static;
     border-radius: 0;
     border: 0;

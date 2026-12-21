@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Deterministic Electrical Rules Check (ERC) for BoardLab schematics.
 // Verifies output conflicts (TX<->TX), undriven inputs (RX<->RX), missing power,
-// symbol-to-footprint pin-map integrity, voltage domain compatibility, and unconnected pins.
+// symbol-to-footprint & part-to-symbol pin-map integrity, voltage domain compatibility
+// (both over-voltage and power-to-GND shorts), multi-net pin shorts, and unconnected pins.
 
-import { getFootprint, getSymbol } from './library.js';
+import { getFootprint, getPart, getSymbol } from './library.js';
 
 export const UNSUPPORTED_ERC_RULES = Object.freeze([
   'SPICE analog / transient simulation (rise time, signal ringing, decoupling impedance)',
@@ -78,7 +79,7 @@ export function runErc(project) {
     issues.push({ id: `erc-${seq++}`, ...item });
   };
 
-  // Track which pins belong to which nets
+  // Track which nets each pin belongs to
   const netsByPin = new Map(); // "REF.PIN" -> [netName]
   const resolvedNets = [];
 
@@ -125,7 +126,7 @@ export function runErc(project) {
       }
       const key = `${sym.ref}.${pinDef.number}`;
       if (!netsByPin.has(key)) netsByPin.set(key, []);
-      netsByPin.get(key).push(net.name);
+      if (!netsByPin.get(key).includes(net.name)) netsByPin.get(key).push(net.name);
       resolvedPins.push({
         key,
         ref: sym.ref,
@@ -137,8 +138,29 @@ export function runErc(project) {
     resolvedNets.push({ net, pins: resolvedPins });
   }
 
-  // Build passive bridge graph so an input fed through a series resistor (e.g. pull-up/current limiter)
-  // from a driven net is recognized, while RX<->RX with no driver is strictly flagged!
+  // Flag multi-net pin shorts (a single pin attached to two distinct nets simultaneously)
+  for (const [pinKey, netList] of netsByPin.entries()) {
+    if (netList.length > 1) {
+      const parsed = parsePinRef(pinKey);
+      const sym = parsed ? symByRef.get(parsed.ref) : null;
+      const def = sym ? getSymbol(sym.symbol_id) : null;
+      const pinDef = def?.pins?.find((p) => String(p.number) === parsed.pin);
+      pushIssue({
+        severity: 'error',
+        code: 'pin_map_mismatch',
+        rule: 'Single-net pin assignment',
+        title: `Pin ${pinKey} shorted across multiple nets (${netList.join(', ')})`,
+        message: `Pin ${pinKey} appears in multiple distinct nets: ${netList.join(', ')}.`,
+        suggestion: `Keep ${pinKey} on a single net or merge the nets intentionally.`,
+        net: netList[0],
+        refs: sym ? [sym.ref] : [],
+        pins: [pinKey],
+        location: sym && pinDef ? pinSchematicPosition(sym, pinDef) : [15, 15],
+      });
+    }
+  }
+
+  // Build passive DC-driver propagation ONLY across DC-conductive passives (resistors, NOT capacitors or LEDs!).
   const netHasActiveDriver = new Map();
   for (const { net, pins } of resolvedNets) {
     const hasDriver = pins.some(
@@ -149,13 +171,13 @@ export function runErc(project) {
     );
     netHasActiveDriver.set(net.name, hasDriver);
   }
-  // Propagate through 2-pin passive components (e.g. resistor pull-up to 3V3)
   let changed = true;
   while (changed) {
     changed = false;
     for (const sym of symbols) {
       const def = getSymbol(sym.symbol_id);
-      if (!def || def.pins.length !== 2 || !def.pins.every((p) => p.type === 'passive')) continue;
+      // Only resistors pass DC bias (pull-up / pull-down / series resistor); capacitors block DC and LEDs are directional.
+      if (!def || def.category !== 'resistor' || def.pins.length !== 2) continue;
       const n1 = netsByPin.get(`${sym.ref}.${def.pins[0].number}`) || [];
       const n2 = netsByPin.get(`${sym.ref}.${def.pins[1].number}`) || [];
       const drv1 = n1.some((n) => netHasActiveDriver.get(n));
@@ -178,7 +200,7 @@ export function runErc(project) {
     }
   }
 
-  // 1. Check symbol-to-footprint pin map integrity & unconnected / unpowered pins
+  // 1. Check symbol-to-part & symbol-to-footprint pin map integrity + unconnected / unpowered pins
   for (const sym of symbols) {
     const symDef = getSymbol(sym.symbol_id);
     if (!symDef) {
@@ -195,6 +217,25 @@ export function runErc(project) {
         location: [sym.x || 15, sym.y || 15],
       });
       continue;
+    }
+
+    // Verify bound catalog part matches the symbol's electrical definition
+    if (sym.part_id) {
+      const catPart = getPart(sym.part_id);
+      if (catPart && catPart.symbol_id !== sym.symbol_id) {
+        pushIssue({
+          severity: 'error',
+          code: 'pin_map_mismatch',
+          rule: 'Part-to-symbol compatibility',
+          title: `Incompatible part ${catPart.mpn} (${catPart.lcsc}) bound to ${sym.ref} (${symDef.name})`,
+          message: `${sym.ref} uses symbol "${sym.symbol_id}", but bound catalog part ${catPart.mpn} (${catPart.lcsc}) requires symbol "${catPart.symbol_id}". Pin electrical definitions do not match.`,
+          suggestion: `Bind a catalog part matching "${sym.symbol_id}" to ${sym.ref}.`,
+          net: null,
+          refs: [sym.ref],
+          pins: [],
+          location: [sym.x + symDef.width * 0.5, sym.y + symDef.height * 0.5],
+        });
+      }
     }
 
     const fp = getFootprint(sym.footprint_id);
@@ -285,7 +326,7 @@ export function runErc(project) {
     }
   }
 
-  // 2. Per-net electrical checks: output_conflict, input_undriven, missing_power, voltage_domain_mismatch
+  // 2. Per-net electrical checks
   for (const { net, pins } of resolvedNets) {
     if (pins.length === 0) continue;
     const avgX = pins.reduce((acc, p) => acc + p.pos[0], 0) / pins.length;
@@ -293,31 +334,52 @@ export function runErc(project) {
 
     const outputs = pins.filter((p) => p.pin.type === 'output');
     const powerOuts = pins.filter((p) => p.pin.type === 'power_out');
+    const bidirs = pins.filter((p) => p.pin.type === 'bidirectional');
     const inputs = pins.filter((p) => p.pin.type === 'input');
     const powerIns = pins.filter((p) => p.pin.type === 'power_in');
-    const drivers = [...outputs, ...powerOuts];
+    const hardDrivers = [...outputs, ...powerOuts];
 
-    // 2a. Output-to-output conflict (e.g. TX <-> TX or two regulators fighting)
-    if (drivers.length >= 2) {
-      const desc = drivers.map((p) => `${p.ref}.${p.pin.number} (${p.pin.name})`).join(' and ');
-      const isTxConflict = drivers.every((p) => /tx/i.test(p.pin.name));
+    // 2a. Single-pin dangling net warning (skip if already caught by undriven input / missing power)
+    if (pins.length === 1 && !noConnects.has(pins[0].key) && pins[0].pin.type !== 'input' && pins[0].pin.type !== 'power_in') {
+      const lone = pins[0];
+      pushIssue({
+        severity: 'warning',
+        code: 'unconnected_pin',
+        rule: 'Unconnected pins',
+        title: `Single-pin net ${net.name} (${lone.ref}.${lone.pin.number})`,
+        message: `Net "${net.name}" connects only to ${lone.ref}.${lone.pin.number} (${lone.pin.name}) with no destination pin.`,
+        suggestion: `Connect another pin to net "${net.name}" or mark ${lone.key} as no-connect.`,
+        net: net.name,
+        refs: [lone.ref],
+        pins: [lone.key],
+        location: lone.pos,
+      });
+    }
+
+    // 2b. Output-to-output conflict (allow multiple 0V GND return references sharing ground)
+    const allGroundRefs =
+      hardDrivers.length >= 2 &&
+      hardDrivers.every((p) => p.pin.type === 'power_out' && p.pin.voltage_v === 0);
+    if (hardDrivers.length >= 2 && !allGroundRefs) {
+      const desc = hardDrivers.map((p) => `${p.ref}.${p.pin.number} (${p.pin.name})`).join(', ');
+      const isTxConflict = hardDrivers.every((p) => /tx/i.test(p.pin.name));
       pushIssue({
         severity: 'error',
         code: 'output_conflict',
         rule: 'No output-to-output contention',
-        title: `Output conflict on net ${net.name} (${drivers.map((p) => `${p.ref}.${p.pin.name}`).join(' ↔ ')})`,
-        message: `Two outputs drive net "${net.name}" simultaneously: ${desc}. Direct output contention can short-circuit push-pull drivers and prevent communication.`,
+        title: `Output conflict on net ${net.name} (${hardDrivers.map((p) => `${p.ref}.${p.pin.name}`).join(' ↔ ')})`,
+        message: `${hardDrivers.length} outputs drive net "${net.name}" simultaneously: ${desc}. Direct output contention can short-circuit push-pull drivers and prevent communication.`,
         suggestion: isTxConflict
           ? `Cross the UART lines so each TXD output drives the opposite device's RXD input (TX ↔ RX).`
-          : `Remove one driver from net "${net.name}" so only a single output drives the net.`,
+          : `Remove extra drivers from net "${net.name}" so only a single output drives the net.`,
         net: net.name,
-        refs: [...new Set(drivers.map((p) => p.ref))],
-        pins: drivers.map((p) => p.key),
+        refs: [...new Set(hardDrivers.map((p) => p.ref))],
+        pins: hardDrivers.map((p) => p.key),
         location: [avgX, avgY],
       });
     }
 
-    // 2b. Undriven inputs (e.g. RX <-> RX wired together with no TX output!)
+    // 2c. Undriven inputs (e.g. RX <-> RX wired together with no TX output!)
     if (inputs.length > 0 && !netHasActiveDriver.get(net.name)) {
       const desc = inputs.map((p) => `${p.ref}.${p.pin.number} (${p.pin.name})`).join(', ');
       const isRxPair = inputs.length >= 2 && inputs.every((p) => /rx/i.test(p.pin.name));
@@ -326,7 +388,7 @@ export function runErc(project) {
         code: 'input_undriven',
         rule: 'Driven input pins',
         title: `Undriven input(s) on net ${net.name} (${inputs.map((p) => `${p.ref}.${p.pin.name}`).join(' ↔ ')})`,
-        message: `Net "${net.name}" connects input pin(s) ${desc} with no driving output, bidirectional pin, or power rail.`,
+        message: `Net "${net.name}" connects input pin(s) ${desc} with no driving output, bidirectional pin, or DC pull-up/pull-down rail.`,
         suggestion: isRxPair
           ? `Cross the UART lines so each RXD input is driven by the partner device's TXD output.`
           : `Connect net "${net.name}" to an output driver or pull-up/pull-down rail.`,
@@ -337,7 +399,7 @@ export function runErc(project) {
       });
     }
 
-    // 2c. Missing power source on a power_in net
+    // 2d. Missing power source on a power_in net
     if (powerIns.length > 0 && powerOuts.length === 0) {
       const desc = powerIns.map((p) => `${p.ref}.${p.pin.number} (${p.pin.name})`).join(', ');
       pushIssue({
@@ -354,8 +416,9 @@ export function runErc(project) {
       });
     }
 
-    // 2d. Voltage domain mismatch (e.g. 5V VBUS connected to a 3.3V-max radio pin)
-    const drivenVoltages = drivers
+    // 2e. Voltage domain compatibility (over-voltage AND supply-to-GND / under-voltage on power_in pins!)
+    const voltageDrivers = [...hardDrivers, ...bidirs];
+    const drivenVoltages = voltageDrivers
       .map((p) => p.pin.voltage_v)
       .filter((v) => typeof v === 'number' && Number.isFinite(v));
     if (drivenVoltages.length > 0) {
@@ -370,8 +433,8 @@ export function runErc(project) {
           message: `Net "${net.name}" shorts drivers at ${minDrivenV}V and ${maxDrivenV}V together.`,
           suggestion: `Separate the ${minDrivenV}V and ${maxDrivenV}V nets.`,
           net: net.name,
-          refs: [...new Set(drivers.map((p) => p.ref))],
-          pins: drivers.map((p) => p.key),
+          refs: [...new Set(voltageDrivers.map((p) => p.ref))],
+          pins: voltageDrivers.map((p) => p.key),
           location: [avgX, avgY],
         });
       }
@@ -390,6 +453,26 @@ export function runErc(project) {
             title: `Over-voltage on ${p.ref}.${p.pin.number} (${p.pin.name}) via net ${net.name}`,
             message: `Net "${net.name}" is driven at ${maxDrivenV}V, exceeding ${p.ref}.${p.pin.number} (${p.pin.name}) maximum rating of ${limitV}V.`,
             suggestion: `Move ${p.key} to a ${p.pin.voltage_v ?? 3.3}V rail or insert a voltage regulator / level shifter.`,
+            net: net.name,
+            refs: [p.ref],
+            pins: [p.key],
+            location: p.pos,
+          });
+        }
+        // Catch positive supply pins wired to GND (0V) or an under-voltage rail
+        if (
+          p.pin.type === 'power_in' &&
+          typeof p.pin.voltage_v === 'number' &&
+          p.pin.voltage_v > 0.5 &&
+          maxDrivenV < p.pin.voltage_v - 0.5
+        ) {
+          pushIssue({
+            severity: 'error',
+            code: 'voltage_domain_mismatch',
+            rule: 'Voltage domain compatibility',
+            title: `Supply mismatch on ${p.ref}.${p.pin.number} (${p.pin.name}) wired to ${maxDrivenV}V net ${net.name}`,
+            message: `Power pin ${p.ref}.${p.pin.number} (${p.pin.name}) expects ${p.pin.voltage_v}V, but net "${net.name}" is driven at ${maxDrivenV}V.`,
+            suggestion: `Connect ${p.key} to a ${p.pin.voltage_v}V power rail instead of "${net.name}".`,
             net: net.name,
             refs: [p.ref],
             pins: [p.key],

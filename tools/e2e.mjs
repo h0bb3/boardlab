@@ -394,6 +394,15 @@ async function main() {
         assert.ok(pngBytes.length > 4000);
       }
 
+      // Regression C1: MCP add_symbol with HTML/XSS payload in ref must be rejected cleanly
+      const xssAttempt = await client.callTool({
+        name: 'add_symbol',
+        arguments: { ref: '<img src=x onerror=window.__xss=1>', symbol_id: 'usb_a_4p' },
+      });
+      assert.equal(xssAttempt.isError, true, 'XSS ref payload must be rejected by add_symbol');
+      const xssFlag = await cdp.evalJs(sessionId, `Boolean(window.__xss)`);
+      assert.equal(xssFlag, false, 'No script execution from MCP payload');
+
       // Step 1 regression: Sonde Xilinx WASM bit-exact t720 SHA-256
       const loadSonde = await client.callTool({ name: 'load_board', arguments: { demo: 'sonde_xilinx' } });
       assert.ok(!loadSonde.isError);
@@ -438,7 +447,7 @@ async function main() {
       const srvJson = JSON.parse(srvRoute.content[0].text);
       assert.equal(srvJson.sha256, '75f453cc900cf0f6cb98b3d8ff7b195d609082e6f0aed286cf83d814445e24ee');
 
-      // Dark mode desktop screenshot on Zigbee dongle routed PCB!
+      // Dark mode desktop screenshot on ECC83 routed PCB (showing MCP live activity + dark theme)
       await cdp.evalJs(sessionId, `document.getElementById('theme-btn').click()`);
       await sleep(180);
       await cdp.shot(sessionId, shotDir, 'desktop-06-dark-theme.png');
@@ -522,6 +531,15 @@ async function main() {
     const mobPcbOverflow = await cdp.evalJs(mobSession, `document.documentElement.scrollWidth > window.innerWidth`);
     assert.equal(mobPcbOverflow, false, 'Mobile routed PCB must have zero horizontal overflow');
     await cdp.shot(mobSession, shotDir, 'mobile-04-zigbee-routed-pcb.png');
+
+    // Regression M7: verify mobile stale-PCB banner docks statically (not position: absolute over canvas!)
+    await cdp.evalJs(mobSession, `window.boardlab.run('set_requirement', { key: 'usb_connector', value: 'USB-A', status: 'confirmed' })`);
+    await cdp.waitFor(mobSession, `!document.getElementById('stale-banner').hidden`, 5_000);
+    const mobStalePos = await cdp.evalJs(
+      mobSession,
+      `getComputedStyle(document.getElementById('stale-banner')).position`
+    );
+    assert.equal(mobStalePos, 'static', 'Mobile stale banner must dock statically in flex layout');
 
     assert.equal(cdp.errors.length, 0, `Browser reported console/runtime errors:\n${cdp.errors.join('\n')}`);
     console.log('ALL CHROME E2E CHECKS PASSED (0 console/page errors).');

@@ -1,9 +1,9 @@
 {
   "name": "boardlab",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Browser-based PCB autorouter, DRC, fabrication export, and CoreCAD-style MCP workspace.",
+  "description": "Browser-based AI electronics & PCB workspace: requirements, block diagrams, read-only LCSC/JLCPCB parts, schematic + ERC, KiCad 9 compiler, WebAssembly freerouting-rs autorouter, DRC, Gerber export, and MCP.",
   "license": "GPL-3.0-only",
   "scripts": {
     "build:router": "./tools/build-router.sh",

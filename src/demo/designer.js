@@ -34,6 +34,12 @@ export function createDesigner({ store, commands }) {
           action: () => stepFixUart(),
         };
       }
+      if (erc && !erc.passed) {
+        return {
+          label: `Review ${erc.error_count} schematic ERC error(s)`,
+          action: () => stepCheckErc(),
+        };
+      }
       if (!cur || proj.stale?.pcb) {
         return {
           label: cur ? 'Recompile updated schematic to PCB' : '4. Compile schematic → KiCad 9 PCB',
@@ -516,6 +522,32 @@ export function createDesigner({ store, commands }) {
       store.addMessage({ role: 'user', text: q });
       const sel = store.state.selection;
       const netMatch = q.match(/\bnet\s+([A-Za-z0-9_/+.-]+)/i) || q.match(/\bhighlight\s+([A-Za-z0-9_/+.-]+)/i);
+      if (!netMatch && sel?.kind === 'block') {
+        const blk = store.currentProject()?.blocks?.find((b) => b.id === sel.id);
+        store.addMessage({
+          role: 'designer',
+          tool: 'get_selection · project_status',
+          text: blk
+            ? `Block "${blk.name}": ${blk.role}. Satisfies requirements [${(blk.requirements || []).join(', ')}] and contains components [${(blk.refs || []).join(', ')}].`
+            : sel.label,
+        });
+        return;
+      }
+      if (!netMatch && sel?.kind === 'symbol') {
+        const proj = store.currentProject();
+        const sym = proj?.schematic?.symbols?.find((s) => s.ref === sel.ref);
+        const relNets = (proj?.schematic?.nets || [])
+          .filter((n) => n.pins.some((p) => p.startsWith(`${sel.ref}.`)))
+          .map((n) => n.name);
+        store.addMessage({
+          role: 'designer',
+          tool: 'get_selection · project_status',
+          text: sym
+            ? `Component ${sym.ref} (${sym.value}, footprint ${sym.footprint_id}) belongs to block ${sym.block_id || 'unassigned'} and connects to nets [${relNets.join(', ')}].`
+            : sel.label,
+        });
+        return;
+      }
       const args = netMatch
         ? { net: netMatch[1], focus: true }
         : sel?.kind === 'issue' || sel?.kind === 'erc_issue'

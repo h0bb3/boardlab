@@ -21,7 +21,8 @@ function escapeHtml(s) {
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 }
 
 const params = new URLSearchParams(location.search);
@@ -209,15 +210,20 @@ function renderPartsTab(proj, s) {
   $('catalog-list').innerHTML = res.parts.length
     ? res.parts
         .map((p) => {
-          // Find compatible symbol ref(s) in current schematic to offer 1-click Bind
+          // Find best compatible symbol ref in current schematic (prefer already-bound part_id, avoid hijacking CC pull-downs)
           const matchSym =
+            symbols.find((sy) => sy.part_id === p.id) ||
+            symbols.find((sy) => sy.symbol_id === p.symbol_id && (p.id === 'res_5k1' || sy.role !== 'usb_cc_pulldown')) ||
             symbols.find((sy) => sy.symbol_id === p.symbol_id) ||
-            (p.category === 'usb_connector' ? symbols.find((sy) => sy.ref === 'J1') : null);
+            (p.category === 'usb_connector'
+              ? symbols.find((sy) => sy.role === 'usb_connector' || sy.symbol_id === 'usb_c_6p' || sy.symbol_id === 'usb_a_4p')
+              : null);
           const isBound = matchSym && matchSym.part_id === p.id;
+          const safeRef = matchSym ? escapeHtml(matchSym.ref) : '';
           const bindBtn = matchSym
-            ? `<button type="button" class="mini-btn" data-bind-ref="${escapeHtml(matchSym.ref)}" data-bind-part="${escapeHtml(
+            ? `<button type="button" class="mini-btn" data-bind-ref="${safeRef}" data-bind-part="${escapeHtml(
                 p.id
-              )}" ${isBound || s.busy ? 'disabled' : ''}>${isBound ? `Bound (${matchSym.ref})` : `Bind → ${matchSym.ref}`}</button>`
+              )}" ${isBound || s.busy ? 'disabled' : ''}>${isBound ? `Bound (${safeRef})` : `Bind → ${safeRef}`}</button>`
             : '';
           return (
             `<div class="part-card">` +
@@ -327,11 +333,9 @@ function renderAll() {
     btn.setAttribute('aria-pressed', String(s.view[k] !== false));
   });
 
-  // Ensure active canvas matches size on mode switch
-  requestAnimationFrame(() => {
-    if (isPcbMode) board2d.resize();
-    else schematic2d.resize();
-  });
+  // Measure active canvas immediately after unhiding so first reveal always fits cleanly
+  if (isPcbMode) board2d.resize();
+  else schematic2d.resize();
 
   // Stale PCB banner
   const showStale = !!(proj && proj.stale?.pcb && cur && !s.proposal);

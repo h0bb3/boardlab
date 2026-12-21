@@ -3,6 +3,8 @@
 // compiled/loaded PCB revisions, pending routing proposals, unified 1-step undo/redo,
 // selection, view mode, and designer conversation log.
 
+import { cloneProject } from '../eda/project.js';
+
 export function createStore() {
   const listeners = new Set();
 
@@ -157,6 +159,7 @@ export function createStore() {
     state.cursor = state.history.length - 1;
     state.proposal = null;
     state.fabCache = null;
+    state.selectedIssueDetail = null;
     if (impact !== null) state.lastImpact = impact;
     if (viewMode) state.viewMode = viewMode;
     notify();
@@ -183,7 +186,7 @@ export function createStore() {
     const p = state.proposal;
     const nextProject = rev.project
       ? {
-          ...rev.project,
+          ...cloneProject(rev.project),
           stale: { ...(rev.project.stale || {}), pcb: false, drc: false, fab: false },
         }
       : null;
@@ -222,6 +225,9 @@ export function createStore() {
     state.proposal = null;
     state.fabCache = null;
     state.selectedIssueDetail = null;
+    state.lastImpact = null;
+    state.selection = null;
+    state.view.focus_issue = '';
     const rev = currentRev();
     if (state.viewMode === 'pcb' && !rev?.board && rev?.project) {
       state.viewMode = 'schematic';
@@ -236,6 +242,9 @@ export function createStore() {
     state.proposal = null;
     state.fabCache = null;
     state.selectedIssueDetail = null;
+    state.lastImpact = null;
+    state.selection = null;
+    state.view.focus_issue = '';
     notify();
     return currentRev();
   }

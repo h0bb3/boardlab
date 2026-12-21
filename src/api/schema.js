@@ -161,6 +161,8 @@ export const TOOLS = [
       },
       x: num('Optional grid X position.'),
       y: num('Optional grid Y position.'),
+      w: num('Optional block width in grid units (min 8).', { minimum: 8 }),
+      h: num('Optional block height in grid units (min 6).', { minimum: 6 }),
     },
     ['name']
   ),
@@ -296,7 +298,7 @@ export const TOOLS = [
         maximum: 60,
       }),
       apply: bool('If true, apply the routed result immediately as a new revision instead of keeping it as a pending proposal (default false).'),
-      server_consent: bool('Explicit confirmation that the user approves sending board files to the server router when engine is "server".'),
+      server_consent: bool('Explicit consent hint for server routing; in live browser-tab mode the user must check the consent box in the Route tab UI (MCP arguments cannot override local UI consent).'),
     }
   ),
   tool(

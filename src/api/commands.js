@@ -113,6 +113,8 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         project_active: !!proj,
         project_name: proj?.meta?.name ?? null,
         pending_proposal: null,
+        selection: s.selection,
+        view: s.view,
         summary: proj
           ? `Project "${proj.meta.name}" is open in ${s.viewMode} view (not compiled to PCB yet).`
           : explainBoardSummary(null),
@@ -621,11 +623,32 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       const wantErc =
         (typeof a.issue_id === 'string' && a.issue_id.startsWith('erc-')) ||
         (a.issue_id === 'this' && store.state.selection?.kind === 'erc_issue') ||
+        (Boolean(a.net) && (!entry || store.state.viewMode !== 'pcb') && Boolean(proj)) ||
         (!a.issue_id && !a.net && store.state.viewMode !== 'pcb' && proj?.erc?.issues?.length > 0) ||
         (!entry && proj);
 
       if (wantErc && proj) {
         const erc = proj.erc || runErc(proj);
+        if (a.net) {
+          const netObj = (proj.schematic?.nets || []).find((n) => n.name === a.net);
+          if (!netObj) throw new Error(`Schematic net "${a.net}" was not found in ${proj.meta.name}.`);
+          const relIssues = (erc.issues || []).filter((i) => i.net === a.net);
+          if (a.focus !== false) {
+            store.setView({ mode: 'schematic', highlight_net: a.net, focus_issue: relIssues[0]?.id || '' });
+            syncCanvases();
+            if (schematic2d && Array.isArray(relIssues[0]?.location)) {
+              schematic2d.focusPoint(relIssues[0].location[0], relIssues[0].location[1], 1.22);
+            }
+          }
+          return {
+            kind: 'schematic_net',
+            net: netObj,
+            issues: relIssues.map(explainErcIssue),
+            explanation:
+              `Schematic net ${netObj.name} connects ${netObj.pins.length} pin(s): ${netObj.pins.join(', ')}. ` +
+              `${relIssues.length} ERC item(s) reference this net.`,
+          };
+        }
         const issues = erc.issues || [];
         let issue = null;
         if (a.issue_id === 'this' && store.state.selection?.kind === 'erc_issue') {
@@ -710,6 +733,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       if (typeof a.highlight_net === 'string') patch.highlight_net = a.highlight_net;
       if (typeof a.highlight_component === 'string') patch.highlight_component = a.highlight_component;
       if (typeof a.focus_issue === 'string') patch.focus_issue = a.focus_issue;
+      if (a.fit === true) patch.focus_issue = '';
       store.setView(patch);
       syncCanvases();
       const entry = store.active('active');
@@ -747,6 +771,9 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
           view_mode: reqMode,
           revision: store.currentRev()?.revision ?? 0,
           project_name: proj.meta.name,
+          blocks: proj.blocks.length,
+          symbols: proj.schematic.symbols.length,
+          nets: proj.schematic.nets.length,
           width,
           height,
           erc_errors: proj.erc?.error_count ?? 0,
@@ -779,6 +806,9 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
     }
 
     if (name === 'export_files') {
+      if (!['board', 'fab', 'manifest'].includes(a.kind)) {
+        throw new Error('export_files kind must be "board", "fab", or "manifest".');
+      }
       const target = a.target ?? 'current';
       if (target !== 'current' && target !== 'proposal') {
         throw new Error('export_files target must be "current" or "proposal".');
@@ -819,7 +849,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         if (a.kind === 'manifest') {
           return { kind: 'manifest', manifest: fab.manifest, ms: Math.round(fab.ms) };
         }
-        const bundleText = JSON.stringify({ manifest: fab.manifest, files: fab.files }, null, 2);
+        const bundleText = JSON.stringify({ manifest: fab.manifest, files: fab.files });
         const bytes = enc.encode(bundleText);
         const sha256 = await sha256Hex(bytes);
         const outName = `${entry.inspect.design_name.replace(/\.(kicad_pcb|dsn)$/i, '')}-fab.json`;

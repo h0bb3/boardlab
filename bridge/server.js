@@ -5,6 +5,7 @@
 //   POST  {BASE}/mcp/<code>     Streamable HTTP MCP endpoint for a live browser tab
 //   POST  {BASE}/mcp            Streamable HTTP headless MCP endpoint (native freerouting-rs)
 //   POST  {BASE}/api/route      explicit server-fallback native routing (requires consent: true)
+//   GET   {BASE}/api/parts      read-only LCSC/JLCPCB component catalog search (never places orders)
 //   GET   {BASE}/files/<id>     private exported file download (requires matching X-BoardLab-File)
 //   GET   /* (with SERVE_STATIC=1) static BoardLab web app for local dev/preview/E2E
 

@@ -6,8 +6,21 @@
 import { estimateProjectCost, getPart, getSymbol } from './library.js';
 import { runErc } from './erc.js';
 
+const REF_RE = /^[A-Za-z][A-Za-z0-9_]{0,15}$/;
+const USB_SYMBOL_IDS = new Set(['usb_c_6p', 'usb_a_4p']);
+
 export function cloneProject(proj) {
   return proj ? JSON.parse(JSON.stringify(proj)) : null;
+}
+
+function fmtUsdDelta(d) {
+  return `${d < 0 ? '-' : '+'}$${Math.abs(d).toFixed(2)}`;
+}
+
+function nextUnusedRef(symbols, prefix) {
+  let n = 1;
+  while (symbols.some((s) => s.ref === `${prefix}${n}`)) n += 1;
+  return `${prefix}${n}`;
 }
 
 /**
@@ -157,8 +170,9 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
           footprint_id: isUsbA ? 'BoardLab:USB_A_Plug_4P_TH' : 'BoardLab:USB_C_Receptacle_6P_SMD',
           value: isUsbA ? 'USB-A Plug' : 'USB-C 2.0',
           block_id: 'blk_usb',
+          role: 'usb_connector',
           x: 4,
-          y: 13,
+          y: 14,
           placement_mm: { x: 4.8, y: 12.0, rot: 0 },
         },
         ...(isUsbA
@@ -171,8 +185,10 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
                 footprint_id: 'BoardLab:R_0805_2012Metric',
                 value: '5.1k',
                 block_id: 'blk_usb',
+                role: 'usb_cc_pulldown',
+                cc_channel: 'CC1',
                 x: 20,
-                y: 29,
+                y: 30,
                 placement_mm: { x: 11.6, y: 16.0, rot: 0 },
               },
               {
@@ -182,8 +198,10 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
                 footprint_id: 'BoardLab:R_0805_2012Metric',
                 value: '5.1k',
                 block_id: 'blk_usb',
+                role: 'usb_cc_pulldown',
+                cc_channel: 'CC2',
                 x: 20,
-                y: 35,
+                y: 36,
                 placement_mm: { x: 11.6, y: 20.0, rot: 0 },
               },
             ]),
@@ -205,7 +223,7 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
           footprint_id: 'BoardLab:C_0805_2012Metric',
           value: '10uF',
           block_id: 'blk_power',
-          x: 19,
+          x: 18,
           y: 3,
           placement_mm: { x: 11.6, y: 5.2, rot: 0 },
         },
@@ -216,7 +234,7 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
           footprint_id: 'BoardLab:C_0805_2012Metric',
           value: '10uF',
           block_id: 'blk_power',
-          x: 56,
+          x: 59,
           y: 3,
           placement_mm: { x: 24.8, y: 5.2, rot: 0 },
         },
@@ -228,7 +246,7 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
           value: 'CP2102N',
           block_id: 'blk_uart',
           x: 36,
-          y: 16,
+          y: 17,
           placement_mm: { x: 20.8, y: 15.0, rot: 0 },
         },
         {
@@ -239,7 +257,7 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
           value: '100nF',
           block_id: 'blk_uart',
           x: 39,
-          y: 33,
+          y: 34,
           placement_mm: { x: 28.4, y: 11.2, rot: 0 },
         },
         {
@@ -249,8 +267,8 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
           footprint_id: 'BoardLab:Zigbee_Module_8P_AntennaKeepout',
           value: 'E18-MS1-PCB',
           block_id: 'blk_radio',
-          x: 66,
-          y: 13,
+          x: 72,
+          y: 14,
           placement_mm: { x: 39.2, y: 12.0, rot: 0 },
         },
         {
@@ -260,8 +278,8 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
           footprint_id: 'BoardLab:R_0805_2012Metric',
           value: '1k',
           block_id: 'blk_radio',
-          x: 90,
-          y: 8,
+          x: 99,
+          y: 6,
           placement_mm: { x: 32.0, y: 4.5, rot: 0 },
         },
         {
@@ -271,7 +289,7 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
           footprint_id: 'BoardLab:LED_0805_2012Metric',
           value: 'Green LED',
           block_id: 'blk_radio',
-          x: 90,
+          x: 99,
           y: 14,
           placement_mm: { x: 37.8, y: 4.5, rot: 0 },
         },
@@ -282,8 +300,8 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
           footprint_id: 'BoardLab:PinHeader_1x04_P2.54mm',
           value: 'SWD 1x4',
           block_id: 'blk_debug',
-          x: 90,
-          y: 23,
+          x: 99,
+          y: 25,
           placement_mm: { x: 29.8, y: 20.6, rot: 0 },
         },
       ],
@@ -304,7 +322,7 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
         },
         {
           name: 'USB_DP',
-          pins: [isUsbA ? 'J1.3' : 'J1.3', 'U1.3'],
+          pins: ['J1.3', 'U1.3'],
         },
         {
           name: 'USB_DM',
@@ -370,105 +388,163 @@ function upsertNet(project, name, pins) {
 }
 
 function addPinsToNet(project, name, pins) {
+  // Always remove pins from old nets BEFORE looking up/creating target net
+  // so empty-net pruning never drops a newly created net!
+  const unique = [...new Set(pins)];
+  for (const p of unique) {
+    removePinFromAllNets(project, p);
+  }
   let net = project.schematic.nets.find((n) => n.name === name);
   if (!net) {
     net = { name, pins: [] };
     project.schematic.nets.push(net);
   }
-  for (const p of pins) {
-    removePinFromAllNets(project, p);
+  for (const p of unique) {
     if (!net.pins.includes(p)) net.pins.push(p);
   }
 }
 
 /**
- * Applies USB-C <-> USB-A swap cleanly across requirements, block diagram, parts, and schematic.
+ * Finds the primary USB connector symbol (by role or symbol_id).
  */
-function propagateUsbConnectorSwap(project, targetUsb) {
+function findUsbConnectorSymbol(project, preferredRef = null) {
+  if (preferredRef) {
+    const exact = project.schematic.symbols.find((s) => s.ref === preferredRef);
+    if (exact && USB_SYMBOL_IDS.has(exact.symbol_id)) return exact;
+  }
+  return (
+    project.schematic.symbols.find((s) => s.role === 'usb_connector') ||
+    project.schematic.symbols.find((s) => USB_SYMBOL_IDS.has(s.symbol_id)) ||
+    null
+  );
+}
+
+/**
+ * Applies USB-C <-> USB-A swap cleanly across requirements, block diagram, parts, and schematic.
+ * Short-circuits when already on the requested connector unless `footprintOverride` is explicitly given.
+ * Only adds/removes explicitly tagged `role: 'usb_cc_pulldown'` resistors so user-added resistors are never touched.
+ */
+function propagateUsbConnectorSwap(project, targetUsb, { preferredRef = null, footprintOverride = null } = {}) {
   const wantUsbA = String(targetUsb).toUpperCase().includes('USB-A');
   const nextVal = wantUsbA ? 'USB-A' : 'USB-C';
-  const j1 = project.schematic.symbols.find((s) => s.ref === 'J1');
-  const blkUsb = project.blocks.find((b) => b.id === 'blk_usb');
+  const targetPart = getPart(wantUsbA ? 'usb_a_4p' : 'usb_c_6p');
+  const usbSym = findUsbConnectorSymbol(project, preferredRef);
+  const blkUsb = project.blocks.find((b) => b.id === (usbSym?.block_id || 'blk_usb'));
 
   const addedRefs = [];
   const removedRefs = [];
   const impactedParts = [];
 
-  if (j1) {
-    const newPart = getPart(wantUsbA ? 'usb_a_4p' : 'usb_c_6p');
-    const prevPartId = j1.part_id;
-    j1.symbol_id = newPart.symbol_id;
-    j1.part_id = newPart.id;
-    j1.footprint_id = newPart.footprint_id;
-    j1.value = wantUsbA ? 'USB-A Plug' : 'USB-C 2.0';
-    if (prevPartId !== newPart.id) {
-      impactedParts.push({ ref: 'J1', from: prevPartId, to: newPart.id, lcsc: newPart.lcsc });
-    }
-    // Clear previous J1 net pins before remapping to new connector pinout
-    for (let i = 1; i <= 6; i++) removePinFromAllNets(project, `J1.${i}`);
-    project.schematic.no_connects = project.schematic.no_connects.filter((p) => !p.startsWith('J1.'));
+  if (!usbSym) {
+    return { nextVal, changed: false, impactedBlocks: [], impactedParts, addedRefs, removedRefs };
+  }
 
-    if (wantUsbA) {
-      // Remove R1/R2 CC pull-down resistors and CC1/CC2 nets
-      for (const ref of ['R1', 'R2']) {
-        const idx = project.schematic.symbols.findIndex((s) => s.ref === ref);
-        if (idx >= 0) {
-          project.schematic.symbols.splice(idx, 1);
-          removedRefs.push(ref);
-          removePinFromAllNets(project, `${ref}.1`);
-          removePinFromAllNets(project, `${ref}.2`);
-        }
+  const alreadyTarget = usbSym.symbol_id === targetPart.symbol_id;
+  if (alreadyTarget) {
+    if (footprintOverride && usbSym.footprint_id !== footprintOverride) {
+      usbSym.footprint_id = footprintOverride;
+      return {
+        nextVal,
+        changed: true,
+        impactedBlocks: blkUsb ? [blkUsb.id] : [],
+        impactedParts: [{ ref: usbSym.ref, from: usbSym.part_id, to: targetPart.id, lcsc: targetPart.lcsc }],
+        addedRefs,
+        removedRefs,
+      };
+    }
+    return { nextVal, changed: false, impactedBlocks: [], impactedParts, addedRefs, removedRefs };
+  }
+
+  const ref = usbSym.ref;
+  const prevPartId = usbSym.part_id;
+  usbSym.symbol_id = targetPart.symbol_id;
+  usbSym.part_id = targetPart.id;
+  usbSym.footprint_id = footprintOverride || targetPart.footprint_id;
+  usbSym.value = wantUsbA ? 'USB-A Plug' : 'USB-C 2.0';
+  impactedParts.push({ ref, from: prevPartId, to: targetPart.id, lcsc: targetPart.lcsc });
+
+  // Clear previous connector pins before remapping to new connector pinout
+  for (let i = 1; i <= 6; i++) removePinFromAllNets(project, `${ref}.${i}`);
+  project.schematic.no_connects = project.schematic.no_connects.filter((p) => !p.startsWith(`${ref}.`));
+
+  if (wantUsbA) {
+    // Remove ONLY tagged USB-C CC pull-down resistors (never user-added custom resistors!)
+    const ccSyms = project.schematic.symbols.filter((s) => s.role === 'usb_cc_pulldown');
+    for (const cc of ccSyms) {
+      const idx = project.schematic.symbols.findIndex((s) => s.ref === cc.ref);
+      if (idx >= 0) {
+        project.schematic.symbols.splice(idx, 1);
+        removedRefs.push(cc.ref);
+        removePinFromAllNets(project, `${cc.ref}.1`);
+        removePinFromAllNets(project, `${cc.ref}.2`);
+        project.schematic.no_connects = project.schematic.no_connects.filter(
+          (nc) => !nc.startsWith(`${cc.ref}.`)
+        );
       }
-      project.schematic.nets = project.schematic.nets.filter((n) => n.name !== 'CC1' && n.name !== 'CC2');
-      // Wire USB-A pinout: 1=VBUS, 2=D-, 3=D+, 4=GND
-      addPinsToNet(project, 'VBUS', ['J1.1']);
-      addPinsToNet(project, 'USB_DM', ['J1.2']);
-      addPinsToNet(project, 'USB_DP', ['J1.3']);
-      addPinsToNet(project, 'GND', ['J1.4']);
-      if (blkUsb) {
-        blkUsb.role = 'USB-A 4-pin plug (5V + D+/D-)';
-        blkUsb.refs = blkUsb.refs.filter((r) => r !== 'R1' && r !== 'R2');
+    }
+    project.schematic.nets = project.schematic.nets.filter((n) => n.name !== 'CC1' && n.name !== 'CC2');
+
+    // Wire USB-A pinout: 1=VBUS, 2=D-, 3=D+, 4=GND
+    addPinsToNet(project, 'VBUS', [`${ref}.1`]);
+    addPinsToNet(project, 'USB_DM', [`${ref}.2`]);
+    addPinsToNet(project, 'USB_DP', [`${ref}.3`]);
+    addPinsToNet(project, 'GND', [`${ref}.4`]);
+
+    if (blkUsb) {
+      blkUsb.role = 'USB-A 4-pin plug (5V + D+/D-)';
+      const removedSet = new Set(removedRefs);
+      blkUsb.refs = blkUsb.refs.filter((r) => !removedSet.has(r));
+    }
+  } else {
+    // Ensure tagged CC1 and CC2 pull-down resistors exist (allocate fresh unused R* ref if R1/R2 occupied!)
+    const ccDefs = [
+      { preferredRef: 'R1', channel: 'CC1', y: 30, py: 16.0, jPin: `${ref}.5` },
+      { preferredRef: 'R2', channel: 'CC2', y: 36, py: 20.0, jPin: `${ref}.6` },
+    ];
+    for (const cc of ccDefs) {
+      let existingCc = project.schematic.symbols.find(
+        (s) => s.role === 'usb_cc_pulldown' && s.cc_channel === cc.channel
+      );
+      if (!existingCc) {
+        const chosenRef = project.schematic.symbols.some((s) => s.ref === cc.preferredRef)
+          ? nextUnusedRef(project.schematic.symbols, 'R')
+          : cc.preferredRef;
+        existingCc = {
+          ref: chosenRef,
+          symbol_id: 'resistor',
+          part_id: 'res_5k1',
+          footprint_id: 'BoardLab:R_0805_2012Metric',
+          value: '5.1k',
+          block_id: blkUsb?.id || 'blk_usb',
+          role: 'usb_cc_pulldown',
+          cc_channel: cc.channel,
+          x: 20,
+          y: cc.y,
+          placement_mm: { x: 11.6, y: cc.py, rot: 0 },
+        };
+        project.schematic.symbols.push(existingCc);
+        addedRefs.push(chosenRef);
       }
-    } else {
-      // Ensure R1 & R2 (5.1k CC pull-downs) exist
-      const ccDefs = [
-        { ref: 'R1', y: 29, py: 16.0, net: 'CC1', jPin: 'J1.5' },
-        { ref: 'R2', y: 35, py: 20.0, net: 'CC2', jPin: 'J1.6' },
-      ];
-      for (const cc of ccDefs) {
-        if (!project.schematic.symbols.some((s) => s.ref === cc.ref)) {
-          project.schematic.symbols.push({
-            ref: cc.ref,
-            symbol_id: 'resistor',
-            part_id: 'res_5k1',
-            footprint_id: 'BoardLab:R_0805_2012Metric',
-            value: '5.1k',
-            block_id: 'blk_usb',
-            x: 20,
-            y: cc.y,
-            placement_mm: { x: 11.6, y: cc.py, rot: 0 },
-          });
-          addedRefs.push(cc.ref);
-        }
-        upsertNet(project, cc.net, [cc.jPin, `${cc.ref}.1`]);
-        addPinsToNet(project, 'GND', [`${cc.ref}.2`]);
+      upsertNet(project, cc.channel, [cc.jPin, `${existingCc.ref}.1`]);
+      addPinsToNet(project, 'GND', [`${existingCc.ref}.2`]);
+      if (blkUsb && !blkUsb.refs.includes(existingCc.ref)) {
+        blkUsb.refs.push(existingCc.ref);
       }
-      // Wire USB-C pinout: 1=VBUS, 2=GND, 3=D+, 4=D-, 5=CC1, 6=CC2
-      addPinsToNet(project, 'VBUS', ['J1.1']);
-      addPinsToNet(project, 'GND', ['J1.2']);
-      addPinsToNet(project, 'USB_DP', ['J1.3']);
-      addPinsToNet(project, 'USB_DM', ['J1.4']);
-      if (blkUsb) {
-        blkUsb.role = 'USB-C receptacle + 5.1k CC1/CC2';
-        for (const r of ['R1', 'R2']) {
-          if (!blkUsb.refs.includes(r)) blkUsb.refs.push(r);
-        }
-      }
+    }
+
+    // Wire USB-C pinout: 1=VBUS, 2=GND, 3=D+, 4=D-, 5=CC1, 6=CC2
+    addPinsToNet(project, 'VBUS', [`${ref}.1`]);
+    addPinsToNet(project, 'GND', [`${ref}.2`]);
+    addPinsToNet(project, 'USB_DP', [`${ref}.3`]);
+    addPinsToNet(project, 'USB_DM', [`${ref}.4`]);
+    if (blkUsb) {
+      blkUsb.role = 'USB-C receptacle + 5.1k CC1/CC2';
     }
   }
 
   return {
     nextVal,
+    changed: true,
     impactedBlocks: blkUsb ? [blkUsb.id] : [],
     impactedParts,
     addedRefs,
@@ -513,10 +589,12 @@ export function setRequirement(project, { key, label, value, status = 'confirmed
   if (k === 'usb_connector' && /usb-?[ac]/i.test(valStr)) {
     const swap = propagateUsbConnectorSwap(next, valStr);
     next.requirements[k].value = swap.nextVal;
-    next.requirements[k].note =
-      swap.nextVal === 'USB-A'
-        ? 'Direct USB-A male plug (CC1/CC2 pull-downs removed).'
-        : 'USB-C receptacle with dual 5.1 kΩ CC1/CC2 pull-downs.';
+    if (note === undefined && swap.changed) {
+      next.requirements[k].note =
+        swap.nextVal === 'USB-A'
+          ? 'Direct USB-A male plug (CC1/CC2 pull-downs removed).'
+          : 'USB-C receptacle with dual 5.1 kΩ CC1/CC2 pull-downs.';
+    }
     impactedBlocks = [...new Set([...impactedBlocks, ...swap.impactedBlocks])];
     impactedParts = swap.impactedParts;
     addedRefs = swap.addedRefs;
@@ -537,10 +615,10 @@ export function setRequirement(project, { key, label, value, status = 'confirmed
   next.stale = { erc: false, pcb: true, drc: true, fab: true };
   next.erc = runErc(next);
   const costAfter = estimateProjectCost(next, 5);
-  const deltaPerBoard = Number((costAfter.bom_per_board_usd - costBefore.bom_per_board_usd).toFixed(3));
+  const deltaPerBoard = Number((costAfter.bom_per_board_raw_usd - costBefore.bom_per_board_raw_usd).toFixed(3));
+  const deltaPcbBatch = Number((costAfter.pcb_bare_batch_usd - costBefore.pcb_bare_batch_usd).toFixed(2));
   const deltaBatch = Number((costAfter.total_batch_usd - costBefore.total_batch_usd).toFixed(2));
 
-  const fmtDelta = (d) => `${d < 0 ? '-' : '+'}$${Math.abs(d).toFixed(2)}`;
   return {
     project: next,
     impact: {
@@ -559,6 +637,7 @@ export function setRequirement(project, { key, label, value, status = 'confirmed
       cost_before_per_board_usd: costBefore.bom_per_board_usd,
       cost_after_per_board_usd: costAfter.bom_per_board_usd,
       cost_delta_per_board_usd: deltaPerBoard,
+      cost_delta_pcb_batch5_usd: deltaPcbBatch,
       cost_delta_batch5_usd: deltaBatch,
       summary:
         `Updated requirement "${k}" (${prev?.value || 'unset'} → ${next.requirements[k].value}, ${status}). ` +
@@ -566,7 +645,8 @@ export function setRequirement(project, { key, label, value, status = 'confirmed
         `${impactedParts.length ? `Swapped parts: ${impactedParts.map((p) => `${p.ref}→${p.lcsc}`).join(', ')}. ` : ''}` +
         `${addedRefs.length ? `Added ${addedRefs.join(', ')}. ` : ''}` +
         `${removedRefs.length ? `Removed ${removedRefs.join(', ')}. ` : ''}` +
-        `BOM delta: ${fmtDelta(deltaPerBoard)}/board. PCB/DRC/fab marked stale.`,
+        `BOM delta: ${fmtUsdDelta(deltaPerBoard)}/board` +
+        `${Math.abs(deltaPcbBatch) >= 0.01 ? `, bare PCB (5×): ${fmtUsdDelta(deltaPcbBatch)}` : ''}. PCB/DRC/fab marked stale.`,
     },
   };
 }
@@ -587,14 +667,15 @@ export function addBlock(project, { id, name, role = '', requirements = [], refs
   const existing = idx >= 0 ? next.blocks[idx] : null;
   const col = next.blocks.length % 3;
   const row = Math.floor(next.blocks.length / 3);
+  const finiteOr = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
   const block = {
     id: blockId,
     name: String(name),
     role: String(role || existing?.role || ''),
-    x: typeof x === 'number' ? x : existing?.x ?? 6 + col * 29,
-    y: typeof y === 'number' ? y : existing?.y ?? 38 + row * 15,
-    w: typeof w === 'number' ? w : existing?.w ?? 23,
-    h: typeof h === 'number' ? h : existing?.h ?? 11,
+    x: finiteOr(x, existing?.x ?? 4 + col * 34),
+    y: finiteOr(y, existing?.y ?? 40 + row * 15),
+    w: Math.max(8, finiteOr(w, existing?.w ?? 23)),
+    h: Math.max(6, finiteOr(h, existing?.h ?? 11)),
     requirements: Array.isArray(requirements) ? requirements.map(String) : existing?.requirements || [],
     refs: Array.isArray(refs) ? refs.map(String) : existing?.refs || [],
     links: Array.isArray(links) ? links : existing?.links || [],
@@ -607,6 +688,8 @@ export function addBlock(project, { id, name, role = '', requirements = [], refs
 
 /**
  * Binds an LCSC/JLCPCB catalog part (and optional footprint override) to a schematic component ref.
+ * Enforces symbol compatibility (except USB-C <-> USB-A connector swaps, which propagate cleanly)
+ * and always returns a consistent bindPart impact payload.
  */
 export function bindPart(project, { ref, part, footprint_id = null } = {}) {
   const r = String(ref || '').trim();
@@ -622,19 +705,38 @@ export function bindPart(project, { ref, part, footprint_id = null } = {}) {
     if (!catPart) throw new Error(`Catalog part "${part}" not found. Call search_parts first.`);
   }
 
-  // If swapping J1 between USB-C and USB-A, propagate the connector requirement automatically!
-  if (r === 'J1' && catPart && (catPart.id === 'usb_a_4p' || catPart.id === 'usb_c_6p')) {
-    return setRequirement(project, {
-      key: 'usb_connector',
-      value: catPart.id === 'usb_a_4p' ? 'USB-A' : 'USB-C',
-      status: 'confirmed',
-    });
-  }
-
   const prevPartId = sym.part_id;
   const prevFp = sym.footprint_id;
+  let addedRefs = [];
+  let removedRefs = [];
+  let impactedBlocks = sym.block_id ? [sym.block_id] : [];
 
-  if (catPart) {
+  const isUsbConnectorSwap =
+    catPart && USB_SYMBOL_IDS.has(sym.symbol_id) && USB_SYMBOL_IDS.has(catPart.symbol_id);
+
+  if (isUsbConnectorSwap) {
+    const targetUsb = catPart.id === 'usb_a_4p' ? 'USB-A' : 'USB-C';
+    const swap = propagateUsbConnectorSwap(next, targetUsb, {
+      preferredRef: r,
+      footprintOverride: footprint_id || null,
+    });
+    if (next.requirements.usb_connector) {
+      next.requirements.usb_connector.value = swap.nextVal;
+      next.requirements.usb_connector.status = 'confirmed';
+      next.requirements.usb_connector.note =
+        swap.nextVal === 'USB-A'
+          ? 'Direct USB-A male plug (CC1/CC2 pull-downs removed).'
+          : 'USB-C receptacle with dual 5.1 kΩ CC1/CC2 pull-downs.';
+    }
+    addedRefs = swap.addedRefs;
+    removedRefs = swap.removedRefs;
+    impactedBlocks = [...new Set([...impactedBlocks, ...swap.impactedBlocks])];
+  } else if (catPart) {
+    if (catPart.symbol_id !== sym.symbol_id) {
+      throw new Error(
+        `Part "${catPart.mpn}" (${catPart.lcsc}) uses symbol "${catPart.symbol_id}", which is incompatible with ${r} ("${sym.symbol_id}").`
+      );
+    }
     sym.part_id = catPart.id;
     sym.footprint_id = footprint_id || catPart.footprint_id;
     sym.value = catPart.mpn;
@@ -647,17 +749,21 @@ export function bindPart(project, { ref, part, footprint_id = null } = {}) {
   next.stale = { erc: false, pcb: true, drc: true, fab: true };
   next.erc = runErc(next);
   const costAfter = estimateProjectCost(next, 5);
-  const deltaPerBoard = Number((costAfter.bom_per_board_usd - costBefore.bom_per_board_usd).toFixed(3));
+  const deltaPerBoard = Number((costAfter.bom_per_board_raw_usd - costBefore.bom_per_board_raw_usd).toFixed(3));
+  const updatedSym = next.schematic.symbols.find((s) => s.ref === r);
 
   return {
     project: next,
     impact: {
       ref: r,
       previous_part: prevPartId,
-      new_part: sym.part_id,
-      lcsc: catPart?.lcsc || null,
+      new_part: updatedSym.part_id,
+      lcsc: catPart?.lcsc || getPart(updatedSym.part_id)?.lcsc || null,
       previous_footprint: prevFp,
-      new_footprint: sym.footprint_id,
+      new_footprint: updatedSym.footprint_id,
+      impacted_blocks: impactedBlocks,
+      added_refs: addedRefs,
+      removed_refs: removedRefs,
       invalidated: ['pcb', 'drc', 'fab'],
       erc_after: {
         passed: next.erc.passed,
@@ -668,8 +774,10 @@ export function bindPart(project, { ref, part, footprint_id = null } = {}) {
       cost_after_per_board_usd: costAfter.bom_per_board_usd,
       cost_delta_per_board_usd: deltaPerBoard,
       summary:
-        `Bound ${r} to ${catPart ? `${catPart.mpn} (${catPart.lcsc})` : sym.footprint_id}. ` +
-        `BOM delta: ${deltaPerBoard < 0 ? '-' : '+'}$${Math.abs(deltaPerBoard).toFixed(2)}/board. ` +
+        `Bound ${r} to ${catPart ? `${catPart.mpn} (${catPart.lcsc})` : updatedSym.footprint_id}. ` +
+        `${addedRefs.length ? `Added ${addedRefs.join(', ')}. ` : ''}` +
+        `${removedRefs.length ? `Removed ${removedRefs.join(', ')}. ` : ''}` +
+        `BOM delta: ${fmtUsdDelta(deltaPerBoard)}/board. ` +
         `ERC: ${next.erc.error_count} error(s), ${next.erc.warning_count} warning(s). PCB marked stale.`,
     },
   };
@@ -677,6 +785,7 @@ export function bindPart(project, { ref, part, footprint_id = null } = {}) {
 
 /**
  * Adds a symbol to the schematic (optionally bound to a catalog part and block).
+ * Enforces strict reference designator syntax (e.g. R4, U5, J3).
  */
 export function addSymbol(project, { ref, symbol_id, part = null, value = '', block_id = null, x, y } = {}) {
   const next = cloneProject(project);
@@ -685,17 +794,26 @@ export function addSymbol(project, { ref, symbol_id, part = null, value = '', bl
   const symId = symbol_id || catPart?.symbol_id;
   const def = getSymbol(symId);
   if (!def) throw new Error(`Unknown symbol_id "${symId}".`);
+  if (catPart && catPart.symbol_id !== def.id) {
+    throw new Error(`Catalog part "${catPart.mpn}" (${catPart.lcsc}) does not match symbol "${def.id}".`);
+  }
 
   let chosenRef = String(ref || '').trim();
   if (!chosenRef) {
-    let n = 1;
-    while (next.schematic.symbols.some((s) => s.ref === `${def.prefix}${n}`)) n += 1;
-    chosenRef = `${def.prefix}${n}`;
-  } else if (next.schematic.symbols.some((s) => s.ref === chosenRef)) {
-    throw new Error(`Symbol reference "${chosenRef}" already exists.`);
+    chosenRef = nextUnusedRef(next.schematic.symbols, def.prefix);
+  } else {
+    if (!REF_RE.test(chosenRef)) {
+      throw new Error(
+        `Invalid component reference "${chosenRef}". Use letters, digits, and underscores starting with a letter (e.g. "R4", "U5").`
+      );
+    }
+    if (next.schematic.symbols.some((s) => s.ref === chosenRef)) {
+      throw new Error(`Symbol reference "${chosenRef}" already exists.`);
+    }
   }
 
   const count = next.schematic.symbols.length;
+  const finiteOr = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
   const sym = {
     ref: chosenRef,
     symbol_id: def.id,
@@ -703,8 +821,8 @@ export function addSymbol(project, { ref, symbol_id, part = null, value = '', bl
     footprint_id: catPart?.footprint_id || null,
     value: value || catPart?.mpn || def.name,
     block_id: block_id || null,
-    x: typeof x === 'number' ? x : 10 + (count % 4) * 20,
-    y: typeof y === 'number' ? y : 36 + Math.floor(count / 4) * 10,
+    x: finiteOr(x, 10 + (count % 4) * 22),
+    y: finiteOr(y, 40 + Math.floor(count / 4) * 10),
     placement_mm: null,
   };
   next.schematic.symbols.push(sym);
@@ -766,28 +884,6 @@ export function setNoConnect(project, { pin, no_connect = true } = {}) {
   next.stale = { erc: false, pcb: true, drc: true, fab: true };
   next.erc = runErc(next);
   return { project: next, pin: key, no_connect: !!no_connect };
-}
-
-/**
- * Convenience single-step fix for the Zigbee demo UART TX<->TX / RX<->RX swap conflict.
- * Rewires both nets atomically so Undo reverses the entire fix in one step!
- */
-export function fixUartCrossover(project) {
-  const next = cloneProject(project);
-  // Remove old UART pins from any existing nets
-  for (const p of ['U1.5', 'U1.6', 'U3.3', 'U3.4']) {
-    removePinFromAllNets(next, p);
-  }
-  next.schematic.nets = next.schematic.nets.filter(
-    (n) => !['UART_TX_BUS', 'UART_RX_BUS', 'UART_HOST_TX', 'UART_HOST_RX'].includes(n.name)
-  );
-  next.schematic.nets.push(
-    { name: 'UART_HOST_TX', pins: ['U1.5', 'U3.4'] },
-    { name: 'UART_HOST_RX', pins: ['U3.3', 'U1.6'] }
-  );
-  next.stale = { erc: false, pcb: true, drc: true, fab: true };
-  next.erc = runErc(next);
-  return { project: next };
 }
 
 /**

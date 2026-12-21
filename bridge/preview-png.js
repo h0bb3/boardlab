@@ -383,6 +383,8 @@ export function renderBoardPng(inspect, { drc = null, view = {}, width = 960, he
 import { getPart, getSymbol } from '../src/eda/library.js';
 import { pinSchematicPosition } from '../src/eda/erc.js';
 
+const POWER_NET_RE = /^(VBUS|3V3|5V|GND|VDD)$/i;
+
 /**
  * Renders a BoardLab block diagram into a PNG Buffer for headless MCP preview_board calls.
  */
@@ -400,12 +402,23 @@ export function renderBlocksPng(project, { width = 960, height = 640 } = {}) {
   const blocks = project?.blocks || [];
   if (!blocks.length) return encodePng(w, h, c.buf);
 
-  const scaleX = (w - 80) / 96;
-  const scaleY = (h - 90) / 42;
-  const scale = Math.min(scaleX, scaleY);
-  const ox = (w - 96 * scale) * 0.5;
-  const oy = (h - 42 * scale) * 0.5;
-  const pt = (gx, gy) => [ox + gx * scale, oy + gy * scale];
+  // Dynamic bounding box so blocks outside default coordinates never clip
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const b of blocks) {
+    minX = Math.min(minX, b.x);
+    minY = Math.min(minY, b.y);
+    maxX = Math.max(maxX, b.x + b.w);
+    maxY = Math.max(maxY, b.y + b.h);
+  }
+  const bw = Math.max(20, maxX - minX + 6);
+  const bh = Math.max(15, maxY - minY + 6);
+  const scale = Math.min((w - 72) / bw, (h - 72) / bh);
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+  const pt = (gx, gy) => [w * 0.5 + (gx - cx) * scale, h * 0.5 + (gy - cy) * scale];
 
   const byId = new Map(blocks.map((b) => [b.id, b]));
 
@@ -440,13 +453,14 @@ export function renderBlocksPng(project, { width = 960, height = 640 } = {}) {
     c.drawSegment(x1, y0, x1, y1, 1.8, [110, 155, 152, 0.9]);
     c.drawSegment(x1, y1, x0, y1, 1.8, [110, 155, 152, 0.9]);
     c.drawSegment(x0, y1, x0, y0, 1.8, [110, 155, 152, 0.9]);
-    // Component reference indicators inside block
     (b.refs || []).forEach((ref, idx) => {
       const sym = project.schematic?.symbols?.find((s) => s.ref === ref);
       const part = sym ? getPart(sym.part_id) : null;
       const bx = x0 + 16 + (idx % 4) * 28;
       const by = y1 - 18 - Math.floor(idx / 4) * 16;
-      c.fillRect(bx, by, bx + 22, by + 10, part ? [13, 115, 102, 0.9] : [80, 96, 98, 0.8]);
+      if (bx + 22 < x1 - 4 && by > y0 + 8) {
+        c.fillRect(bx, by, bx + 22, by + 10, part ? [13, 115, 102, 0.9] : [80, 96, 98, 0.8]);
+      }
     });
   }
 
@@ -470,19 +484,44 @@ export function renderSchematicPng(project, { view = {}, width = 960, height = 6
   const symbols = project?.schematic?.symbols || [];
   if (!symbols.length) return encodePng(w, h, c.buf);
 
-  const scaleX = (w - 80) / 96;
-  const scaleY = (h - 80) / 42;
-  const scale = Math.min(scaleX, scaleY);
-  const ox = (w - 96 * scale) * 0.5;
-  const oy = (h - 42 * scale) * 0.5;
-  const pt = (gx, gy) => [ox + gx * scale, oy + gy * scale];
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const sym of symbols) {
+    const def = getSymbol(sym.symbol_id);
+    minX = Math.min(minX, sym.x - 4);
+    minY = Math.min(minY, sym.y - 4);
+    maxX = Math.max(maxX, sym.x + (def?.width ?? 10) + 6);
+    maxY = Math.max(maxY, sym.y + (def?.height ?? 8) + 4);
+  }
+  const bw = Math.max(20, maxX - minX + 6);
+  const bh = Math.max(15, maxY - minY + 6);
+  let scale = Math.min((w - 72) / bw, (h - 72) / bh);
+  let cx = (minX + maxX) * 0.5;
+  let cy = (minY + maxY) * 0.5;
+
+  const erc = project.erc;
+  if (view.focus_issue && erc?.issues?.length) {
+    const foc = erc.issues.find((i) => i.id === view.focus_issue);
+    if (foc && Array.isArray(foc.location)) {
+      cx = foc.location[0];
+      cy = foc.location[1];
+      scale *= 1.45;
+    }
+  }
+  const pt = (gx, gy) => [w * 0.5 + (gx - cx) * scale, h * 0.5 + (gy - cy) * scale];
 
   const symByRef = new Map(symbols.map((s) => [s.ref, s]));
-  const erc = project.erc;
   const errorNets = new Set((erc?.issues || []).filter((i) => i.severity === 'error' && i.net).map((i) => i.net));
 
-  // 1. Draw schematic nets (orthogonal Manhattan wires)
+  // 1. Draw signal nets (power rails drawn as clean local pin stubs unless errored/highlighted)
   for (const net of project.schematic.nets || []) {
+    const isErr = errorNets.has(net.name);
+    const isHl = view.highlight_net && view.highlight_net === net.name;
+    const isPower = POWER_NET_RE.test(net.name);
+    if (isPower && !isErr && !isHl) continue;
+
     const pts = [];
     for (const pinRef of net.pins || []) {
       const [ref, pnum] = pinRef.split('.');
@@ -491,9 +530,6 @@ export function renderSchematicPng(project, { view = {}, width = 960, height = 6
       const pin = def?.pins?.find((p) => String(p.number) === String(pnum));
       if (sym && pin) pts.push(pt(...pinSchematicPosition(sym, pin)));
     }
-    const isErr = errorNets.has(net.name);
-    const isHl = view.highlight_net && view.highlight_net === net.name;
-    const isPower = /^(VBUS|3V3|5V|GND)$/i.test(net.name);
     const col = isErr
       ? [242, 92, 84, 1]
       : isHl

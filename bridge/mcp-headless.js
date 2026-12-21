@@ -20,6 +20,7 @@ import {
   addBlock,
   addSymbol,
   bindPart,
+  cloneProject,
   connectPins,
   createZigbeeProject,
   setNoConnect,
@@ -51,6 +52,7 @@ function decodeInput(text, encoding = 'utf8') {
 
 export function createHeadlessSession({ routerBin = null, fileStore = null } = {}) {
   const downloads = fileStore || createDownloadStore();
+  let queue = Promise.resolve();
 
   /** @type {Array<{ revision: number, label: string, project: object | null, board: object | null }>} */
   let history = [];
@@ -144,6 +146,8 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         project_active: !!proj,
         project_name: proj?.meta?.name ?? null,
         pending_proposal: null,
+        selection: null,
+        view,
         summary: proj
           ? `Project "${proj.meta.name}" is open in ${viewMode} view (not compiled to PCB yet).`
           : explainBoardSummary(null),
@@ -175,13 +179,14 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
             },
           }
         : null,
+      selection: null,
       view,
       summary: explainBoardSummary(cur.inspect),
       available_demos: DEMO_BOARDS.map((d) => ({ id: d.id, label: d.label, format: d.format })),
     };
   }
 
-  async function runTool(name, args = {}) {
+  async function executeTool(name, args = {}) {
     try {
       const a = args && typeof args === 'object' ? args : {};
 
@@ -213,6 +218,9 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         cursor = 0;
         proposal = null;
         viewMode = 'blocks';
+        view.highlight_net = '';
+        view.highlight_component = '';
+        view.focus_issue = '';
         return okJson({
           loaded: true,
           revision: 1,
@@ -545,7 +553,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         }
         const prevProj = currentProject();
         const nextProj = prevProj
-          ? { ...prevProj, stale: { ...(prevProj.stale || {}), pcb: false, drc: false, fab: false } }
+          ? { ...cloneProject(prevProj), stale: { ...(prevProj.stale || {}), pcb: false, drc: false, fab: false } }
           : null;
         const p = proposal;
         const nextRev = commitRev({
@@ -590,11 +598,30 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         const curBoard = current() || proposal;
         const wantErc =
           (typeof a.issue_id === 'string' && a.issue_id.startsWith('erc-')) ||
+          (Boolean(a.net) && (!curBoard || viewMode !== 'pcb') && Boolean(proj)) ||
           (!a.issue_id && !a.net && viewMode !== 'pcb' && proj?.erc?.issues?.length > 0) ||
           (!curBoard && proj);
 
         if (wantErc && proj) {
           const erc = proj.erc || runErc(proj);
+          if (a.net) {
+            const netObj = (proj.schematic?.nets || []).find((n) => n.name === a.net);
+            if (!netObj) return errText(`Schematic net "${a.net}" was not found in ${proj.meta.name}.`);
+            const relIssues = (erc.issues || []).filter((i) => i.net === a.net);
+            if (a.focus !== false) {
+              viewMode = 'schematic';
+              view.highlight_net = a.net;
+              view.focus_issue = relIssues[0]?.id || '';
+            }
+            return okJson({
+              kind: 'schematic_net',
+              net: netObj,
+              issues: relIssues.map(explainErcIssue),
+              explanation:
+                `Schematic net ${netObj.name} connects ${netObj.pins.length} pin(s): ${netObj.pins.join(', ')}. ` +
+                `${relIssues.length} ERC item(s) reference this net.`,
+            });
+          }
           const issues = erc.issues || [];
           let issue = null;
           if (a.issue_id && a.issue_id !== 'this') {
@@ -672,8 +699,8 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         return okJson({ view_mode: viewMode, view });
       }
       if (name === 'preview_board') {
-        const width = a.width ?? 960;
-        const height = a.height ?? 640;
+        const width = Math.max(320, Math.min(1600, Math.round(Number(a.width ?? 960) || 960)));
+        const height = Math.max(240, Math.min(1200, Math.round(Number(a.height ?? 640) || 640)));
         const reqMode = a.view_mode === 'active' || !a.view_mode ? viewMode : a.view_mode;
         const renderView = {
           ...view,
@@ -693,6 +720,10 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
                   revision: currentRev()?.revision ?? 0,
                   project_name: proj.meta.name,
                   blocks: proj.blocks.length,
+                  symbols: proj.schematic.symbols.length,
+                  nets: proj.schematic.nets.length,
+                  erc_errors: proj.erc?.error_count ?? 0,
+                  erc_warnings: proj.erc?.warning_count ?? 0,
                   width,
                   height,
                 }),
@@ -712,6 +743,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
                   view_mode: 'schematic',
                   revision: currentRev()?.revision ?? 0,
                   project_name: proj.meta.name,
+                  blocks: proj.blocks.length,
                   symbols: proj.schematic.symbols.length,
                   nets: proj.schematic.nets.length,
                   erc_errors: proj.erc?.error_count ?? 0,
@@ -746,6 +778,9 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         };
       }
       if (name === 'export_files') {
+        if (!['board', 'fab', 'manifest'].includes(a.kind)) {
+          return errText('export_files kind must be "board", "fab", or "manifest".');
+        }
         const target = a.target ?? 'current';
         if (target !== 'current' && target !== 'proposal') {
           return errText('export_files target must be "current" or "proposal".');
@@ -835,6 +870,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         if (cursor <= 0) return errText('Nothing to undo.');
         cursor -= 1;
         proposal = null;
+        view.focus_issue = '';
         const rev = currentRev();
         if (viewMode === 'pcb' && !rev?.board && rev?.project) viewMode = 'schematic';
         return okJson({
@@ -850,6 +886,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         if (cursor + 1 >= history.length) return errText('Nothing to redo.');
         cursor += 1;
         proposal = null;
+        view.focus_issue = '';
         const rev = currentRev();
         return okJson({
           redone: true,
@@ -864,6 +901,16 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
     } catch (err) {
       return errText(sanitizeError(err?.message || err || 'Command failed.'));
     }
+  }
+
+  // Serialize all tool executions per headless session (matches src/api/commands.js queue)
+  function runTool(name, args = {}) {
+    const task = queue.then(() => executeTool(name, args));
+    queue = task.then(
+      () => {},
+      () => {}
+    );
+    return task;
   }
 
   return {

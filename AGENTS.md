@@ -143,18 +143,13 @@ This checks:
 2. Native + `wasm32-wasip1` builds and **byte-identical SHA-256** verification
    of WASM vs native `--deterministic` routing on `ecc83` and `sonde_xilinx`
 3. Gerber RS-274X + Excellon `.drl` export validation (parse-back check)
-4. Step 2 EDA tests (`bridge/test/eda-step2.test.js`): USB-C ↔ USB-A impact
-   propagation, read-only LCSC/JLCPCB catalog & BOM cost, ERC rule coverage,
-   1-step undo/redo, KiCad 9 Zigbee PCB compilation, bit-identical WASM vs
-   native routing of the compiled Zigbee PCB, headless MCP, and `/api/parts`
-5. Real headless Chrome E2E (`tools/e2e.mjs`) on desktop (1440×900) and mobile
-   (390×844) covering the full Zigbee dongle workflow + live MCP tab relay
 4. Frontend checks (`tools/stamp.py --check`, `tools/pair_colours.py`)
-5. Bridge & MCP server unit/integration tests (`bridge/test/*.test.js`)
+5. Step 1 & Step 2 EDA, ERC, KiCad 9 compiler, bridge, MCP relay, and security
+   tests (`bridge/test/*.test.js`)
 6. Real headless Chrome E2E verification on desktop (1440×900) and mobile
-   (390×844): WASM routing in browser, server fallback, DRC, Gerber export,
-   AI Designer demo walkthrough, and full MCP client → relay → live tab round
-   trip with PNG preview screenshot.
+   (390×844): full Zigbee dongle workflow, WASM routing, server fallback,
+   ERC + DRC, Gerber export, and live MCP client → relay → tab round trip with
+   Blocks, Schematic, and PCB PNG previews.
 
 ## Publicering (Publishing)
 

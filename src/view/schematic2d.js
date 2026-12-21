@@ -88,10 +88,11 @@ export function createSchematic2D(canvas, { onSelect = () => {}, onHover = () =>
   let view = { issues: true, highlight_net: '', highlight_component: '', focus_issue: '' };
   let selection = null;
 
-  // Camera in grid coordinates (Y-down: X ~ 0..95, Y ~ 0..42)
-  const cam = { cx: 48, cy: 21, scale: 10, minScale: 3, maxScale: 45 };
+  // Camera in grid coordinates (Y-down: X ~ 0..108, Y ~ 0..42)
+  const cam = { cx: 52, cy: 21, scale: 10, minScale: 3, maxScale: 45 };
   let cssW = 800;
   let cssH = 500;
+  let measured = false;
   let dpr = Math.min(window.devicePixelRatio || 1, 2);
 
   function resize() {
@@ -99,7 +100,8 @@ export function createSchematic2D(canvas, { onSelect = () => {}, onHover = () =>
     if (rect.width < 20 || rect.height < 20) return;
     const nextW = Math.round(rect.width);
     const nextH = Math.round(rect.height);
-    const sizeChanged = Math.abs(nextW - cssW) > 24 || Math.abs(nextH - cssH) > 24;
+    const sizeChanged = !measured || Math.abs(nextW - cssW) > 24 || Math.abs(nextH - cssH) > 24;
+    measured = true;
     cssW = nextW;
     cssH = nextH;
     dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -398,26 +400,33 @@ export function createSchematic2D(canvas, { onSelect = () => {}, onHover = () =>
         g.arc(px, py, Math.max(2.3, s * 0.25), 0, Math.PI * 2);
         g.fill();
       }
-      // Net name label at midpoint of first segment
-      if (s >= 6) {
+      // Net name label (skip if an ERC ring already sits directly over the midpoint so rings remain crisp)
+      const ercScreenPts =
+        useView.issues !== false && erc?.issues?.length
+          ? erc.issues.filter((i) => Array.isArray(i.location)).map((i) => pt(i.location[0], i.location[1]))
+          : [];
+      if (s >= 6.2) {
         const [x1, y1] = pts[0];
         const [x2, y2] = pts[1];
-        const lx = (x1 + x2) * 0.5;
-        const ly = (y1 + y2) * 0.5 - Math.max(8, s * 0.85);
-        g.font = `700 ${Math.max(9, Math.min(11, s * 0.95))}px ui-monospace, monospace`;
-        const tw = g.measureText(net.name).width;
-        roundRectPath(g, lx - tw * 0.5 - 4, ly - 7, tw + 8, 14, 4);
-        g.fillStyle = isErr ? pal.err : pal.pillBg;
-        g.fill();
-        if (!isErr) {
-          g.strokeStyle = pal.pillBorder;
-          g.lineWidth = 1;
-          g.stroke();
+        const lx = x1 + (x2 - x1) * 0.44;
+        const ly = y1 - Math.max(8, s * 0.78);
+        const collidesErc = ercScreenPts.some(([ex, ey]) => Math.hypot(lx - ex, ly - ey) < 44);
+        if (!collidesErc) {
+          g.font = `700 ${Math.max(8.5, Math.min(10.5, s * 0.9))}px ui-monospace, monospace`;
+          const tw = g.measureText(net.name).width;
+          roundRectPath(g, lx - tw * 0.5 - 4, ly - 7, tw + 8, 14, 4);
+          g.fillStyle = isErr ? pal.err : pal.pillBg;
+          g.fill();
+          if (!isErr) {
+            g.strokeStyle = pal.pillBorder;
+            g.lineWidth = 1;
+            g.stroke();
+          }
+          g.fillStyle = isErr ? '#ffffff' : isHl ? pal.wireHl : pal.ink;
+          g.textAlign = 'center';
+          g.textBaseline = 'middle';
+          g.fillText(net.name, lx, ly + 0.5);
         }
-        g.fillStyle = isErr ? '#ffffff' : isHl ? pal.wireHl : pal.ink;
-        g.textAlign = 'center';
-        g.textBaseline = 'middle';
-        g.fillText(net.name, lx, ly + 0.5);
       }
     }
 
@@ -446,15 +455,19 @@ export function createSchematic2D(canvas, { onSelect = () => {}, onHover = () =>
         g.fill();
       }
 
-      // Reference & value above symbol
+      // Reference & value above symbol (hide verbose value at very small zoom so mobile labels never overlap)
       g.textAlign = 'left';
       g.textBaseline = 'bottom';
       g.fillStyle = pal.accent;
-      g.font = `800 ${Math.max(10, Math.min(13, s * 1.15))}px ui-monospace, monospace`;
+      g.font = `800 ${Math.max(9.5, Math.min(13, s * 1.15))}px ui-monospace, monospace`;
+      const refW = g.measureText(sym.ref).width;
       g.fillText(sym.ref, x0, y0 - 3);
-      g.fillStyle = pal.muted;
-      g.font = `500 ${Math.max(9, Math.min(11.5, s * 0.98))}px "DM Sans", system-ui, sans-serif`;
-      g.fillText(sym.value || def.name, x0 + Math.max(22, s * 2.5), y0 - 3, Math.max(40, sw));
+      if (s >= 6.2) {
+        g.fillStyle = pal.muted;
+        g.font = `500 ${Math.max(9, Math.min(11, s * 0.95))}px "DM Sans", system-ui, sans-serif`;
+        const maxValW = Math.max(24, sw - refW - 4);
+        g.fillText(sym.value || def.name, x0 + refW + 5, y0 - 3, maxValW);
+      }
 
       // LCSC code inside bottom of larger symbols
       const part = getPart(sym.part_id);
@@ -697,6 +710,14 @@ export function createSchematic2D(canvas, { onSelect = () => {}, onHover = () =>
       cy: (b.minY + b.maxY) * 0.5,
       scale: Math.min((width * 0.86) / bw, (height * 0.86) / bh),
     };
+    if (useMode === 'schematic' && useView.focus_issue && useProj?.erc?.issues?.length) {
+      const foc = useProj.erc.issues.find((i) => i.id === useView.focus_issue);
+      if (foc && Array.isArray(foc.location)) {
+        shotCam.cx = foc.location[0];
+        shotCam.cy = foc.location[1];
+        shotCam.scale *= 1.35;
+      }
+    }
     renderToContext(g, width, height, { project: useProj, mode: useMode, view: useView, cam: shotCam });
     return off.toDataURL('image/png');
   }
@@ -750,10 +771,10 @@ export function createSchematic2D(canvas, { onSelect = () => {}, onHover = () =>
   });
 
   const endPointer = (e) => {
-    const wasSingle = pointers.size === 1;
+    const wasSingle = pointers.size === 1 && !moved && e.type === 'pointerup';
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinchDist = null;
-    if (wasSingle && !moved && dragStart) {
+    if (wasSingle && dragStart) {
       const rect = canvas.getBoundingClientRect();
       const hit = hitTest(e.clientX - rect.left, e.clientY - rect.top);
       selection = hit;

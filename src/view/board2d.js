@@ -26,6 +26,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
   const cam = { cx: 0, cy: 0, scale: 8, minScale: 0.5, maxScale: 160 };
   let cssW = 800;
   let cssH = 500;
+  let measured = false;
   let dpr = Math.min(window.devicePixelRatio || 1, 2);
   let netNameById = new Map();
   let netIdByName = new Map();
@@ -35,7 +36,8 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     if (rect.width < 20 || rect.height < 20) return;
     const nextW = Math.round(rect.width);
     const nextH = Math.round(rect.height);
-    const sizeChanged = Math.abs(nextW - cssW) > 24 || Math.abs(nextH - cssH) > 24;
+    const sizeChanged = !measured || Math.abs(nextW - cssW) > 24 || Math.abs(nextH - cssH) > 24;
+    measured = true;
     cssW = nextW;
     cssH = nextH;
     dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -205,8 +207,8 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
         const boxKey = `${Math.round(minSx / 10)},${Math.round(minSy / 10)}`;
         if (kw >= 54 && kh >= 30 && !labeledKeepouts.has(boxKey)) {
           labeledKeepouts.add(boxKey);
-          g.fillStyle = pal.keepoutStroke;
-          g.font = '700 10px "DM Sans", system-ui, sans-serif';
+          g.fillStyle = 'rgba(255, 184, 174, 0.92)';
+          g.font = '700 10.5px "DM Sans", system-ui, sans-serif';
           g.textAlign = 'center';
           g.textBaseline = 'middle';
           g.fillText('RF Keepout', (minSx + maxSx) * 0.5, (minSy + maxSy) * 0.5);

@@ -9,7 +9,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { INSTRUCTIONS, TOOLS } from '../src/api/schema.js';
 import { createDownloadStore, createHeadlessSession } from './mcp-headless.js';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
 const CODE_RE = /^[A-Za-z0-9_-]{20,64}$/;
 const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 

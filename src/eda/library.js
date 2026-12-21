@@ -653,13 +653,13 @@ export function searchParts({
   quantity = 5,
   limit = 20,
 } = {}) {
-  const q = String(query || '').trim().toLowerCase();
-  const cat = String(category || '').trim().toLowerCase();
-  const jt = String(jlc_type || '').trim().toLowerCase();
+  const q = String(query || '').trim().slice(0, 200).toLowerCase();
+  const cat = String(category || '').trim().slice(0, 64).toLowerCase();
+  const jt = String(jlc_type || '').trim().slice(0, 32).toLowerCase();
   const qty = Math.max(1, Math.min(10000, Math.round(Number(quantity) || 5)));
   const lim = Math.max(1, Math.min(50, Math.round(Number(limit) || 20)));
 
-  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+  const tokens = q ? q.split(/\s+/).filter(Boolean).slice(0, 12) : [];
 
   const matches = PARTS_CATALOG.filter((p) => {
     if (in_stock_only && p.stock <= 0) return false;
@@ -764,6 +764,7 @@ export function estimateProjectCost(project, quantity = 5) {
     currency: CATALOG_META.currency,
     read_only: true,
     board_mm: { width: wMm, height: hMm, layers, area_cm2: Number(areaCm2.toFixed(2)) },
+    bom_per_board_raw_usd: bomPerBoardUsd,
     bom_per_board_usd: Number(bomPerBoardUsd.toFixed(2)),
     bom_batch_usd: Number(bomBatchUsd.toFixed(2)),
     pcb_bare_batch_usd: pcbBatchUsd,
