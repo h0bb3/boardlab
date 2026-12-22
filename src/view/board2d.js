@@ -3,6 +3,7 @@
 // layer toggles, ratsnest, DRC callout rings, and PNG screenshot export for MCP preview_board.
 
 import { canvasPalette } from '../theme.js';
+import { bindCanvasPointers } from './canvas-pointers.js';
 
 export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} } = {}) {
   const ctx = canvas.getContext('2d');
@@ -521,70 +522,22 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     return null;
   }
 
-  // Pointer pan, click-select, wheel zoom, and 2-finger pinch zoom
-  const pointers = new Map();
-  let dragStart = null;
-  let canTap = false;
-  let pinchDist = 0;
-
-  // Rebase on the remaining contacts and the current camera, including after a pinch.
-  function reanchor() {
-    const [a, b] = pointers.values();
-    dragStart = a && !b ? { ...a, cx: cam.cx, cy: cam.cy } : null;
-    pinchDist = b ? Math.hypot(b.x - a.x, b.y - a.y) : 0;
-  }
-
-  canvas.addEventListener('pointerdown', (e) => {
-    canvas.setPointerCapture?.(e.pointerId);
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    canTap = pointers.size === 1;
-    reanchor();
-  });
-
-  canvas.addEventListener('pointermove', (e) => {
-    const rect = canvas.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
-    if (inspect) {
+  bindCanvasPointers(canvas, {
+    zoomBy,
+    hover(sx, sy) {
+      if (!inspect) return;
       const [bx, by] = toBoard(sx, sy);
       onHover([Number(bx.toFixed(2)), Number(by.toFixed(2))]);
-    }
-    if (!pointers.has(e.pointerId)) return;
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (dragStart) {
-      const dx = e.clientX - dragStart.x;
-      const dy = e.clientY - dragStart.y;
-      if (Math.hypot(dx, dy) > 4) canTap = false;
-      if (!canTap) {
-        cam.cx = dragStart.cx - dx / cam.scale;
-        cam.cy = dragStart.cy + dy / cam.scale;
-        draw();
-      }
-    } else if (pointers.size === 2) {
-      const [p1, p2] = [...pointers.values()];
-      const d = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-      if (pinchDist > 10 && d > 10) {
-        const midX = (p1.x + p2.x) * 0.5 - rect.left;
-        const midY = (p1.y + p2.y) * 0.5 - rect.top;
-        zoomBy(d / pinchDist, midX, midY);
-        pinchDist = d;
-      }
-    }
+    },
+    panBy(dx, dy) {
+      cam.cx -= dx / cam.scale;
+      cam.cy += dy / cam.scale;
+      draw();
+    },
+    tap(sx, sy) {
+      onSelect(hitTest(sx, sy));
+    },
   });
-
-  const endPointer = (e) => {
-    // Implicit capture release also fires lostpointercapture after up/cancel.
-    if (!pointers.delete(e.pointerId)) return;
-    reanchor();
-    if (pointers.size === 0 && canTap && e.type === 'pointerup') {
-      const rect = canvas.getBoundingClientRect();
-      const hit = hitTest(e.clientX - rect.left, e.clientY - rect.top);
-      onSelect(hit);
-    }
-  };
-  canvas.addEventListener('pointerup', endPointer);
-  canvas.addEventListener('pointercancel', endPointer);
-  canvas.addEventListener('lostpointercapture', endPointer);
 
   canvas.addEventListener(
     'wheel',

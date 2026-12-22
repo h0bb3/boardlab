@@ -6,6 +6,7 @@
 import { pinSchematicPosition } from '../eda/erc.js';
 import { getPart, getSymbol } from '../eda/library.js';
 import { isDark } from '../theme.js';
+import { bindCanvasPointers } from './canvas-pointers.js';
 
 const POWER_NET_RE = /^(VBUS|3V3|5V|GND|VDD)$/i;
 
@@ -722,69 +723,22 @@ export function createSchematic2D(canvas, { onSelect = () => {}, onHover = () =>
     return off.toDataURL('image/png');
   }
 
-  // Pointer & wheel interaction (mirrors board2d.js)
-  const pointers = new Map();
-  let dragStart = null;
-  let canTap = false;
-  let pinchDist = 0;
-
-  // Rebase on the remaining contacts and the current camera, including after a pinch.
-  function reanchor() {
-    const [a, b] = pointers.values();
-    dragStart = a && !b ? { ...a, cx: cam.cx, cy: cam.cy } : null;
-    pinchDist = b ? Math.hypot(b.x - a.x, b.y - a.y) : 0;
-  }
-
-  canvas.addEventListener('pointerdown', (e) => {
-    canvas.setPointerCapture?.(e.pointerId);
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    canTap = pointers.size === 1;
-    reanchor();
-  });
-
-  canvas.addEventListener('pointermove', (e) => {
-    const rect = canvas.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
-    onHover(toGrid(sx, sy));
-
-    if (!pointers.has(e.pointerId)) return;
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
-    if (dragStart) {
-      const dx = e.clientX - dragStart.x;
-      const dy = e.clientY - dragStart.y;
-      if (Math.hypot(dx, dy) > 4) canTap = false;
-      cam.cx = dragStart.cx - dx / cam.scale;
-      cam.cy = dragStart.cy - dy / cam.scale;
+  bindCanvasPointers(canvas, {
+    zoomBy,
+    hover(sx, sy) {
+      onHover(toGrid(sx, sy));
+    },
+    panBy(dx, dy) {
+      cam.cx -= dx / cam.scale;
+      cam.cy -= dy / cam.scale;
       draw();
-    } else if (pointers.size === 2 && pinchDist) {
-      const [a, b] = [...pointers.values()];
-      const dist = Math.hypot(a.x - b.x, a.y - b.y);
-      if (dist > 10) {
-        const mx = (a.x + b.x) * 0.5 - rect.left;
-        const my = (a.y + b.y) * 0.5 - rect.top;
-        zoomBy(dist / pinchDist, mx, my);
-        pinchDist = dist;
-      }
-    }
-  });
-
-  const endPointer = (e) => {
-    // Implicit capture release also fires lostpointercapture after up/cancel.
-    if (!pointers.delete(e.pointerId)) return;
-    reanchor();
-    if (pointers.size === 0 && canTap && e.type === 'pointerup') {
-      const rect = canvas.getBoundingClientRect();
-      const hit = hitTest(e.clientX - rect.left, e.clientY - rect.top);
-      selection = hit;
-      onSelect(hit);
+    },
+    tap(sx, sy) {
+      selection = hitTest(sx, sy);
+      onSelect(selection);
       draw();
-    }
-  };
-  canvas.addEventListener('pointerup', endPointer);
-  canvas.addEventListener('pointercancel', endPointer);
-  canvas.addEventListener('lostpointercapture', endPointer);
+    },
+  });
 
   canvas.addEventListener(
     'wheel',

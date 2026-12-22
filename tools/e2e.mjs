@@ -308,9 +308,13 @@ async function checkCanvasGestures(cdp, sessionId, mode, mobile) {
     await touch('touchStart', a, b);
     await touch('touchEnd');
     checkPan(initial, await read(), 0, 0);
-    await touch('touchStart', a, b);
-    await touch('touchMove', left, right);
+    // A very close pair needs a usable distance before it can scale the drawing.
+    await touch('touchStart', { ...a, x: x - 4 }, { ...b, x: x + 4 });
+    await touch('touchMove', { ...a, x: x - 4 }, b);
+    checkPan(initial, await read(), 0, 0);
+    await touch('touchMove', a, b);
     const beforeCancel = await read();
+    assert.ok(beforeCancel.C3.y - beforeCancel.C2.y > 1.5 * (initial.C3.y - initial.C2.y));
     await touch('touchCancel');
     checkPan(beforeCancel, await read(), 0, 0);
     await select('C3');
@@ -326,14 +330,27 @@ async function checkCanvasGestures(cdp, sessionId, mode, mobile) {
     checkPan(beforeLoss, await read(), 0, 0);
     await select('C2');
   } else {
+    await mouse('mousePressed', { x, y }, { button: 'right', buttons: 2 });
+    await mouse('mouseReleased', { x, y }, { button: 'right' });
+    checkPan(initial, await read(), 0, 0);
+
+    // Keep dragging across an off-centre wheel zoom and Fit.
     await mouse('mousePressed', { x, y }, { button: 'left', buttons: 1 });
+    await mouse('mouseMoved', { x: x + 3, y }, { buttons: 1 });
+    checkPan(initial, await read(), 0, 0);
     await mouse('mouseMoved', { x: x + 20, y }, { buttons: 1 });
-    await mouse('mouseReleased', { x: x + 20, y }, { button: 'left' });
     checkPan(initial, await read(), 20, 0);
-    await mouse('mouseWheel', { x, y }, { deltaX: 0, deltaY: -120 });
+    await mouse('mouseWheel', { x: x + 20, y }, { deltaX: 0, deltaY: -120, buttons: 1 });
     await cdp.waitFor(sessionId, `${canvas}.refs.C3.y - ${canvas}.refs.C2.y > ${initial.C3.y - initial.C2.y} * 1.1`, 3000);
+    const zoomed = await read();
+    await mouse('mouseMoved', { x: x + 40, y }, { buttons: 1 });
+    checkPan(zoomed, await read(), 20, 0);
     await fit();
     checkPan(initial, await read(), 0, 0);
+    await mouse('mouseMoved', { x: x + 60, y }, { buttons: 1 });
+    await mouse('mouseReleased', { x: x + 60, y }, { button: 'left' });
+    checkPan(initial, await read(), 20, 0);
+    await fit();
   }
   await js(`delete ${canvas}.getContext('2d').fillText; delete ${canvas}.refs`);
   console.log(`  ${mode}: ${mobile ? 'pinch in both lift orders, cancel, lost capture, tap' : 'click, drag, wheel'} and Fit passed`);

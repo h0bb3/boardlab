@@ -1,5 +1,5 @@
 // Written by tools/stamp.py: do not edit.
-export const BUILD = '76e1432329';
+export const BUILD = 'fd0232f74d';
 export const FILES = [
   "index.html",
   "style.css",
@@ -31,6 +31,7 @@ export const FILES = [
   "src/theme-first.js",
   "src/theme.js",
   "src/view/board2d.js",
+  "src/view/canvas-pointers.js",
   "src/view/schematic2d.js",
   "src/version.js"
 ];

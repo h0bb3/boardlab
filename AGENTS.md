@@ -41,13 +41,14 @@ non-obvious facts here in the same commit as the work.
   drives changes through small, deterministic JSON commands. The 2D viewer is
   where the user inspects, points (`"this"`), reviews proposals, and approves
   or undoes.
-- **Schematic and PCB gestures** can select only if a single pointer was
-  active for the whole gesture. When either finger leaves a pinch, resume
-  panning from the other finger's latest position and the current camera.
-  Each CSS pixel of movement must shift the drawing by one CSS pixel at
-  any zoom. Treat cancellation and capture loss as contact removal only.
-  Browsers can send `lostpointercapture` for a pointer already removed by
-  `pointerup` or `pointercancel`.
+- **Schematic and PCB gestures** share `src/view/canvas-pointers.js`.
+  Only a single primary-button tap can select. Keep the 4 CSS pixel tap
+  tolerance out of a pan that follows a pinch. Either finger must be able
+  to continue from its latest position with the first pixel of movement.
+  Apply each delta to the current camera so wheel zoom and Fit can interrupt
+  a drag without a jump. Treat cancellation and capture loss as contact
+  removal only. Browsers can send `lostpointercapture` for a pointer already
+  removed by `pointerup` or `pointercancel`.
 - **Honest chat modes & optional browser-direct AI (`src/ai/`):**
   - When neither an external MCP agent nor Browser AI is active, the Designer
     panel clearly identifies itself as **`Demo · local commands`** (regex
