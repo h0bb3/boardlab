@@ -368,6 +368,191 @@ test('CommonJS tab-relay.cjs mounts cleanly for vibedit.app and relays MCP tool 
 
     const ping = await mcp.client.callTool({ name: 'project_status', arguments: {} });
     assert.equal(JSON.parse(ping.content[0].text).pong, 'project_status');
+
+    // --- Opus security audit regression tests (v0.2.1) ---
+    // Cache-Control: no-store on info()
+    assert.equal(infoRes.headers.get('cache-control'), 'no-store');
+
+    // Blocker 1: { toString: null } in hello fields must NOT crash server, must close cleanly (4401/4400)
+    for (const badPayload of [
+      { type: 'hello', code: { toString: null }, tools: [{ name: 'a' }] },
+      { type: 'hello', code: 'BoardLabBadToolName_123456789012', tools: [{ name: { toString: null } }] },
+      { type: 'hello', code: 'BoardLabBadDescCode_123456789012', tools: [{ name: 'a', description: { toString: null } }] },
+      { type: 'hello', code: 'BoardLabBadInstrCode_12345678901', instructions: { toString: null }, tools: [{ name: 'a' }] },
+    ]) {
+      const crashWs = new WebSocket(`ws://127.0.0.1:${port}/BoardLab/ws`, {
+        headers: { Origin: 'https://h0bb3.github.io' },
+      });
+      await new Promise((r) => crashWs.once('open', r));
+      const closed = new Promise((r) => crashWs.once('close', (c) => r(c)));
+      crashWs.send(JSON.stringify(badPayload));
+      const closeCode = await closed;
+      assert.ok(closeCode === 4400 || closeCode === 4401, `Expected 4400/4401, got ${closeCode}`);
+    }
+
+    // Blocker 1b: binary frames rejected cleanly (4403)
+    const binWs = new WebSocket(`ws://127.0.0.1:${port}/BoardLab/ws`, {
+      headers: { Origin: 'https://h0bb3.github.io' },
+    });
+    await new Promise((r) => binWs.once('open', r));
+    const binClosed = new Promise((r) => binWs.once('close', (c) => r(c)));
+    binWs.send(Buffer.from([0x00, 0x01, 0x02]), { binary: true });
+    assert.equal(await binClosed, 4403);
+
+    // Blocker 2: oversized hello (>256 KB) & oversized inputSchema (>32 KB) rejected; JSON-RPC batch returns 400
+    const bigHelloWs = new WebSocket(`ws://127.0.0.1:${port}/BoardLab/ws`, {
+      headers: { Origin: 'https://h0bb3.github.io' },
+    });
+    await new Promise((r) => bigHelloWs.once('open', r));
+    const bigHelloClosed = new Promise((r) => bigHelloWs.once('close', (c) => r(c)));
+    bigHelloWs.send(
+      JSON.stringify({
+        type: 'hello',
+        code: 'BoardLabBigHelloCode_12345678901',
+        tools: [{ name: 'big', inputSchema: { type: 'object', pad: 'x'.repeat(270 * 1024) } }],
+      })
+    );
+    assert.equal(await bigHelloClosed, 4413);
+
+    const bigSchemaWs = new WebSocket(`ws://127.0.0.1:${port}/BoardLab/ws`, {
+      headers: { Origin: 'https://h0bb3.github.io' },
+    });
+    await new Promise((r) => bigSchemaWs.once('open', r));
+    const bigSchemaClosed = new Promise((r) => bigSchemaWs.once('close', (c) => r(c)));
+    bigSchemaWs.send(
+      JSON.stringify({
+        type: 'hello',
+        code: 'BoardLabBigSchemaCode_1234567890',
+        tools: [{ name: 'big', inputSchema: { type: 'object', pad: 'x'.repeat(40 * 1024) } }],
+      })
+    );
+    assert.equal(await bigSchemaClosed, 4400);
+
+    const batchRes = await fetch(`http://127.0.0.1:${port}/BoardLab/mcp/${code}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify([{ jsonrpc: '2.0', id: 1, method: 'tools/list' }]),
+    });
+    assert.equal(batchRes.status, 400, 'JSON-RPC batch must be rejected with HTTP 400');
+
+    // Blocker 3: ws.bufferedAmount backpressure guard terminates slow sockets
+    const fakeSlowWs = {
+      readyState: 1,
+      bufferedAmount: 16 * 1024 * 1024,
+      terminated: false,
+      handlers: {},
+      on(ev, fn) {
+        this.handlers[ev] = fn;
+      },
+      send() {
+        throw new Error('must not send when bufferedAmount exceeds cap');
+      },
+      terminate() {
+        this.terminated = true;
+        this.readyState = 3;
+      },
+      close() {
+        this.readyState = 3;
+      },
+    };
+    const bpRelay = createRelay({ origins: ['https://h0bb3.github.io'], maxBufferedBytes: 1024 });
+    bpRelay.acceptBrowser(fakeSlowWs, { headers: { origin: 'https://h0bb3.github.io' } });
+    fakeSlowWs.handlers.message(
+      Buffer.from(
+        JSON.stringify({
+          type: 'hello',
+          code: 'BoardLabBackpressure_12345678901',
+          tools: [{ name: 'ping' }],
+        })
+      ),
+      false
+    );
+    assert.equal(fakeSlowWs.terminated, true, 'Socket exceeding maxBufferedBytes must be terminated');
+    bpRelay.close();
+
+    // Hardening 5: aborted HTTP request immediately releases pending slot
+    const stallCode = 'BoardLabAbortRelease_12345678901';
+    const stallWs = new WebSocket(`ws://127.0.0.1:${port}/BoardLab/ws`, {
+      headers: { Origin: 'https://h0bb3.github.io' },
+    });
+    await new Promise((r) => stallWs.once('open', r));
+    const stallReady = new Promise((r) =>
+      stallWs.on('message', (raw) => {
+        const msg = JSON.parse(String(raw));
+        if (msg.type === 'ready') r();
+        // Deliberately never respond to 'call'
+      })
+    );
+    stallWs.send(JSON.stringify({ type: 'hello', code: stallCode, tools: [{ name: 'slow_op' }] }));
+    await stallReady;
+
+    const ac = new AbortController();
+    const abortedPost = fetch(`http://127.0.0.1:${port}/BoardLab/mcp/${stallCode}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      signal: ac.signal,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'slow_op', arguments: {} },
+      }),
+    }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 80));
+    ac.abort();
+    await abortedPost;
+    await new Promise((r) => setTimeout(r, 80));
+
+    const stallMcp = await connectMcp(`http://127.0.0.1:${port}/BoardLab/mcp/${stallCode}`);
+    try {
+      const stAfterAbort = await stallMcp.client.callTool({ name: 'boardlab_status', arguments: {} });
+      assert.equal(JSON.parse(stAfterAbort.content[0].text).pending, 0, 'Pending slot must be freed on HTTP disconnect');
+    } finally {
+      await stallMcp.close().catch(() => {});
+      stallWs.close();
+    }
+
+    // Hardening 6: per-IP room cap enforced when clientIp is supplied
+    const ipRelay = createRelay({
+      origins: ['https://h0bb3.github.io'],
+      maxRoomsPerIp: 1,
+      clientIp: () => '203.0.113.5',
+    });
+    const mkFakeWs = () => {
+      const f = {
+        readyState: 1,
+        bufferedAmount: 0,
+        closedCode: null,
+        handlers: {},
+        on(ev, fn) {
+          this.handlers[ev] = fn;
+        },
+        send() {},
+        close(c) {
+          this.closedCode = c;
+          this.readyState = 3;
+          this.handlers.close?.();
+        },
+        terminate() {
+          this.readyState = 3;
+        },
+      };
+      return f;
+    };
+    const w1 = mkFakeWs();
+    const w2 = mkFakeWs();
+    ipRelay.acceptBrowser(w1, { headers: { origin: 'https://h0bb3.github.io' } });
+    w1.handlers.message(
+      Buffer.from(JSON.stringify({ type: 'hello', code: 'BoardLabPerIpRoomOne_12345678901', tools: [{ name: 'a' }] })),
+      false
+    );
+    ipRelay.acceptBrowser(w2, { headers: { origin: 'https://h0bb3.github.io' } });
+    w2.handlers.message(
+      Buffer.from(JSON.stringify({ type: 'hello', code: 'BoardLabPerIpRoomTwo_12345678901', tools: [{ name: 'a' }] })),
+      false
+    );
+    assert.equal(w2.closedCode, 4429, 'Second room from same IP above maxRoomsPerIp must close 4429');
+    ipRelay.close();
   } finally {
     if (mcp) {
       await mcp.close().catch(() => {});

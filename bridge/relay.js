@@ -9,9 +9,52 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { INSTRUCTIONS, TOOLS } from '../src/api/schema.js';
 import { createDownloadStore, createHeadlessSession } from './mcp-headless.js';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.2.1';
 const CODE_RE = /^[A-Za-z0-9_-]{20,64}$/;
 const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
+const WS_OPEN = 1;
+
+function isPlainObject(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+function rawByteLength(raw) {
+  if (typeof raw === 'string') return Buffer.byteLength(raw, 'utf8');
+  if (Buffer.isBuffer(raw)) return raw.length;
+  if (ArrayBuffer.isView(raw)) return raw.byteLength;
+  if (raw instanceof ArrayBuffer) return raw.byteLength;
+  if (Array.isArray(raw)) return raw.reduce((acc, c) => acc + rawByteLength(c), 0);
+  return Infinity;
+}
+
+function rawToUtf8(raw) {
+  if (typeof raw === 'string') return raw;
+  if (Buffer.isBuffer(raw)) return raw.toString('utf8');
+  if (ArrayBuffer.isView(raw)) return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('utf8');
+  if (raw instanceof ArrayBuffer) return Buffer.from(raw).toString('utf8');
+  if (Array.isArray(raw)) return Buffer.concat(raw.map((c) => (Buffer.isBuffer(c) ? c : Buffer.from(c)))).toString('utf8');
+  return null;
+}
+
+function sanitizeResultContent(raw) {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 32) return null;
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.type !== 'string') return null;
+    if (item.type === 'text') {
+      if (typeof item.text !== 'string') return null;
+      out.push({ type: 'text', text: item.text });
+    } else if (item.type === 'image') {
+      if (typeof item.data !== 'string' || typeof item.mimeType !== 'string') return null;
+      out.push({ type: 'image', data: item.data, mimeType: item.mimeType });
+    } else {
+      return null;
+    }
+  }
+  return out;
+}
 
 const textResult = (t, isError = false) => ({
   content: [{ type: 'text', text: String(t) }],
@@ -40,7 +83,11 @@ export function createRelay(options = {}) {
     callTimeoutMs: 90_000,
     helloTimeoutMs: 10_000,
     pingMs: 30_000,
+    maxHelloBytes: 256 * 1024,
     maxMessageBytes: 12 * 1024 * 1024,
+    maxSchemaBytes: 32 * 1024,
+    maxTotalSchemaBytes: 128 * 1024,
+    maxBufferedBytes: 8 * 1024 * 1024,
     maxRooms: 100,
     maxPending: 8,
     maxTools: 64,
@@ -86,20 +133,57 @@ export function createRelay(options = {}) {
     return false;
   }
 
+  function safeSend(targetWs, payload) {
+    if (!targetWs || targetWs.readyState !== WS_OPEN) return false;
+    if ((targetWs.bufferedAmount || 0) > opt.maxBufferedBytes) {
+      try {
+        targetWs.terminate();
+      } catch {
+        /* ignore */
+      }
+      return false;
+    }
+    try {
+      targetWs.send(payload);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function validateTools(raw) {
     if (!Array.isArray(raw) || raw.length === 0 || raw.length > opt.maxTools) return null;
     const out = [];
     const seen = new Set();
+    let totalSchemaBytes = 0;
     for (const t of raw) {
-      if (!t || typeof t !== 'object') return null;
-      if (!TOOL_NAME_RE.test(String(t.name || '')) || t.name === 'boardlab_status' || seen.has(t.name)) {
+      if (!isPlainObject(t)) return null;
+      if (typeof t.name !== 'string' || !TOOL_NAME_RE.test(t.name) || t.name === 'boardlab_status' || seen.has(t.name)) {
         return null;
+      }
+      if (t.description !== undefined && typeof t.description !== 'string') return null;
+      const rawSchema = t.inputSchema !== undefined ? t.inputSchema : t.input;
+      let cleanSchema = { type: 'object', properties: {} };
+      if (rawSchema !== undefined) {
+        if (!isPlainObject(rawSchema)) return null;
+        let serialized;
+        try {
+          serialized = JSON.stringify(rawSchema);
+        } catch {
+          return null;
+        }
+        if (typeof serialized !== 'string') return null;
+        const schemaBytes = Buffer.byteLength(serialized, 'utf8');
+        if (schemaBytes > opt.maxSchemaBytes) return null;
+        totalSchemaBytes += schemaBytes;
+        if (totalSchemaBytes > opt.maxTotalSchemaBytes) return null;
+        cleanSchema = JSON.parse(serialized);
       }
       seen.add(t.name);
       out.push({
         name: t.name,
-        description: String(t.description || '').slice(0, 2000),
-        inputSchema: t.inputSchema || t.input || { type: 'object', properties: {} },
+        description: (t.description || '').slice(0, 2000),
+        inputSchema: cleanSchema,
       });
     }
     return out;
@@ -134,15 +218,34 @@ export function createRelay(options = {}) {
   pingInterval.unref();
 
   function acceptBrowser(ws, req) {
-    const origin = req?.headers?.origin || '';
+    let closing = false;
+    const closeWs = (code, reason) => {
+      if (closing) return;
+      closing = true;
+      try {
+        ws.close(code, reason);
+      } catch {
+        try {
+          ws.terminate();
+        } catch {
+          /* ignore */
+        }
+      }
+    };
+
+    ws.on('error', () => {
+      closing = true;
+    });
+
+    const origin = typeof req?.headers?.origin === 'string' ? req.headers.origin : '';
     if (!allowedOrigin(origin)) {
-      ws.close(4403, 'origin not allowed');
+      closeWs(4403, 'origin not allowed');
       return;
     }
 
     let room = null;
     const helloTimer = setTimeout(() => {
-      if (!room) ws.close(4408, 'hello timeout');
+      if (!room) closeWs(4408, 'hello timeout');
     }, opt.helloTimeoutMs);
     helloTimer.unref?.();
 
@@ -150,75 +253,103 @@ export function createRelay(options = {}) {
       if (room) room.alive = true;
     });
 
-    ws.on('message', (raw) => {
-      const size = Buffer.isBuffer(raw) ? raw.length : Buffer.byteLength(String(raw));
-      if (size > opt.maxMessageBytes) {
-        ws.close(4413, 'message too large');
-        return;
-      }
-      let msg;
+    ws.on('message', (raw, isBinary) => {
+      if (closing || ws.readyState !== WS_OPEN) return;
       try {
-        msg = JSON.parse(String(raw));
-      } catch {
-        ws.close(4400, 'invalid json');
-        return;
-      }
-      if (!room) {
-        if (msg?.type !== 'hello') {
-          ws.close(4400, 'expected hello');
+        if (isBinary) {
+          closeWs(4403, 'binary frames not allowed');
           return;
         }
-        const code = String(msg.code || '');
-        if (!CODE_RE.test(code)) {
-          ws.close(4401, 'invalid code');
+        const size = rawByteLength(raw);
+        const limit = room ? opt.maxMessageBytes : opt.maxHelloBytes;
+        if (!Number.isFinite(size) || size > limit) {
+          closeWs(4413, 'message too large');
           return;
         }
-        const tools = validateTools(msg.tools);
-        if (!tools) {
-          ws.close(4400, 'invalid tools');
+        const text = rawToUtf8(raw);
+        if (typeof text !== 'string') {
+          closeWs(4400, 'invalid message');
           return;
         }
-        if (!rooms.has(code) && rooms.size >= opt.maxRooms) {
-          ws.close(4429, 'relay full');
+        let msg;
+        try {
+          msg = JSON.parse(text);
+        } catch {
+          closeWs(4400, 'invalid json');
           return;
         }
-        clearTimeout(helloTimer);
-        const prev = rooms.get(code);
-        if (prev) {
-          failAllPending(prev, 'Another BoardLab tab replaced this connection.');
-          try {
-            prev.ws.send(JSON.stringify({ type: 'replaced' }));
-            prev.ws.close(4409, 'replaced');
-          } catch {
-            /* ignore */
+        if (!isPlainObject(msg) || typeof msg.type !== 'string') {
+          closeWs(4400, 'invalid message');
+          return;
+        }
+        if (!room) {
+          if (msg.type !== 'hello') {
+            closeWs(4400, 'expected hello');
+            return;
           }
+          if (typeof msg.code !== 'string' || !CODE_RE.test(msg.code)) {
+            closeWs(4401, 'invalid code');
+            return;
+          }
+          if (msg.instructions !== undefined && typeof msg.instructions !== 'string') {
+            closeWs(4400, 'invalid instructions');
+            return;
+          }
+          const tools = validateTools(msg.tools);
+          if (!tools) {
+            closeWs(4400, 'invalid tools');
+            return;
+          }
+          const code = msg.code;
+          if (!rooms.has(code) && rooms.size >= opt.maxRooms) {
+            closeWs(4429, 'relay full');
+            return;
+          }
+          clearTimeout(helloTimer);
+          const prev = rooms.get(code);
+          if (prev) {
+            failAllPending(prev, 'Another BoardLab tab replaced this connection.');
+            safeSend(prev.ws, JSON.stringify({ type: 'replaced' }));
+            try {
+              prev.ws.close(4409, 'replaced');
+            } catch {
+              /* ignore */
+            }
+          }
+          room = {
+            code,
+            ws,
+            tools,
+            instructions: (msg.instructions || INSTRUCTIONS).slice(0, 8000),
+            pending: new Map(),
+            seq: 0,
+            alive: true,
+            since: Date.now(),
+          };
+          rooms.set(code, room);
+          safeSend(ws, JSON.stringify({ type: 'ready', version: VERSION, serverRouter: true }));
+          return;
         }
-        room = {
-          code,
-          ws,
-          tools,
-          instructions: String(msg.instructions || INSTRUCTIONS).slice(0, 8000),
-          pending: new Map(),
-          seq: 0,
-          alive: true,
-          since: Date.now(),
-        };
-        rooms.set(code, room);
-        ws.send(JSON.stringify({ type: 'ready', version: VERSION, serverRouter: true }));
-        return;
-      }
 
-      if (msg?.type === 'result' && typeof msg.id === 'number') {
-        const p = room.pending.get(msg.id);
-        if (!p) return;
-        room.pending.delete(msg.id);
-        clearTimeout(p.timer);
-        const content = Array.isArray(msg.content) ? msg.content : [{ type: 'text', text: '' }];
-        p.resolve({ content, ...(msg.isError ? { isError: true } : {}) });
+        if (msg.type === 'result' && typeof msg.id === 'number' && Number.isInteger(msg.id)) {
+          const p = room.pending.get(msg.id);
+          if (!p) return;
+          room.pending.delete(msg.id);
+          clearTimeout(p.timer);
+          const content = sanitizeResultContent(msg.content);
+          if (!content) {
+            p.resolve(textResult('BoardLab tab returned a malformed tool result.', true));
+            return;
+          }
+          p.resolve({ content, ...(msg.isError === true ? { isError: true } : {}) });
+        }
+      } catch {
+        closeWs(4400, 'invalid message');
       }
     });
 
     ws.on('close', () => {
+      closing = true;
       clearTimeout(helloTimer);
       if (room && rooms.get(room.code) === room) {
         rooms.delete(room.code);
@@ -253,6 +384,11 @@ export function createRelay(options = {}) {
     if (req.method !== 'POST') {
       res.writeHead(405, { 'Content-Type': 'application/json', Allow: 'POST' });
       res.end(JSON.stringify({ error: 'Method not allowed. Use POST for Streamable HTTP MCP.' }));
+      return;
+    }
+    if (Array.isArray(req.body)) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'JSON-RPC batch requests are not supported.' }));
       return;
     }
 
