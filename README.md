@@ -1,11 +1,14 @@
 # BoardLab
 
+**Live web app:** <https://h0bb3.github.io/boardlab/>  
+**MCP tab relay:** `https://vibedit.app/BoardLab` (click **Connect** in BoardLab to copy your tab's private MCP URL)
+
 Browser-based AI-assisted electronics & PCB workspace — from requirements and
 block diagrams to read-only LCSC/JLCPCB part selection, schematic capture, ERC,
 KiCad 9 PCB compilation, local WebAssembly `freerouting-rs` autorouting, DRC,
 and RS-274X Gerber + Excellon drill export.
 
-## What Is Included (Steps 1 & 2)
+## What Is Included
 
 - **Requirements & editable block diagram (`src/eda/project.js`, `src/view/schematic2d.js`):**
   Separates `confirmed`, `assumed` (defaults), and `open` requirements, links
@@ -22,23 +25,24 @@ and RS-274X Gerber + Excellon drill export.
 - **Schematic editor & deterministic ERC (`src/eda/erc.js`):**
   Interactive 2D schematic canvas with orthogonal wires, local power flags,
   no-connect markers, and ERC detecting output conflicts (TX↔TX), undriven
-  inputs (RX↔RX), missing power, voltage-domain mismatches, symbol-to-footprint
-  pin-map mismatches, and unconnected pins, alongside explicit unsupported
-  rules. Every fix is undoable in one step.
+  inputs (RX↔RX), missing power, voltage-domain mismatches (over-voltage &
+  supply-to-GND shorts), symbol-to-footprint pin-map mismatches, and
+  unconnected pins, alongside explicit unsupported rules. Every fix is undoable
+  in one step.
 - **Schematic → real KiCad 9 PCB compiler (`src/eda/pcb-compiler.js`):**
   Compiles the verified schematic + footprints + RF antenna keepout zones into
   real `.kicad_pcb` + `.kicad_pro` files ready for autorouting.
-- **Local WebAssembly autorouter (`router/`):** `freerouting-rs` (`066f806`,
-  pure `std` Rust, `GPL-3.0-only`) compiled to `wasm32-wasip1` and executed in
-  a Web Worker with an in-memory WASI Preview 1 harness. Produces byte-identical
-  results to native `--deterministic` runs, with explicit UI-consented
-  multi-threaded native server fallback for heavy boards.
+- **Local WebAssembly autorouter (`router/`, `assets/router/freerouting-rs.wasm`):**
+  `freerouting-rs` (`066f806`, pure `std` Rust, `GPL-3.0-only`) compiled to
+  `wasm32-wasip1` and executed in a Web Worker with an in-memory WASI Preview 1
+  harness. Produces byte-identical results to native `--deterministic` runs,
+  with optional local multi-threaded native server fallback when self-hosted.
 - **CoreCAD-style MCP server & relay (`bridge/`):**
-  - Browser-tab relay: `WS /BoardLab/ws` + Streamable HTTP MCP
-    `POST /BoardLab/mcp/<code>`
-  - Standalone headless MCP endpoint: `POST /BoardLab/mcp` (native Rust
-    engine + server-rendered PNG previews for Blocks, Schematic, and PCB views)
-  - Read-only part catalog endpoint: `GET /BoardLab/api/parts`
+  - Public browser-tab relay (`bridge/tab-relay.cjs`, mounted on `vibedit.app`):
+    `WS /BoardLab/ws` + Streamable HTTP `POST /BoardLab/mcp/<code>`
+  - Standalone local server (`bridge/server.js`): adds headless native MCP
+    (`POST /BoardLab/mcp`), read-only `GET /BoardLab/api/parts`, and
+    UI-consented multi-threaded routing (`POST /BoardLab/api/route`).
   - 27 canonical MCP tools: `project_status`, `load_project`,
     `set_requirement`, `add_block`, `search_parts`, `bind_part`, `add_symbol`,
     `connect_pins`, `set_no_connect`, `check_schematic`, `compile_to_pcb`,
@@ -46,15 +50,11 @@ and RS-274X Gerber + Excellon drill export.
     `route_board`, `inspect_diff`, `apply_proposal`, `discard_proposal`,
     `run_drc`, `explain_issue`, `set_view`, `preview_board`, `export_files`,
     `undo`, `redo`, plus `boardlab_status`.
-- **Mobile-first web app (`index.html`, `src/`):**
-  Guided end-to-end **Zigbee 3.0 USB Dongle** AI Designer walkthrough starting
-  from *"I want a Zigbee dongle."*, plus bundled open-source KiCad & Specctra
-  DSN bench boards (`sonde_xilinx`, `ecc83`, `pic_programmer`).
 
-## Quick Start
+## Run Locally
 
 ```sh
-# 1. Build native + WASM router (requires rustup target add wasm32-wasip1)
+# 1. Optional: rebuild native + WASM router (requires rustup target add wasm32-wasip1)
 ./tools/build-router.sh
 
 # 2. Install bridge dependencies
@@ -66,8 +66,7 @@ PORT=8790 ALLOW_LOCAL=1 SERVE_STATIC=1 node bridge/server.js
 
 Open `http://127.0.0.1:8790/` in a browser, or connect an MCP client to:
 - Headless server MCP: `http://127.0.0.1:8790/BoardLab/mcp`
-- Live browser tab MCP: click **Connect** in the web app to copy its
-  `http://127.0.0.1:8790/BoardLab/mcp/<code>` URL.
+- Live browser tab MCP: click **Connect** in the web app to copy its MCP URL.
 
 ## Tests and CI
 
@@ -75,7 +74,9 @@ Open `http://127.0.0.1:8790/` in a browser, or connect an MCP client to:
 ./tools/ci.sh
 ```
 
-## License
+## License & Corresponding Source
 
-Licensed under the **GNU General Public License v3.0 only (`GPL-3.0-only`)**.
-See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Licensed under the **GNU General Public License v3.0 only (`GPL-3.0-only`)**
+with no warranty. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Complete
+Corresponding Source for `assets/router/freerouting-rs.wasm` lives directly in
+[`router/`](router/).

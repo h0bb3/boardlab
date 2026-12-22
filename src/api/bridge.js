@@ -3,6 +3,8 @@
 
 import { INSTRUCTIONS, READS } from './schema.js';
 
+const DEFAULT_PUBLIC_URL = 'wss://vibedit.app/BoardLab/ws';
+
 export function relayUrl(search = location.search) {
   const given = new URLSearchParams(search).get('bridge');
   if (given) {
@@ -15,8 +17,12 @@ export function relayUrl(search = location.search) {
       /* ignore invalid override */
     }
   }
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${location.host}/BoardLab/ws`;
+  const host = String(location.hostname || '').toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${location.host}/BoardLab/ws`;
+  }
+  return DEFAULT_PUBLIC_URL;
 }
 
 export const addressFor = (wsUrl, code) =>

@@ -6,5 +6,3 @@ router/target/
 .scratch/
 tmp/
 dist-tmp/
-assets/router/*.wasm
-!assets/router/.gitkeep

@@ -19,9 +19,18 @@ function base64ToBytes(b64) {
   return out;
 }
 
+function defaultServerBase() {
+  if (typeof location === 'undefined') return null;
+  const host = String(location.hostname || '').toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') {
+    return '/BoardLab';
+  }
+  return null;
+}
+
 export function createRouterClient({
   wasmPath = new URL('../../assets/router/freerouting-rs.wasm', import.meta.url).href,
-  serverBase = '/BoardLab',
+  serverBase = defaultServerBase(),
 } = {}) {
   let worker = null;
   let seq = 0;
@@ -107,6 +116,11 @@ export function createRouterClient({
     if (consent !== true) {
       throw new Error('Explicit user consent is required before sending board files to the server router.');
     }
+    if (!serverBase) {
+      throw new Error(
+        'Server fallback router is only available when running against a local BoardLab bridge server; local browser WebAssembly routing runs offline.'
+      );
+    }
     const controller = new AbortController();
     activeAbort = controller;
     try {
@@ -153,6 +167,7 @@ export function createRouterClient({
   }
 
   async function checkServerAvailable() {
+    if (!serverBase) return false;
     try {
       const resp = await fetch(serverBase.replace(/\/+$/, ''), { method: 'GET' });
       if (!resp.ok) return false;

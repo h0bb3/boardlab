@@ -285,3 +285,97 @@ test('server-fallback /api/route enforces Origin, Content-Type, consent, and sta
     await srv.close();
   }
 });
+
+test('CommonJS tab-relay.cjs mounts cleanly for vibedit.app and relays MCP tool calls', async () => {
+  const http = await import('node:http');
+  const { createRequire } = await import('node:module');
+  const { WebSocketServer } = await import('ws');
+  const reqCjs = createRequire(import.meta.url);
+  const { createRelay } = reqCjs('../tab-relay.cjs');
+
+  const relay = createRelay({ origins: ['https://h0bb3.github.io'], allowLocalOrigins: false });
+  assert.equal(relay.allowedOrigin('https://h0bb3.github.io'), true);
+  assert.equal(relay.allowedOrigin('https://evil.example'), false);
+
+  const wss = new WebSocketServer({ noServer: true });
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (u.pathname === '/BoardLab' && req.method === 'GET') return relay.info(req, res);
+    if (u.pathname.startsWith('/BoardLab/mcp/')) {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        try {
+          req.body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined;
+        } catch {
+          res.writeHead(400);
+          res.end('bad json');
+          return;
+        }
+        relay.handleMcp(req, res, u.pathname.slice('/BoardLab/mcp/'.length));
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  srv.on('upgrade', (req, socket, head) => {
+    wss.handleUpgrade(req, socket, head, (ws) => relay.acceptBrowser(ws, req));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+
+  let ws = null;
+  let mcp = null;
+  try {
+    const infoRes = await fetch(`http://127.0.0.1:${port}/BoardLab`);
+    assert.equal(infoRes.status, 200);
+    const info = await infoRes.json();
+    assert.equal(info.name, 'boardlab-bridge');
+    assert.equal(info.server_router, false);
+
+    // Reject disallowed origin on WS
+    const badWs = new WebSocket(`ws://127.0.0.1:${port}/BoardLab/ws`, {
+      headers: { Origin: 'https://evil.example' },
+    });
+    const badClose = await new Promise((r) => badWs.once('close', (code) => r(code)));
+    assert.equal(badClose, 4403);
+
+    // Connect allowed GitHub Pages origin
+    const code = 'BoardLabTabRelayTestCode_1234567890';
+    ws = new WebSocket(`ws://127.0.0.1:${port}/BoardLab/ws`, {
+      headers: { Origin: 'https://h0bb3.github.io' },
+    });
+    await new Promise((r) => ws.once('open', r));
+    const ready = new Promise((r) =>
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(String(raw));
+        if (msg.type === 'ready') r(msg);
+        if (msg.type === 'call') {
+          ws.send(JSON.stringify({ type: 'result', id: msg.id, content: [{ type: 'text', text: JSON.stringify({ pong: msg.name }) }] }));
+        }
+      })
+    );
+    ws.send(JSON.stringify({ type: 'hello', code, tools: [{ name: 'project_status', description: 'Status' }] }));
+    const readyMsg = await ready;
+    assert.equal(readyMsg.serverRouter, false);
+
+    mcp = await connectMcp(`http://127.0.0.1:${port}/BoardLab/mcp/${code}`);
+    const st = await mcp.client.callTool({ name: 'boardlab_status', arguments: {} });
+    const stJson = JSON.parse(st.content[0].text);
+    assert.equal(stJson.connected, true);
+    assert.equal(stJson.mode, 'tab-relay');
+
+    const ping = await mcp.client.callTool({ name: 'project_status', arguments: {} });
+    assert.equal(JSON.parse(ping.content[0].text).pong, 'project_status');
+  } finally {
+    if (mcp) {
+      await mcp.close().catch(() => {});
+    }
+    ws?.close();
+    relay.close();
+    wss.close();
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(r));
+  }
+});
