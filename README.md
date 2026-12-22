@@ -48,7 +48,7 @@ and RS-274X Gerber + Excellon drill export.
     in your browser (`sessionStorage` by default; `localStorage` only on
     explicit opt-in) and are never sent to `vibedit.app` or any server proxy.
     Cloud provider usage is billed directly to your own account.
-- **CoreCAD-style MCP server & relay (`bridge/`):**
+- **MCP server & browser-tab relay (`bridge/`):**
   - Public browser-tab relay (`bridge/tab-relay.cjs`, mounted on `vibedit.app`):
     `WS /BoardLab/ws` + Streamable HTTP `POST /BoardLab/mcp/<code>`
   - Standalone local server (`bridge/server.js`): adds headless native MCP

@@ -875,7 +875,7 @@ function renderConnectModal() {
   openModal(
     'Connect your AI agent (MCP)',
     'connect',
-    `<p class="hint">Connect Claude, Codex, Cursor, or any Streamable HTTP MCP client directly to this browser tab — identical to CoreCAD. The address contains a 144-bit secret code; treat it like a password.</p>
+    `<p class="hint">Connect Claude, Codex, Cursor, or any Streamable HTTP MCP client directly to this browser tab. The address contains a 144-bit secret code; treat it like a password.</p>
      <div class="status-box ${b.status === 'error' ? 'warn' : ''}"><strong>Status:</strong> ${escapeHtml(
        b.status
      )} — ${escapeHtml(b.note || 'Not connected')}</div>
