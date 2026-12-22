@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: GPL-3.0-only
 // Real headless Chrome E2E verification for BoardLab (Steps 1 & 2):
-//   - Desktop (1440x900) & Mobile (390x844) layout & overflow checks
+//   - Desktop (1440x900) & Mobile (390x844) layout, overflow, mouse and touch gestures
 //   - Step 2 Zigbee 3.0 USB Dongle end-to-end flow:
 //       Requirements & Blocks -> Parts (read-only LCSC/JLC + live USB-C <-> USB-A swap)
 //       -> Schematic + real ERC (TX<->TX + RX<->RX) -> 1-step undoable fix (Undo + Redo verified)
@@ -226,6 +226,119 @@ class CdpSession {
   }
 }
 
+/** Track two Zigbee references where the canvas actually draws them, in CSS pixels. */
+async function checkCanvasGestures(cdp, sessionId, mode, mobile) {
+  const js = (expr) => cdp.evalJs(sessionId, expr);
+  const canvas = `document.getElementById('${mode === 'pcb' ? 'board' : 'schematic'}-canvas')`;
+  const fit = () => js("document.getElementById('fit-btn').click()");
+  const read = () => js(`({ ...${canvas}.refs, selection: boardlab.state().selection })`);
+  const touch = async (type, ...touchPoints) => {
+    await cdp.send('Input.dispatchTouchEvent', { type, touchPoints }, sessionId);
+    // Chromium can coalesce a pending touchmove until the next frame.
+    if (type === 'touchMove') await js('new Promise(resolve => requestAnimationFrame(() => resolve()))');
+  };
+  const mouse = (type, point, extra = {}) => cdp.send('Input.dispatchMouseEvent', { type, ...point, ...extra }, sessionId);
+  const { x, y } = await js(`(() => {
+    const el = ${canvas}, ctx = el.getContext('2d');
+    const rect = el.getBoundingClientRect();
+    el.refs = {};
+    const fillText = ctx.fillText;
+    ctx.fillText = function (text, x, y, ...args) {
+      if (text === 'C2' || text === 'C3') el.refs[text] = { x: rect.left + x, y: rect.top + y };
+      fillText.call(this, text, x, y, ...args);
+    };
+    return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+  })()`);
+
+  function checkPan(before, after, dx, dy) {
+    for (const ref of ['C2', 'C3']) {
+      const mx = after[ref].x - before[ref].x;
+      const my = after[ref].y - before[ref].y;
+      assert.ok(Math.hypot(mx - dx, my - dy) < 0.1, `${mode} ${ref} moved (${mx}, ${my}), expected (${dx}, ${dy}) CSS px`);
+    }
+    assert.deepEqual(after.selection, before.selection, `${mode}: gesture changed the selection`);
+  }
+
+  async function select(ref) {
+    const frame = await read();
+    const p = frame[ref];
+    // Zigbee C2 and C3 are 6 mm apart vertically. Pin 1 is 1 mm left of each PCB label.
+    const point = mode === 'pcb' ? { x: p.x - (frame.C3.y - frame.C2.y) / 6, y: p.y } : { x: p.x + 5, y: p.y + 8 };
+    if (mobile) {
+      await touch('touchStart', { id: 1, ...point });
+      await touch('touchEnd');
+    } else {
+      await mouse('mousePressed', point, { button: 'left', buttons: 1, clickCount: 1 });
+      await mouse('mouseReleased', point, { button: 'left', clickCount: 1 });
+    }
+    const { selection } = await read();
+    assert.equal(selection?.kind, mode === 'pcb' ? 'pad' : 'symbol', `${mode}: missed ${ref}`);
+    assert.equal(selection.component ?? selection.ref, ref);
+  }
+
+  await fit();
+  await select('C2');
+  const initial = await read();
+  if (mobile) {
+    const a = { id: 1, x: x - 50, y };
+    const b = { id: 2, x: x + 50, y };
+    const left = { ...a, x: x - 75 };
+    const right = { ...b, x: x + 75 };
+    for (const [lift, keep] of [[left, right], [right, left]]) {
+      await touch('touchStart', a, b);
+      await touch('touchMove', left, right);
+      const zoomed = await read();
+      assert.ok(zoomed.C3.y - zoomed.C2.y > 1.4 * (initial.C3.y - initial.C2.y), `${mode}: expected pinch zoom`);
+      assert.deepEqual(zoomed.selection, initial.selection);
+      // A nonempty CDP touchEnd lists the contact to release. The other stays down.
+      await touch('touchEnd', lift);
+      checkPan(zoomed, await read(), 0, 0);
+      await touch('touchMove', { ...keep, x: keep.x + 20 });
+      checkPan(zoomed, await read(), 20, 0);
+      await touch('touchMove', { ...keep, x: keep.x + 20, y: keep.y + 20 });
+      await touch('touchEnd');
+      checkPan(zoomed, await read(), 20, 20);
+      await select('C3');
+      await fit();
+      await select('C2');
+      checkPan(initial, await read(), 0, 0);
+    }
+
+    // Even two stationary contacts disqualify a tap. Cancellation must leave no stale pointers.
+    await touch('touchStart', a, b);
+    await touch('touchEnd');
+    checkPan(initial, await read(), 0, 0);
+    await touch('touchStart', a, b);
+    await touch('touchMove', left, right);
+    const beforeCancel = await read();
+    await touch('touchCancel');
+    checkPan(beforeCancel, await read(), 0, 0);
+    await select('C3');
+
+    // Force real capture loss while the contact remains on the canvas.
+    await fit();
+    await js(`${canvas}.addEventListener('gotpointercapture', e => e.target.releasePointerCapture(e.pointerId), {once:true})`);
+    await touch('touchStart', a);
+    await touch('touchMove', { ...a, x: a.x + 1 });
+    const beforeLoss = await read();
+    await touch('touchMove', { ...a, x: a.x + 20 });
+    await touch('touchEnd');
+    checkPan(beforeLoss, await read(), 0, 0);
+    await select('C2');
+  } else {
+    await mouse('mousePressed', { x, y }, { button: 'left', buttons: 1 });
+    await mouse('mouseMoved', { x: x + 20, y }, { buttons: 1 });
+    await mouse('mouseReleased', { x: x + 20, y }, { button: 'left' });
+    checkPan(initial, await read(), 20, 0);
+    await mouse('mouseWheel', { x, y }, { deltaX: 0, deltaY: -120 });
+    await cdp.waitFor(sessionId, `${canvas}.refs.C3.y - ${canvas}.refs.C2.y > ${initial.C3.y - initial.C2.y} * 1.1`, 3000);
+    await fit();
+    checkPan(initial, await read(), 0, 0);
+  }
+  await js(`delete ${canvas}.getContext('2d').fillText; delete ${canvas}.refs`);
+  console.log(`  ${mode}: ${mobile ? 'pinch in both lift orders, cancel, lost capture, tap' : 'click, drag, wheel'} and Fit passed`);
+}
+
 async function main() {
   const shotDir = process.env.E2E_SCREENSHOTS || '';
   const chromeBin = findChrome();
@@ -373,6 +486,8 @@ async function main() {
       5_000
     );
 
+    await checkCanvasGestures(cdp, sessionId, 'schematic', false);
+
     // Back to Designer -> Compile to KiCad 9 PCB -> Autoroute in WASM -> DRC + Apply -> Export Gerbers!
     await cdp.evalJs(sessionId, `document.querySelector('[data-tab="designer"]').click()`);
     await sleep(100);
@@ -419,6 +534,8 @@ async function main() {
     );
     await sleep(220);
     await cdp.shot(sessionId, shotDir, 'desktop-04-zigbee-routed-pcb.png');
+
+    await checkCanvasGestures(cdp, sessionId, 'pcb', false);
 
     // Export RS-274X Gerbers & Excellon drill
     await cdp.evalJs(sessionId, `document.getElementById('guided-next-btn').click()`);
@@ -550,6 +667,7 @@ async function main() {
       { width: 390, height: 844, deviceScaleFactor: 2, mobile: true },
       mobSession
     );
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 }, mobSession);
     await cdp.send('Page.navigate', { url: `${baseUrl}/` }, mobSession);
     await cdp.waitFor(
       mobSession,
@@ -599,6 +717,7 @@ async function main() {
       `window.boardlab.state().history[window.boardlab.state().cursor].project.erc.error_count === 0`,
       8_000
     );
+    await checkCanvasGestures(cdp, mobSession, 'schematic', true);
     await cdp.evalJs(mobSession, `window.boardlab.run('compile_to_pcb', {})`);
     await cdp.waitFor(
       mobSession,
@@ -616,6 +735,8 @@ async function main() {
     const mobPcbOverflow = await cdp.evalJs(mobSession, `document.documentElement.scrollWidth > window.innerWidth`);
     assert.equal(mobPcbOverflow, false, 'Mobile routed PCB must have zero horizontal overflow');
     await cdp.shot(mobSession, shotDir, 'mobile-04-zigbee-routed-pcb.png');
+
+    await checkCanvasGestures(cdp, mobSession, 'pcb', true);
 
     // Regression M7: verify mobile stale-PCB banner docks statically (not position: absolute over canvas!)
     await cdp.evalJs(mobSession, `window.boardlab.run('set_requirement', { key: 'usb_connector', value: 'USB-A', status: 'confirmed' })`);

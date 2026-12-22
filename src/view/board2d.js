@@ -524,19 +524,21 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
   // Pointer pan, click-select, wheel zoom, and 2-finger pinch zoom
   const pointers = new Map();
   let dragStart = null;
-  let moved = false;
+  let canTap = false;
   let pinchDist = 0;
+
+  // Rebase on the remaining contacts and the current camera, including after a pinch.
+  function reanchor() {
+    const [a, b] = pointers.values();
+    dragStart = a && !b ? { ...a, cx: cam.cx, cy: cam.cy } : null;
+    pinchDist = b ? Math.hypot(b.x - a.x, b.y - a.y) : 0;
+  }
 
   canvas.addEventListener('pointerdown', (e) => {
     canvas.setPointerCapture?.(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointers.size === 1) {
-      dragStart = { x: e.clientX, y: e.clientY, cx: cam.cx, cy: cam.cy };
-      moved = false;
-    } else if (pointers.size === 2) {
-      const [p1, p2] = [...pointers.values()];
-      pinchDist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-    }
+    canTap = pointers.size === 1;
+    reanchor();
   });
 
   canvas.addEventListener('pointermove', (e) => {
@@ -549,11 +551,11 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     }
     if (!pointers.has(e.pointerId)) return;
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointers.size === 1 && dragStart) {
+    if (dragStart) {
       const dx = e.clientX - dragStart.x;
       const dy = e.clientY - dragStart.y;
-      if (Math.hypot(dx, dy) > 4) moved = true;
-      if (moved) {
+      if (Math.hypot(dx, dy) > 4) canTap = false;
+      if (!canTap) {
         cam.cx = dragStart.cx - dx / cam.scale;
         cam.cy = dragStart.cy + dy / cam.scale;
         draw();
@@ -566,16 +568,15 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
         const midY = (p1.y + p2.y) * 0.5 - rect.top;
         zoomBy(d / pinchDist, midX, midY);
         pinchDist = d;
-        moved = true;
       }
     }
   });
 
   const endPointer = (e) => {
-    const wasSingleClick = pointers.size === 1 && !moved && e.type === 'pointerup';
-    pointers.delete(e.pointerId);
-    if (pointers.size === 0) dragStart = null;
-    if (wasSingleClick) {
+    // Implicit capture release also fires lostpointercapture after up/cancel.
+    if (!pointers.delete(e.pointerId)) return;
+    reanchor();
+    if (pointers.size === 0 && canTap && e.type === 'pointerup') {
       const rect = canvas.getBoundingClientRect();
       const hit = hitTest(e.clientX - rect.left, e.clientY - rect.top);
       onSelect(hit);
@@ -583,6 +584,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
   };
   canvas.addEventListener('pointerup', endPointer);
   canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('lostpointercapture', endPointer);
 
   canvas.addEventListener(
     'wheel',

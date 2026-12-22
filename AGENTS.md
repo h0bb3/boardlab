@@ -41,6 +41,13 @@ non-obvious facts here in the same commit as the work.
   drives changes through small, deterministic JSON commands. The 2D viewer is
   where the user inspects, points (`"this"`), reviews proposals, and approves
   or undoes.
+- **Schematic and PCB gestures** can select only if a single pointer was
+  active for the whole gesture. When either finger leaves a pinch, resume
+  panning from the other finger's latest position and the current camera.
+  Each CSS pixel of movement must shift the drawing by one CSS pixel at
+  any zoom. Treat cancellation and capture loss as contact removal only.
+  Browsers can send `lostpointercapture` for a pointer already removed by
+  `pointerup` or `pointercancel`.
 - **Honest chat modes & optional browser-direct AI (`src/ai/`):**
   - When neither an external MCP agent nor Browser AI is active, the Designer
     panel clearly identifies itself as **`Demo · local commands`** (regex
@@ -163,6 +170,10 @@ This checks:
    (390×844): full Zigbee dongle workflow, WASM routing, server fallback,
    ERC + DRC, Gerber export, and live MCP client → relay → tab round trip with
    Blocks, Schematic, and PCB PNG previews.
+
+The suite overwrites the tracked router WASM even on frontend-only changes.
+Match the Rust version in the binary's `producers` section to reproduce it
+byte for byte (`rustc 1.100.1` for the current binary).
 
 ## Publishing
 
