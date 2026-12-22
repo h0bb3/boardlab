@@ -3,6 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' https: http://localhost:* http://127.0.0.1:* wss://vibedit.app ws://localhost:* ws://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'self';"
+    />
     <meta name="description" content="BoardLab — AI-assisted electronics & PCB workspace: requirements, block diagrams, read-only LCSC/JLCPCB parts, schematic + ERC, KiCad PCB compilation, WebAssembly freerouting-rs autorouter, DRC, and RS-274X Gerber export." />
     <title>BoardLab — AI Electronics &amp; PCB Design Workspace</title>
     <link rel="icon" href="./assets/boardlab.svg" type="image/svg+xml" />
@@ -113,8 +117,23 @@
           <button type="button" role="tab" data-tab="export" aria-selected="false">Export</button>
         </div>
 
-        <!-- Tab 1: AI Designer -->
+        <!-- Tab 1: Chat / Designer -->
         <section id="tab-designer" class="tab-body" role="tabpanel">
+          <div id="chat-mode-bar" class="chat-mode-bar demo">
+            <div class="chat-mode-head">
+              <span id="chat-mode-title" class="chat-mode-title"><i></i><span>Demo · local commands</span></span>
+              <span id="chat-mode-extra" class="chat-mode-pill" hidden></span>
+            </div>
+            <p id="chat-mode-note" class="chat-mode-note">
+              No AI model connected — runs local keyword shortcuts and guided demo steps.
+            </p>
+            <div class="chat-mode-actions">
+              <button type="button" id="mode-mcp-btn" class="mini-btn btn-primary">Connect AI (MCP)</button>
+              <button type="button" id="mode-ai-btn" class="mini-btn btn-secondary">Browser AI (BYOK)</button>
+              <button type="button" id="mode-ai-clear-btn" class="mini-btn btn-ghost" hidden>Clear chat</button>
+              <button type="button" id="mode-ai-off-btn" class="mini-btn btn-ghost" hidden>Turn off</button>
+            </div>
+          </div>
           <div id="board-kpi-strip" class="kpi-strip"></div>
           <div id="chat-log" class="chat-log" aria-live="polite"></div>
           <div class="designer-footer">
@@ -125,10 +144,11 @@
               <input
                 id="chat-input"
                 type="text"
-                placeholder='Ask ("switch to USB-A", "check ERC", "fix UART", "compile", "route")…'
+                placeholder='Local command ("switch to USB-A", "check ERC", "fix UART", "compile", "route")…'
                 autocomplete="off"
               />
-              <button type="submit" class="btn-secondary">Send</button>
+              <button type="submit" id="chat-send-btn" class="btn-secondary">Send</button>
+              <button type="button" id="chat-stop-btn" class="btn-danger" hidden>Stop</button>
             </form>
           </div>
         </section>

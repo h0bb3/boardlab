@@ -37,9 +37,36 @@ non-obvious facts here in the same commit as the work.
 ## Product and Architecture Principles
 
 - **Conversation first, editor as view and verification:** The AI designer
-  conversation (in-app or external MCP client) drives changes through small,
-  deterministic JSON commands. The 2D viewer is where the user inspects,
-  points (`"this"`), reviews proposals, and approves or undoes.
+  conversation (external MCP client or optional in-browser BYOK/local LLM)
+  drives changes through small, deterministic JSON commands. The 2D viewer is
+  where the user inspects, points (`"this"`), reviews proposals, and approves
+  or undoes.
+- **Honest chat modes & optional browser-direct AI (`src/ai/`):**
+  - When neither an external MCP agent nor Browser AI is active, the Designer
+    panel clearly identifies itself as **`Demo · local commands`** (regex
+    shortcuts + guided steps) with prominent **Connect AI (MCP)** and
+    **Browser AI (BYOK)** buttons. When MCP is connected, it clearly shows
+    **`MCP Live · external agent`**.
+  - Optional in-browser AI (`src/ai/providers.js`, `src/ai/agent.js`) talks
+    directly from the user's browser to Anthropic, Google Gemini (`x-goog-api-key`
+    header, never in URL), OpenRouter, local Ollama, or an HTTPS / loopback
+    OpenAI-compatible endpoint, driving the same canonical `TOOLS` /
+    `commands.run` loop with streaming output and an `AbortController` Stop
+    button.
+  - **Zero server LLM proxy & key hygiene:** BoardLab and `vibedit.app` never
+    proxy LLM traffic or receive API keys. Keys are stored solely as bound
+    `{provider, origin, key}` records defaulting to tab-only `sessionStorage`
+    (opt-in `localStorage` only when explicitly checked; config + key always
+    hydrate coherently from the same storage layer; legacy unbound strings are
+    discarded), are never exposed on `window.boardlab` or rendered into DOM
+    HTML, never carry across provider/origin switches, and are redacted from
+    error messages before truncation. Switching provider or origin detaches and
+    clears LLM history so local Ollama chats never leak to cloud APIs.
+    `index.html` enforces a strict `<meta http-equiv="Content-Security-Policy">`
+    (`script-src 'self' 'wasm-unsafe-eval'`, `object-src 'none'`, `base-uri 'none'`),
+    and in-browser AI calls cannot trigger automatic `export_files` browser
+    downloads (rejecting any non-false `download` value in both `agent.js` and
+    `commands.js`).
 - **CoreCAD-style MCP bridge:** The browser tab announces its JSON Schema tools
   over WebSocket (`wss://vibedit.app/BoardLab/ws` on public pages, or
   same-origin `/BoardLab/ws` on `localhost`/`127.0.0.1`) to the stateless

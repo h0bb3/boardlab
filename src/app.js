@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // BoardLab main browser application controller (Steps 1 & 2).
 
+import { createAiAgent } from './ai/agent.js';
+import { createAiConfigStore, PROVIDER_LIST, PROVIDERS } from './ai/providers.js';
 import { activity, createBridge, relayUrl } from './api/bridge.js';
 import { createCommands, triggerDownload } from './api/commands.js';
 import { DEMO_BOARDS, TOOLS } from './api/schema.js';
@@ -87,6 +89,142 @@ const schematic2d = createSchematic2D($('schematic-canvas'), {
 
 const commands = createCommands({ store, routerClient, board2d, schematic2d });
 const designer = createDesigner({ store, commands });
+const aiConfig = createAiConfigStore({ keySuffix: isTestMode ? '.test' : '' });
+let aiRunning = false;
+
+function buildWorkspaceSnapshot() {
+  const rev = store.currentRev();
+  const proj = store.currentProject();
+  const cur = store.current();
+  const prop = store.state.proposal;
+  return {
+    view_mode: store.state.viewMode,
+    revision: rev?.revision ?? 0,
+    selection: store.state.selection ? store.state.selection.label : null,
+    project: proj
+      ? {
+          name: proj.meta?.name,
+          requirements: Object.fromEntries(
+            Object.entries(proj.requirements || {}).map(([k, r]) => [k, { value: r.value, status: r.status }])
+          ),
+          symbols: proj.schematic?.symbols?.length ?? 0,
+          nets: proj.schematic?.nets?.length ?? 0,
+          erc_errors: proj.erc?.error_count ?? 0,
+          erc_warnings: proj.erc?.warning_count ?? 0,
+          pcb_stale: Boolean(proj.stale?.pcb),
+        }
+      : null,
+    pcb: cur
+      ? {
+          design_name: cur.inspect?.design_name,
+          format: cur.format,
+          open_connections: cur.inspect?.stats?.open_connections ?? 0,
+          vias: cur.inspect?.stats?.total_vias ?? 0,
+          drc_errors: cur.drc?.error_count ?? 0,
+          drc_warnings: cur.drc?.warning_count ?? 0,
+          has_pending_proposal: Boolean(prop),
+        }
+      : null,
+  };
+}
+
+function updateStreamingMessageDom(msgId, fullText) {
+  const logEl = $('chat-log');
+  if (!logEl) return;
+  const bodyEl = logEl.querySelector(`[data-msg-id="${msgId}"] .msg-body`);
+  if (bodyEl) {
+    bodyEl.textContent = fullText;
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+}
+
+const aiAgent = createAiAgent({
+  configStore: aiConfig,
+  commands,
+  tools: TOOLS,
+  getContextSnapshot: buildWorkspaceSnapshot,
+  onUserMessage(text) {
+    store.addMessage({ role: 'user', source: 'user', text });
+  },
+  onAssistantStart({ model, provider }) {
+    return store.addMessage({
+      role: 'designer',
+      source: 'ai',
+      model,
+      badge: `${provider} · streaming…`,
+      streaming: true,
+      text: '',
+    });
+  },
+  onAssistantDelta(msgId, fullText) {
+    store.updateMessage(msgId, { text: fullText }, { silent: true });
+    updateStreamingMessageDom(msgId, fullText);
+  },
+  onAssistantDone(msgId, { text, model, badge, isError = false, dropIfEmpty = false }) {
+    if (dropIfEmpty && !text) {
+      store.removeMessage(msgId);
+      return;
+    }
+    store.updateMessage(msgId, {
+      text,
+      model,
+      badge,
+      streaming: false,
+      isError: Boolean(isError),
+    });
+  },
+  onToolStart({ name, argumentsText }) {
+    let argsObj = {};
+    try {
+      argsObj = JSON.parse(argumentsText || '{}');
+    } catch {
+      argsObj = { raw: argumentsText };
+    }
+    return store.addMessage({
+      role: 'designer',
+      source: 'ai',
+      tool: name,
+      badge: 'Running…',
+      text: `Running ${name}…`,
+      trace: { call: name, args: argsObj },
+    });
+  },
+  onToolDone(msgId, { name, argumentsText, answer, ms }) {
+    let argsObj = {};
+    try {
+      argsObj = JSON.parse(argumentsText || '{}');
+    } catch {
+      argsObj = { raw: argumentsText };
+    }
+    const traceResult = answer?.ok
+      ? (() => {
+          const r = answer.result;
+          if (r && typeof r === 'object' && typeof r.png === 'string') {
+            const { png: _p, ...rest } = r;
+            return { ...rest, png: '[omitted]' };
+          }
+          return r;
+        })()
+      : { error: answer?.error };
+    store.updateMessage(msgId, {
+      badge: `${answer?.ok ? 'OK' : 'ERR'} · ${ms} ms`,
+      isError: !answer?.ok,
+      text: answer?.ok ? `Ran ${name}.` : `${name} failed: ${answer?.error}`,
+      trace: { call: name, args: argsObj, result: traceResult },
+    });
+  },
+  onRunningChange(flag) {
+    aiRunning = flag;
+    renderChatMode();
+    renderAll();
+  },
+  onCancelActiveJob() {
+    if (store.state.busy) {
+      routerClient.cancel();
+      store.setBusy(false);
+    }
+  },
+});
 
 const bridge = createBridge({
   run: commands.run,
@@ -95,6 +233,7 @@ const bridge = createBridge({
   keySuffix: isTestMode ? '.test' : '',
   onChange(b) {
     renderBridgeState(b);
+    renderChatMode(b);
     if (!$('modal-backdrop').hidden && $('modal-dialog').dataset.mode === 'connect') {
       renderConnectModal();
     }
@@ -102,21 +241,29 @@ const bridge = createBridge({
   onToolEvent({ name, answer, ms }) {
     store.addMessage({
       role: 'designer',
-      tool: `MCP · ${name}`,
+      source: 'mcp',
+      tool: name,
       badge: `${answer?.ok ? 'OK' : 'ERR'} · ${ms} ms`,
       text: answer?.ok
-        ? `External MCP client ran ${name}.`
-        : `External MCP client call ${name} refused: ${answer?.error}`,
+        ? `External MCP agent ran ${name}.`
+        : `External MCP agent call ${name} refused: ${answer?.error}`,
     });
   },
 });
 
-// Expose window.boardlab for console scripting and automated E2E tests (CoreCAD pattern)
+aiConfig.subscribe(() => {
+  renderChatMode();
+  renderAll();
+});
+
+// Expose window.boardlab for console scripting and automated E2E tests (CoreCAD pattern).
+// Security: NEVER expose API keys or getApiKey() on window.
 window.boardlab = {
   run: commands.run,
   tools: TOOLS,
   state: () => store.state,
   bridge: () => bridge.state(),
+  ai: () => ({ ...aiConfig.publicState(), running: aiRunning, historyLength: aiAgent.historyLength() }),
   connectBridge: () => bridge.connect(),
   disconnectBridge: () => bridge.disconnect(),
 };
@@ -144,6 +291,94 @@ function switchTab(tab) {
 document.querySelectorAll('.panel-tabs [role="tab"]').forEach((btn) => {
   btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 });
+
+function renderChatMode(b = bridge.state()) {
+  const ai = aiConfig.publicState();
+  const bar = $('chat-mode-bar');
+  const titleSpan = $('chat-mode-title')?.querySelector('span');
+  const extra = $('chat-mode-extra');
+  const note = $('chat-mode-note');
+  const mcpBtn = $('mode-mcp-btn');
+  const aiBtn = $('mode-ai-btn');
+  const clearBtn = $('mode-ai-clear-btn');
+  const offBtn = $('mode-ai-off-btn');
+  const input = $('chat-input');
+  const sendBtn = $('chat-send-btn');
+  const stopBtn = $('chat-stop-btn');
+  if (!bar) return;
+
+  const mcpLive = b.status === 'on';
+  bar.classList.remove('demo', 'mcp', 'ai');
+
+  if (ai.active) {
+    bar.classList.add('ai');
+    titleSpan.textContent = `AI · ${ai.providerShortLabel || ai.providerLabel} · ${ai.model}`;
+    if (mcpLive) {
+      extra.hidden = false;
+      extra.textContent = '+ MCP Live';
+    } else if (ai.keyStorage === 'local') {
+      extra.hidden = false;
+      extra.textContent = 'Key: localStorage';
+    } else if (ai.keyStorage === 'session') {
+      extra.hidden = false;
+      extra.textContent = 'Key: session';
+    } else if (ai.isLocal) {
+      extra.hidden = false;
+      extra.textContent = 'Local LLM';
+    } else {
+      extra.hidden = true;
+    }
+    note.textContent = ai.isLocal
+      ? `Direct browser → local ${ai.endpointHost} (no server proxy). Runs on your local machine.`
+      : `Direct browser → ${ai.endpointHost} (no server proxy). Prompts go to this remote host; cloud calls are billed to your own account.`;
+    mcpBtn.hidden = true;
+    aiBtn.textContent = 'AI settings';
+    aiBtn.className = 'mini-btn btn-secondary';
+    clearBtn.hidden = false;
+    clearBtn.disabled = aiRunning;
+    offBtn.hidden = false;
+    offBtn.disabled = aiRunning;
+    input.placeholder = aiRunning
+      ? `Streaming response from ${ai.model}…`
+      : 'Ask the AI electronics designer (e.g. "check ERC and fix issues")…';
+  } else if (mcpLive) {
+    bar.classList.add('mcp');
+    titleSpan.textContent = b.busy > 0 ? 'MCP Live · agent working' : 'MCP Live · external agent';
+    if (b.calls > 0) {
+      extra.hidden = false;
+      extra.textContent = `${b.calls} call${b.calls === 1 ? '' : 's'}`;
+    } else {
+      extra.hidden = true;
+    }
+    note.textContent =
+      'External MCP agent controls this tab live. Chat in your MCP client — tool calls appear below. Typing here runs local commands.';
+    mcpBtn.hidden = false;
+    mcpBtn.textContent = 'MCP settings';
+    mcpBtn.className = 'mini-btn btn-secondary';
+    aiBtn.textContent = 'Browser AI (BYOK)';
+    aiBtn.className = 'mini-btn btn-ghost';
+    clearBtn.hidden = true;
+    offBtn.hidden = true;
+    input.placeholder = 'Local command (chat with your MCP agent in Claude / Cursor / Codex)…';
+  } else {
+    bar.classList.add('demo');
+    titleSpan.textContent = 'Demo · local commands';
+    extra.hidden = true;
+    note.textContent = 'No AI model connected — runs local keyword shortcuts and guided demo steps.';
+    mcpBtn.hidden = false;
+    mcpBtn.textContent = 'Connect AI (MCP)';
+    mcpBtn.className = 'mini-btn btn-primary';
+    aiBtn.textContent = 'Browser AI (BYOK)';
+    aiBtn.className = 'mini-btn btn-secondary';
+    clearBtn.hidden = true;
+    offBtn.hidden = true;
+    input.placeholder = 'Local command ("switch to USB-A", "check ERC", "fix UART", "compile", "route")…';
+  }
+
+  input.disabled = aiRunning;
+  sendBtn.hidden = aiRunning;
+  stopBtn.hidden = !aiRunning;
+}
 
 function renderBridgeState(b = bridge.state()) {
   const btn = $('connect-btn');
@@ -392,14 +627,34 @@ function renderAll() {
   const logEl = $('chat-log');
   logEl.innerHTML = s.messages
     .map((m) => {
-      const roleLabel = m.role === 'user' ? 'You' : m.tool ? `Designer · ${escapeHtml(m.tool)}` : 'AI Designer';
+      const src = m.source || (m.role === 'user' ? 'user' : 'demo');
+      let roleLabel;
+      if (m.role === 'user') {
+        roleLabel = 'You';
+      } else if (src === 'mcp') {
+        roleLabel = m.tool ? `MCP · ${escapeHtml(m.tool)}` : 'MCP Agent';
+      } else if (src === 'ai') {
+        roleLabel = m.tool ? `AI · ${escapeHtml(m.tool)}` : `AI · ${escapeHtml(m.model || 'Designer')}`;
+      } else {
+        roleLabel = m.tool ? `Demo · ${escapeHtml(m.tool)}` : 'Demo';
+      }
       const badge = m.badge ? `<span class="msg-badge">${escapeHtml(m.badge)}</span>` : '';
+      const traceSummary = src === 'ai' ? 'Tool call trace' : 'Command trace';
       const trace = m.trace
-        ? `<details class="msg-trace"><summary>MCP tool trace</summary><pre class="mono">${escapeHtml(
+        ? `<details class="msg-trace"><summary>${traceSummary}</summary><pre class="mono">${escapeHtml(
             JSON.stringify(m.trace, null, 2)
           )}</pre></details>`
         : '';
-      return `<article class="msg ${m.role}"><div class="msg-head"><span>${roleLabel}</span>${badge}</div><div>${escapeHtml(
+      const classes = [
+        'msg',
+        m.role,
+        src === 'ai' ? 'ai' : '',
+        m.streaming ? 'streaming' : '',
+        m.isError ? 'err' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      return `<article class="${classes}" data-msg-id="${m.id}"><div class="msg-head"><span>${roleLabel}</span>${badge}</div><div class="msg-body">${escapeHtml(
         m.text
       )}</div>${trace}</article>`;
     })
@@ -410,7 +665,7 @@ function renderAll() {
   const next = designer.guidedNextPrompt();
   const gBtn = $('guided-next-btn');
   gBtn.textContent = `${next.label} →`;
-  gBtn.disabled = s.busy;
+  gBtn.disabled = s.busy || aiRunning;
 
   // Parts tab
   renderPartsTab(proj, s);
@@ -578,16 +833,19 @@ function renderAll() {
   // Status bar
   $('status-text').textContent = s.busy
     ? s.busyLabel
-    : s.selection
-      ? `${s.selection.label} · Rev ${rev?.revision ?? 0}`
-      : isPcbMode && act
-        ? `Rev ${rev?.revision ?? 0}${s.proposal ? '→Prev' : ''} · ${act.inspect.design_name} · ${act.inspect.stats.open_connections} open · ${act.inspect.stats.total_vias} vias`
-        : proj
-          ? `Rev ${rev?.revision ?? 0} · ${proj.meta.name} · ${proj.requirements.usb_connector?.value || ''} · ERC ${proj.erc?.passed ? 'PASS' : `${proj.erc?.error_count} err`}`
-          : 'Ready';
+    : aiRunning
+      ? `AI responding (${aiConfig.publicState().model})…`
+      : s.selection
+        ? `${s.selection.label} · Rev ${rev?.revision ?? 0}`
+        : isPcbMode && act
+          ? `Rev ${rev?.revision ?? 0}${s.proposal ? '→Prev' : ''} · ${act.inspect.design_name} · ${act.inspect.stats.open_connections} open · ${act.inspect.stats.total_vias} vias`
+          : proj
+            ? `Rev ${rev?.revision ?? 0} · ${proj.meta.name} · ${proj.requirements.usb_connector?.value || ''} · ERC ${proj.erc?.passed ? 'PASS' : `${proj.erc?.error_count} err`}`
+            : 'Ready';
   $('engine-badge').textContent = s.serverAvailable ? 'WASM + Server fallback' : 'WASM · offline ready';
 
   renderBridgeState();
+  renderChatMode();
 }
 
 function openModal(title, mode, html) {
@@ -649,13 +907,172 @@ function renderConnectModal() {
   };
 }
 
+function renderAiSettingsModal() {
+  const ai = aiConfig.publicState();
+  const providerOpts = PROVIDER_LIST.map(
+    (p) => `<option value="${escapeHtml(p.id)}"${p.id === ai.provider ? ' selected' : ''}>${escapeHtml(p.label)}</option>`
+  ).join('');
+
+  openModal(
+    'Browser AI settings (BYOK / local LLM)',
+    'ai-settings',
+    `<div class="status-box warn">
+       <strong>Direct from your browser — your own account &amp; billing:</strong>
+       API calls go straight from this tab to the provider you choose. BoardLab and <code>vibedit.app</code> never proxy requests or receive your key. Cloud provider calls are billed directly to your own API account.
+     </div>
+     <form id="ai-settings-form" class="ai-form" autocomplete="off">
+       <label class="ai-field">
+         <span>Provider</span>
+         <select id="ai-provider-select">${providerOpts}</select>
+       </label>
+       <label class="ai-field" id="ai-url-field">
+         <span>Endpoint Base URL</span>
+         <input id="ai-url-input" type="url" autocomplete="off" spellcheck="false" />
+       </label>
+       <label class="ai-field">
+         <span>Model</span>
+         <input id="ai-model-input" type="text" autocomplete="off" spellcheck="false" />
+       </label>
+       <label class="ai-field">
+         <span>API Key</span>
+         <input id="ai-key-input" type="password" autocomplete="off" spellcheck="false" />
+         <span id="ai-key-status" class="ai-key-status"></span>
+       </label>
+       <label class="checkbox-row">
+         <input type="checkbox" id="ai-remember-chk" />
+         <span>Remember key on this device (<code>localStorage</code>). Leave unchecked for tab-only <code>sessionStorage</code>. Note: other pages on the same origin share browser storage.</span>
+       </label>
+       <p id="ai-cors-note" class="hint" style="margin:0"></p>
+       <div id="ai-modal-error" class="status-box err" hidden></div>
+       <div class="btn-row" style="flex-wrap:wrap">
+         <button type="button" id="ai-clear-key-btn" class="btn-ghost">Clear saved key</button>
+         <button type="button" id="ai-disable-btn" class="btn-ghost" ${ai.active ? '' : 'hidden'}>Disable AI</button>
+         <button type="submit" id="ai-save-btn" class="btn-primary">Save &amp; enable AI</button>
+       </div>
+     </form>`
+  );
+
+  const provSel = $('ai-provider-select');
+  const urlField = $('ai-url-field');
+  const urlInput = $('ai-url-input');
+  const modelInput = $('ai-model-input');
+  const keyInput = $('ai-key-input');
+  const keyStatus = $('ai-key-status');
+  const rememberChk = $('ai-remember-chk');
+  const corsNote = $('ai-cors-note');
+  const errBox = $('ai-modal-error');
+
+  rememberChk.checked = ai.rememberKey;
+  urlInput.value = ai.baseUrl;
+  modelInput.value = ai.model;
+
+  function syncProviderFields(isSwitch) {
+    const spec = PROVIDERS[provSel.value] || PROVIDERS.anthropic;
+    if (isSwitch) {
+      urlInput.value = spec.defaultBaseUrl;
+      modelInput.value = spec.defaultModel;
+      keyInput.value = '';
+    }
+    urlInput.readOnly = !spec.editableBaseUrl;
+    urlField.hidden = !spec.editableBaseUrl;
+    corsNote.textContent = spec.corsNote;
+
+    const cur = aiConfig.publicState();
+    const hasSameProviderKey = cur.hasKey && cur.provider === spec.id;
+    keyInput.placeholder = hasSameProviderKey
+      ? 'Leave blank to keep saved key, or paste a new key'
+      : spec.keyPlaceholder;
+    if (hasSameProviderKey) {
+      keyStatus.textContent = `Key stored in ${cur.keyStorage === 'local' ? 'localStorage' : 'sessionStorage'} (never shown in DOM or sent to vibedit).`;
+    } else if (!spec.requiresKey) {
+      keyStatus.textContent = 'API key is optional for local servers.';
+    } else {
+      keyStatus.textContent = 'No key stored yet.';
+    }
+    errBox.hidden = true;
+  }
+
+  syncProviderFields(false);
+  provSel.addEventListener('change', () => syncProviderFields(true));
+
+  $('ai-clear-key-btn').addEventListener('click', () => {
+    if (aiRunning) aiAgent.abort();
+    aiConfig.clearKey();
+    keyInput.value = '';
+    rememberChk.checked = false;
+    syncProviderFields(false);
+    showToast('Cleared saved API key from browser storage');
+  });
+
+  $('ai-disable-btn').addEventListener('click', () => {
+    if (aiRunning) aiAgent.abort();
+    aiConfig.setEnabled(false);
+    closeModal();
+    showToast('Browser AI turned off (back to Demo · local commands)');
+  });
+
+  $('ai-settings-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    errBox.hidden = true;
+    if (aiRunning) aiAgent.abort();
+    const prev = aiConfig.publicState();
+    try {
+      const next = aiConfig.configure({
+        provider: provSel.value,
+        baseUrl: urlInput.value,
+        model: modelInput.value,
+        apiKey: keyInput.value,
+        keepExistingKey: true,
+        rememberKey: rememberChk.checked,
+        enabled: true,
+      });
+      keyInput.value = '';
+      const switchedTarget = prev.provider !== next.provider || prev.endpointOrigin !== next.endpointOrigin;
+      if (switchedTarget) {
+        const hadHistory = aiAgent.historyLength() > 0;
+        aiAgent.reset();
+        showToast(
+          hadHistory
+            ? `Browser AI switched to ${next.providerShortLabel} (${next.model}) — cleared prior LLM history`
+            : `Browser AI enabled: ${next.providerLabel} (${next.model})`
+        );
+      } else {
+        showToast(`Browser AI enabled: ${next.providerLabel} (${next.model})`);
+      }
+      closeModal();
+    } catch (err) {
+      errBox.textContent = String(err?.message || err);
+      errBox.hidden = false;
+    }
+  });
+}
+
 // Event bindings
 $('modal-close').addEventListener('click', closeModal);
 $('modal-backdrop').addEventListener('click', (e) => {
   if (e.target === $('modal-backdrop')) closeModal();
 });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('modal-backdrop').hidden) closeModal();
+});
 $('connect-btn').addEventListener('click', renderConnectModal);
 $('agent-banner').addEventListener('click', renderConnectModal);
+$('mode-mcp-btn').addEventListener('click', renderConnectModal);
+$('mode-ai-btn').addEventListener('click', renderAiSettingsModal);
+$('mode-ai-clear-btn').addEventListener('click', () => {
+  aiAgent.reset();
+  store.clearMessages();
+  showToast('Cleared AI conversation history');
+});
+$('mode-ai-off-btn').addEventListener('click', () => {
+  if (aiRunning) aiAgent.abort();
+  aiConfig.setEnabled(false);
+  showToast('Browser AI turned off (Demo · local commands)');
+});
+$('chat-stop-btn').addEventListener('click', () => {
+  aiAgent.abort();
+  showToast('Stopping AI response…');
+});
 
 $('theme-btn').addEventListener('click', () => {
   const next = toggleTheme();
@@ -708,11 +1125,16 @@ $('guided-next-btn').addEventListener('click', () => {
 
 $('chat-form').addEventListener('submit', (e) => {
   e.preventDefault();
+  if (aiRunning) return;
   const inp = $('chat-input');
   const val = inp.value.trim();
   if (!val) return;
   inp.value = '';
-  designer.handleUserPrompt(val);
+  if (aiConfig.publicState().active) {
+    aiAgent.send(val);
+  } else {
+    designer.handleUserPrompt(val);
+  }
 });
 
 // Step 2 Parts & Requirements controls
@@ -942,9 +1364,10 @@ renderAll();
     if (!isTestMode || params.has('demo')) {
       store.addMessage({
         role: 'designer',
+        source: 'demo',
         text: `Welcome to BoardLab (WASM compiled in ${Math.round(
           warm.compileMs
-        )} ms). Design from requirements → block diagram → read-only LCSC/JLCPCB parts → schematic + ERC → real 2-layer KiCad PCB → local WebAssembly autorouting → Gerbers.`,
+        )} ms). Connect an external AI agent via MCP or enable Browser AI (BYOK / local LLM) above, or try the local guided demo commands below.`,
       });
       await designer.stepLoad(startDemo);
     } else {

@@ -813,13 +813,16 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       if (target !== 'current' && target !== 'proposal') {
         throw new Error('export_files target must be "current" or "proposal".');
       }
+      if (a.download !== undefined && typeof a.download !== 'boolean') {
+        throw new Error('export_files download must be a boolean.');
+      }
       const entry = store.active(target);
       if (!entry) throw new Error(target === 'proposal' ? 'No pending routing proposal.' : 'No board is loaded.');
       if (a.kind === 'board') {
         const outName = entry.routedOutputName || entry.filename;
         const bytes = entry.routedOutputBytes || entry.boardBytes;
         const sha256 = await sha256Hex(bytes);
-        if (a.download) {
+        if (a.download === true) {
           triggerDownload(outName, bytes, 'text/plain; charset=utf-8');
           return { kind: 'board', filename: outName, bytes: bytes.length, sha256, downloaded: true };
         }
@@ -853,7 +856,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         const bytes = enc.encode(bundleText);
         const sha256 = await sha256Hex(bytes);
         const outName = `${entry.inspect.design_name.replace(/\.(kicad_pcb|dsn)$/i, '')}-fab.json`;
-        if (a.download) {
+        if (a.download === true) {
           triggerDownload(outName, bytes, 'application/json');
           return { kind: 'fab', filename: outName, bytes: bytes.length, sha256, downloaded: true, manifest: fab.manifest };
         }

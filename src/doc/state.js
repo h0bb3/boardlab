@@ -48,7 +48,7 @@ export function createStore() {
     serverConsent: false,
     enginePref: 'wasm', // 'wasm' | 'server'
     costQty: 5,
-    /** @type {Array<{ id: number, role: 'user' | 'designer' | 'system', text: string, tool?: string, trace?: object, badge?: string }>} */
+    /** @type {Array<{ id: number, role: 'user' | 'designer' | 'system', source?: 'user' | 'demo' | 'mcp' | 'ai', model?: string, streaming?: boolean, isError?: boolean, text: string, tool?: string, trace?: object, badge?: string }>} */
     messages: [],
     demoStep: 0,
     demoId: 'zigbee_dongle',
@@ -286,9 +286,27 @@ export function createStore() {
   }
 
   function addMessage(msg) {
-    state.messages.push({ id: msgSeq++, ...msg });
-    if (state.messages.length > 100) state.messages.shift();
+    const entry = { id: msgSeq++, ...msg };
+    state.messages.push(entry);
+    if (state.messages.length > 120) state.messages.shift();
     notify();
+    return entry.id;
+  }
+
+  function updateMessage(id, patch, { silent = false } = {}) {
+    const entry = state.messages.find((m) => m.id === id);
+    if (!entry) return false;
+    Object.assign(entry, patch);
+    if (!silent) notify();
+    return true;
+  }
+
+  function removeMessage(id) {
+    const idx = state.messages.findIndex((m) => m.id === id);
+    if (idx < 0) return false;
+    state.messages.splice(idx, 1);
+    notify();
+    return true;
   }
 
   function clearMessages() {
@@ -322,6 +340,8 @@ export function createStore() {
     setFabCache,
     setCostQty,
     addMessage,
+    updateMessage,
+    removeMessage,
     clearMessages,
     subscribe,
     notify,

@@ -1,5 +1,5 @@
 // Written by tools/stamp.py: do not edit.
-export const BUILD = '57372c4242';
+export const BUILD = '1c4431bbbf';
 export const FILES = [
   "index.html",
   "style.css",
@@ -12,6 +12,8 @@ export const FILES = [
   "assets/demos/sonde_xilinx.dsn",
   "assets/demos/sonde_xilinx.kicad_pcb",
   "assets/demos/sonde_xilinx.kicad_pro",
+  "src/ai/agent.js",
+  "src/ai/providers.js",
   "src/api/bridge.js",
   "src/api/commands.js",
   "src/api/schema.js",

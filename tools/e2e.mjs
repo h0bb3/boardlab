@@ -15,6 +15,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,6 +51,79 @@ function findChrome() {
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+/**
+ * Local CORS-enabled OpenAI-compatible mock server for real Chrome Browser-AI (BYOK) E2E testing.
+ */
+async function startMockOpenAiServer() {
+  const seen = [];
+  let slowStream = false;
+
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = raw ? JSON.parse(raw) : {};
+    seen.push({ url: req.url, auth: req.headers.authorization || '', body });
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+
+    if (slowStream) {
+      res.write('data: {"choices":[{"delta":{"content":"Inspecting layout slowly..."}}]}\n\n');
+      const timer = setTimeout(() => {
+        if (!res.writableEnded) {
+          res.write('data: {"choices":[{"delta":{"content":" done."},"finish_reason":"stop"}]}\n\n');
+          res.write('data: [DONE]\n\n');
+          res.end();
+        }
+      }, 6000);
+      req.on('close', () => clearTimeout(timer));
+      return;
+    }
+
+    const msgs = body.messages || [];
+    const last = msgs[msgs.length - 1];
+    if (last?.role === 'user') {
+      res.write('data: {"choices":[{"delta":{"content":"Checking ERC and fixing UART crossover now."}}]}\n\n');
+      res.write(
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"e2e_tc_1","type":"function","function":{"name":"connect_pins","arguments":"{\\"wires\\":[{\\"net\\":\\"UART_HOST_TX\\",\\"pins\\":[\\"U1.5\\",\\"U3.4\\"],\\"replace\\":true},{\\"net\\":\\"UART_HOST_RX\\",\\"pins\\":[\\"U1.6\\",\\"U3.3\\"],\\"replace\\":true}]}"}}]},"finish_reason":"tool_calls"}]}\n\n'
+      );
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
+
+    res.write('data: {"choices":[{"delta":{"content":"Fixed UART TX→RX crossover. "}}]}\n\n');
+    res.write(
+      'data: {"choices":[{"delta":{"content":"ERC now reports 0 errors. Open question: do you want USB-C or USB-A?"},"finish_reason":"stop"}]}\n\n'
+    );
+    res.write('data: [DONE]\n\n');
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  return {
+    baseUrl: `http://127.0.0.1:${port}/v1`,
+    seen,
+    setSlow(flag) {
+      slowStream = Boolean(flag);
+    },
+    close() {
+      return new Promise((resolve) => server.close(resolve));
+    },
+  };
 }
 
 async function launchChrome(chromeBin, userDataDir) {
@@ -209,6 +283,7 @@ async function main() {
           blocks: p.blocks.length,
           ercErrors: p.erc.error_count,
           usb: p.requirements.usb_connector.value,
+          modeTitle: document.getElementById('chat-mode-title')?.textContent?.trim(),
           canvasW: document.getElementById('schematic-canvas').width,
           canvasH: document.getElementById('schematic-canvas').height,
         };
@@ -219,6 +294,7 @@ async function main() {
     assert.equal(blocksInfo.blocks, 5);
     assert.equal(blocksInfo.ercErrors, 2);
     assert.equal(blocksInfo.usb, 'USB-C');
+    assert.ok(blocksInfo.modeTitle.includes('MCP Live'), `Expected MCP Live mode title when connected, got: ${blocksInfo.modeTitle}`);
     assert.ok(blocksInfo.canvasW > 600 && blocksInfo.canvasH > 400);
     await cdp.shot(sessionId, shotDir, 'desktop-01-zigbee-blocks.png');
 
@@ -456,6 +532,9 @@ async function main() {
       await client.close();
       await transport.close();
     }
+    // Disconnect MCP cleanly before testing unconnected Demo mode on Mobile & BYOK tabs
+    await cdp.evalJs(sessionId, `window.boardlab.disconnectBridge()`);
+    await cdp.waitFor(sessionId, `window.boardlab.bridge().status === 'off'`, 5_000);
 
     // =========================================================================
     // 3. Mobile viewport (390x844) — Blocks, Parts, Schematic+ERC, Routed PCB
@@ -485,10 +564,16 @@ async function main() {
         overflowX: document.documentElement.scrollWidth > window.innerWidth,
         scrollW: document.documentElement.scrollWidth,
         innerW: window.innerWidth,
+        modeTitle: document.getElementById('chat-mode-title')?.textContent?.trim(),
+        mcpBtnText: document.getElementById('mode-mcp-btn')?.textContent?.trim(),
+        aiBtnText: document.getElementById('mode-ai-btn')?.textContent?.trim(),
         canvasRect: document.getElementById('schematic-canvas').getBoundingClientRect().toJSON(),
       }))()`
     );
     assert.equal(mobBlocks.overflowX, false, `Mobile Blocks overflow: ${mobBlocks.scrollW} > ${mobBlocks.innerW}`);
+    assert.equal(mobBlocks.modeTitle, 'Demo · local commands', 'Unconnected tab must honestly show Demo · local commands');
+    assert.equal(mobBlocks.mcpBtnText, 'Connect AI (MCP)');
+    assert.equal(mobBlocks.aiBtnText, 'Browser AI (BYOK)');
     assert.ok(mobBlocks.canvasRect.height >= 160);
     await cdp.shot(mobSession, shotDir, 'mobile-01-blocks.png');
 
@@ -540,6 +625,152 @@ async function main() {
       `getComputedStyle(document.getElementById('stale-banner')).position`
     );
     assert.equal(mobStalePos, 'static', 'Mobile stale banner must dock statically in flex layout');
+
+    // =========================================================================
+    // 4. Browser AI (BYOK / Local OpenAI-compatible mock) in real Chrome
+    // =========================================================================
+    console.log('4) Browser AI (BYOK): honest Demo mode -> sessionStorage key hygiene -> streamed tool call fixing ERC -> Stop button -> Clear key...');
+    const mockAi = await startMockOpenAiServer();
+    try {
+      const { targetId: aiTargetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+      const { sessionId: aiSession } = await cdp.send('Target.attachToTarget', { targetId: aiTargetId, flatten: true });
+      await cdp.send('Page.enable', {}, aiSession);
+      await cdp.send('Runtime.enable', {}, aiSession);
+      await cdp.send('Log.enable', {}, aiSession);
+      await cdp.send(
+        'Emulation.setDeviceMetricsOverride',
+        { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false },
+        aiSession
+      );
+      await cdp.send('Page.navigate', { url: `${baseUrl}/` }, aiSession);
+      await cdp.waitFor(
+        aiSession,
+        `Boolean(window.boardlab && window.boardlab.state().cursor === 0 && window.boardlab.state().history[0]?.project)`,
+        20_000
+      );
+      await sleep(180);
+
+      // Verify initial honest Demo state (no MCP, no BYOK)
+      const initMode = await cdp.evalJs(
+        aiSession,
+        `({
+          title: document.getElementById('chat-mode-title')?.textContent?.trim(),
+          mcpVisible: !document.getElementById('mode-mcp-btn').hidden,
+          aiVisible: !document.getElementById('mode-ai-btn').hidden,
+          ercErrors: window.boardlab.state().history[0].project.erc.error_count,
+        })`
+      );
+      assert.equal(initMode.title, 'Demo · local commands');
+      assert.equal(initMode.mcpVisible, true);
+      assert.equal(initMode.aiVisible, true);
+      assert.equal(initMode.ercErrors, 2);
+
+      // Open Browser AI settings modal, configure local OpenAI-compatible mock endpoint (sessionStorage default)
+      const testToken = 'boardlab-e2e-mock-token-999';
+      await cdp.evalJs(aiSession, `document.getElementById('mode-ai-btn').click()`);
+      await cdp.waitFor(aiSession, `!document.getElementById('modal-backdrop').hidden && document.getElementById('ai-provider-select')`, 5_000);
+      await cdp.shot(aiSession, shotDir, 'desktop-07-byok-settings-modal.png');
+
+      await cdp.evalJs(
+        aiSession,
+        `(() => {
+          const prov = document.getElementById('ai-provider-select');
+          prov.value = 'custom';
+          prov.dispatchEvent(new Event('change'));
+          document.getElementById('ai-url-input').value = ${JSON.stringify(mockAi.baseUrl)};
+          document.getElementById('ai-model-input').value = 'e2e-mock-designer';
+          document.getElementById('ai-key-input').value = ${JSON.stringify(testToken)};
+          // Leave rememberKey unchecked (sessionStorage default)
+          document.getElementById('ai-save-btn').click();
+        })()`
+      );
+      await cdp.waitFor(aiSession, `document.getElementById('modal-backdrop').hidden && window.boardlab.ai().active`, 5_000);
+
+      // Key hygiene checks: bound JSON in sessionStorage ONLY, NOT in localStorage, NOT in window.boardlab.ai(), NOT in DOM HTML!
+      const keyAudit = await cdp.evalJs(
+        aiSession,
+        `(() => {
+          const tok = ${JSON.stringify(testToken)};
+          const expectedOrigin = new URL(${JSON.stringify(mockAi.baseUrl)}).origin;
+          let sessRec = null;
+          try { sessRec = JSON.parse(sessionStorage.getItem('boardlab.ai.key') || 'null'); } catch {}
+          return {
+            inSessionBound: Boolean(sessRec && sessRec.provider === 'custom' && sessRec.origin === expectedOrigin && sessRec.key === tok),
+            inLocal: localStorage.getItem('boardlab.ai.key') !== null,
+            inPublicAi: JSON.stringify(window.boardlab.ai()).includes(tok),
+            inDomHtml: document.documentElement.innerHTML.includes(tok),
+            modeTitle: document.getElementById('chat-mode-title')?.textContent?.trim(),
+            modeNote: document.getElementById('chat-mode-note')?.textContent?.trim(),
+          };
+        })()`
+      );
+      assert.equal(keyAudit.inSessionBound, true, 'Key must be stored as bound {provider,origin,key} in sessionStorage by default');
+      assert.equal(keyAudit.inLocal, false, 'Key must NOT be in localStorage unless Remember is checked');
+      assert.equal(keyAudit.inPublicAi, false, 'Key must NEVER appear in window.boardlab.ai()');
+      assert.equal(keyAudit.inDomHtml, false, 'Key must NEVER appear in DOM HTML');
+      assert.ok(keyAudit.modeTitle.includes('e2e-mock-designer'));
+
+      // Send a real chat prompt -> streams text + executes connect_pins tool fixing ERC 2 -> 0!
+      await cdp.evalJs(
+        aiSession,
+        `(() => {
+          const inp = document.getElementById('chat-input');
+          inp.value = 'Please fix the UART ERC error.';
+          document.getElementById('chat-form').requestSubmit();
+        })()`
+      );
+      await cdp.waitFor(
+        aiSession,
+        `!window.boardlab.ai().running && window.boardlab.state().history[window.boardlab.state().cursor].project.erc.error_count === 0 && document.getElementById('chat-log').textContent.includes('ERC now reports 0 errors')`,
+        15_000
+      );
+      assert.equal(mockAi.seen[0].auth, `Bearer ${testToken}`);
+      await cdp.shot(aiSession, shotDir, 'desktop-08-byok-streamed-tool-call.png');
+
+      // Test Stop button cancelling a slow streaming request cleanly
+      mockAi.setSlow(true);
+      await cdp.evalJs(
+        aiSession,
+        `(() => {
+          const inp = document.getElementById('chat-input');
+          inp.value = 'Analyze slowly';
+          document.getElementById('chat-form').requestSubmit();
+        })()`
+      );
+      await cdp.waitFor(
+        aiSession,
+        `window.boardlab.ai().running && !document.getElementById('chat-stop-btn').hidden && document.getElementById('chat-log').textContent.includes('Inspecting layout slowly')`,
+        8_000
+      );
+      await cdp.evalJs(aiSession, `document.getElementById('chat-stop-btn').click()`);
+      await cdp.waitFor(
+        aiSession,
+        `!window.boardlab.ai().running && document.getElementById('chat-stop-btn').hidden && document.getElementById('chat-log').textContent.includes('Stopped')`,
+        8_000
+      );
+      mockAi.setSlow(false);
+
+      // Clear key via modal -> returns cleanly to Demo mode with both storages empty
+      await cdp.evalJs(aiSession, `document.getElementById('mode-ai-btn').click()`);
+      await cdp.waitFor(aiSession, `!document.getElementById('modal-backdrop').hidden`, 5_000);
+      await cdp.evalJs(aiSession, `document.getElementById('ai-clear-key-btn').click(); document.getElementById('mode-ai-off-btn')?.click(); document.getElementById('modal-close').click();`);
+      await sleep(120);
+      const afterClear = await cdp.evalJs(
+        aiSession,
+        `({
+          sessKey: sessionStorage.getItem('boardlab.ai.key'),
+          locKey: localStorage.getItem('boardlab.ai.key'),
+          active: window.boardlab.ai().active,
+          modeTitle: document.getElementById('chat-mode-title')?.textContent?.trim(),
+        })`
+      );
+      assert.equal(afterClear.sessKey, null);
+      assert.equal(afterClear.locKey, null);
+      assert.equal(afterClear.active, false);
+      assert.equal(afterClear.modeTitle, 'Demo · local commands');
+    } finally {
+      await mockAi.close();
+    }
 
     assert.equal(cdp.errors.length, 0, `Browser reported console/runtime errors:\n${cdp.errors.join('\n')}`);
     console.log('ALL CHROME E2E CHECKS PASSED (0 console/page errors).');

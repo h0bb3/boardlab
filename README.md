@@ -37,6 +37,17 @@ and RS-274X Gerber + Excellon drill export.
   `wasm32-wasip1` and executed in a Web Worker with an in-memory WASI Preview 1
   harness. Produces byte-identical results to native `--deterministic` runs,
   with optional local multi-threaded native server fallback when self-hosted.
+- **Honest chat modes & optional in-browser AI (`src/ai/`):**
+  - Without an AI connected, the Designer panel clearly shows **Demo · local
+    commands** (local keyword shortcuts and guided demo steps) with one-click
+    **Connect AI (MCP)** and **Browser AI (BYOK)** buttons.
+  - Optionally enable **Browser AI** directly in your browser using your own
+    API key (Anthropic, Google Gemini, OpenRouter) or a local Ollama /
+    OpenAI-compatible endpoint — streaming replies, Stop/cancel button, and a
+    real tool-calling loop over all 27 BoardLab commands. Keys stay strictly
+    in your browser (`sessionStorage` by default; `localStorage` only on
+    explicit opt-in) and are never sent to `vibedit.app` or any server proxy.
+    Cloud provider usage is billed directly to your own account.
 - **CoreCAD-style MCP server & relay (`bridge/`):**
   - Public browser-tab relay (`bridge/tab-relay.cjs`, mounted on `vibedit.app`):
     `WS /BoardLab/ws` + Streamable HTTP `POST /BoardLab/mcp/<code>`
