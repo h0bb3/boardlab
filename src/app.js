@@ -523,13 +523,17 @@ function renderAll() {
       ? `ERC passed (0 errors). Compiles ${proj.schematic.symbols.length} bound footprints, ${proj.schematic.nets.length} nets, and RF antenna keepouts into a 2-layer KiCad 9 PCB.`
       : `Fix ${proj.erc?.error_count || 0} schematic ERC error(s) in Checks before compiling to PCB.`;
   }
+  if (!s.serverAvailable && s.enginePref === 'server') {
+    s.enginePref = 'wasm';
+  }
+  $('engine-segmented').hidden = !s.serverAvailable;
   $('eng-wasm').setAttribute('aria-pressed', String(s.enginePref === 'wasm'));
   $('eng-server').setAttribute('aria-pressed', String(s.enginePref === 'server'));
-  $('server-consent-box').hidden = s.enginePref !== 'server';
+  $('server-consent-box').hidden = !s.serverAvailable || s.enginePref !== 'server';
   $('server-consent-chk').checked = s.serverConsent;
   $('server-status-note').textContent = s.serverAvailable
-    ? 'Native multi-threaded server router detected on this host.'
-    : 'Server fallback endpoint not detected on this host — browser WASM remains available offline.';
+    ? 'Local native multi-threaded router detected on this host.'
+    : '';
   $('run-route-btn').disabled =
     s.busy || !cur || (s.enginePref === 'server' && (!s.serverConsent || !s.serverAvailable));
 

@@ -50,14 +50,15 @@ non-obvious facts here in the same commit as the work.
 - **Proposals and revision safety:** `route_board` produces a previewable
   proposal by default (`apply: false`). Applying a proposal requires the
   matching `base_revision` and creates one undoable revision step.
-- **Local WASM first, explicit server fallback:** Browser routing runs
-  `freerouting-rs` compiled to `wasm32-wasip1` in a dedicated Web Worker with
-  in-memory WASI Preview 1 (zero host paths, works offline on GitHub Pages).
-  Optional local server fallback (`POST /BoardLab/api/route`) uses
-  multi-threaded native `freerouting-rs` and requires explicit user consent in
-  the UI checkbox (external MCP tool arguments cannot override local UI
-  consent), plus strict `Origin`, `Host`, and `Content-Type: application/json`
-  enforcement.
+- **Local WASM only on the hosted site (no server-side routing on `vibedit.app`):**
+  Owner decision (2026-12-22): do **not** offer server-side routing on
+  `vibedit.app` so routing workloads cannot saturate the small host server.
+  All routing on `https://h0bb3.github.io/boardlab/` runs 100% locally in the
+  user's browser via `freerouting-rs` compiled to `wasm32-wasip1` (in-memory
+  WASI Preview 1 Web Worker, offline-capable). The server-fallback UI toggle
+  stays completely hidden unless connected to a self-hosted local bridge
+  (`bridge/server.js`) that explicitly advertises `server_router: true`
+  (requiring local UI checkbox consent + `Origin`/`Host`/`Content-Type` checks).
 - **Static & download safety:** When `SERVE_STATIC=1`, files are served only
   after rejecting `..`/nulls/backslashes and verifying `fs.realpathSync` stays
   strictly inside `index.html`, `style.css`, `LICENSE`, `NOTICE`, `src/`, or

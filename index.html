@@ -250,12 +250,12 @@
           <div class="section-card">
             <h3>Autorouter engine</h3>
             <p class="hint">
-              Runs <code>freerouting-rs</code> (GPLv3). Local WebAssembly keeps files on your device and produces
-              bit-identical results to deterministic native Rust.
+              Runs <code>freerouting-rs</code> (GPLv3) locally in your browser via WebAssembly — zero server load,
+              files stay on your device, and output is bit-identical to deterministic native Rust.
             </p>
-            <div class="segmented" role="group" aria-label="Routing engine">
+            <div id="engine-segmented" class="segmented" role="group" aria-label="Routing engine" hidden>
               <button type="button" id="eng-wasm" aria-pressed="true">Browser WASM (local)</button>
-              <button type="button" id="eng-server" aria-pressed="false">Server fallback (4 threads)</button>
+              <button type="button" id="eng-server" aria-pressed="false">Local native server (4 threads)</button>
             </div>
             <div id="server-consent-box" class="consent-box" hidden>
               <label class="checkbox-row">
