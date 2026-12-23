@@ -355,7 +355,7 @@ code {
   position: absolute;
   left: 12px;
   right: 12px;
-  top: 52px;
+  top: 68px; /* Leave the board dimensions below the toolbar visible. */
   z-index: 3;
   display: flex;
   align-items: center;
@@ -1550,6 +1550,13 @@ code {
   font-size: 13px;
   font-weight: 600;
   box-shadow: 0 8px 24px var(--shadow);
+}
+
+/* Allow two rows of viewer controls above the previous PCB on narrow desktops. */
+@media (861px <= width <= 1110px) {
+  .stale-banner {
+    top: 90px;
+  }
 }
 
 /* Mobile-first responsive layout (tested at 390x844) */

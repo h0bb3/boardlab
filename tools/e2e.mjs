@@ -7,6 +7,7 @@
 //       -> Schematic + real ERC (TX<->TX + RX<->RX) -> 1-step undoable fix (Undo + Redo verified)
 //       -> Compile to KiCad 9 PCB (with RF keepout) -> local WASM autoroute (0 open, 0 DRC errors)
 //       -> Open nets, preview + discard, apply + undo/redo -> RS-274X Gerbers + Excellon drill
+//       -> Stale PCB after a connector swap, previous board download, undo/redo and recompile
 //   - DRC reports (0, 60, 61, 121 issues), keyboard/touch, PCB rings and preview PNGs
 //   - Live browser-tab MCP round trip via @modelcontextprotocol/sdk:
 //       Step 2 tools (project_status, search_parts, preview_board schematic & PCB PNGs)
@@ -225,6 +226,12 @@ async function launchChrome(chromeBin, userDataDir) {
 }
 
 class CdpSession {
+  static async connect(wsUrl) {
+    const ws = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => ws.once('open', resolve).once('error', reject));
+    return new CdpSession(ws);
+  }
+
   constructor(ws) {
     this.ws = ws;
     this.seq = 0;
@@ -244,6 +251,10 @@ class CdpSession {
       if (msg.method === 'Runtime.exceptionThrown') {
         const d = msg.params?.exceptionDetails;
         this.errors.push(`PageException: ${d?.exception?.description || d?.text || JSON.stringify(d)}`);
+      }
+      if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
+        const args = msg.params.args.map(a => a.description ?? a.value ?? a.unserializableValue ?? a.subtype ?? a.type);
+        this.errors.push(`console.error: ${args.join(' ')}`);
       }
       if (msg.method === 'Log.entryAdded' && msg.params?.entry?.level === 'error') {
         this.errors.push(`ConsoleError: ${msg.params.entry.text}`);
@@ -270,6 +281,12 @@ class CdpSession {
       throw new Error(`JS error: ${res.exceptionDetails.exception?.description || res.exceptionDetails.text}`);
     }
     return res.result?.value;
+  }
+
+  async run(sessionId, name, args = {}) {
+    const reply = await this.evalJs(sessionId, `boardlab.run('${name}', ${JSON.stringify(args)})`);
+    assert.ok(reply.ok, reply.error);
+    return reply.result;
   }
 
   async waitFor(sessionId, expr, timeoutMs = 20_000) {
@@ -304,6 +321,31 @@ class CdpSession {
     const dest = path.join(outDir, name);
     fs.writeFileSync(dest, Buffer.from(data, 'base64'));
     console.log(`  saved screenshot: ${dest}`);
+  }
+}
+
+/** A caught listener failure reaches CDP through console.error, without an uncaught exception. */
+async function checkConsoleError(wsUrl, baseUrl) {
+  // Use a separate tab and connection so the main run never needs to filter or clear errors.
+  const probe = await CdpSession.connect(wsUrl);
+  try {
+    const { targetId } = await probe.send('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await probe.send('Target.attachToTarget', { targetId, flatten: true });
+    await probe.send('Runtime.enable', {}, sessionId);
+    await probe.send('Log.enable', {}, sessionId);
+    await probe.send('Page.navigate', { url: `${baseUrl}/?test=1` }, sessionId);
+    await probe.waitFor(sessionId, '!!window.boardlab');
+    await probe.evalJs(sessionId, `import('./src/doc/state.js').then(({ createStore }) => {
+      const store = createStore();
+      store.subscribe(() => { throw new Error('E2E listener probe'); });
+      store.notify();
+    })`);
+    await probe.send('Target.closeTarget', { targetId });
+    assert.equal(probe.errors.length, 1, JSON.stringify(probe.errors));
+    assert.match(probe.errors[0], /^console\.error: Store listener error: Error: E2E listener probe/);
+    console.log('Isolated Chrome tab detected the expected Store listener error.');
+  } finally {
+    probe.ws.close();
   }
 }
 
@@ -714,10 +756,7 @@ async function checkNetReveal(cdp, sessionId, mobile) {
 /** Exercise Route from the compiled Zigbee PCB. Leave the original board ready for the guided route. */
 async function checkOpenNets(cdp, sessionId, shotDir, mobile) {
   const js = expr => cdp.evalJs(sessionId, expr);
-  const run = async (name, args = {}) => {
-    const result = await js(`boardlab.run('${name}', ${JSON.stringify(args)})`);
-    assert.ok(result.ok, result.error);
-  };
+  const run = (name, args) => cdp.run(sessionId, name, args);
   const check = stage => checkOpenRows(cdp, sessionId, stage);
   const device = mobile ? 'mobile' : 'desktop';
   const first = "document.querySelector('#open-nets button')";
@@ -848,13 +887,146 @@ async function checkAppliedNets(cdp, sessionId) {
   await js(`document.querySelector('[data-tab="designer"]').click()`);
 }
 
+/** A newer schematic must block routing and fabrication but leave the last PCB available. */
+async function checkStalePcb(cdp, sessionId, shotDir, mobile, profileDir) {
+  const device = mobile ? 'mobile' : 'desktop';
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (name, args) => cdp.run(sessionId, name, args);
+  const tab = name => js(`document.querySelector('[data-tab="${name}"]').click()`);
+  const click = id => js(`document.getElementById('${id}').click()`);
+  const wait = expr => cdp.waitFor(sessionId, expr);
+  const controls = async (stale, canCompile = true) => {
+    const ui = await js(`(() => {
+      const el = id => document.getElementById(id);
+      return {
+        banner: !el('stale-banner').hidden,
+        routeBlocked: el('run-route-btn').disabled,
+        fabBlocked: el('gen-fab-btn').disabled,
+        downloadBlocked: el('dl-board-btn').disabled,
+        showRecompile: !el('export-recompile-btn').hidden,
+        compileEnabled: ['banner-recompile-btn', 'compile-pcb-btn', 'export-recompile-btn'].map(id => !el(id).disabled),
+        showFiles: !el('fab-results').hidden,
+        overflow: ['tab-route', 'tab-export'].some(id => el(id).scrollWidth > el(id).clientWidth)
+          || document.documentElement.scrollWidth > innerWidth,
+      };
+    })()`);
+    assert.deepEqual(ui, {
+      banner: stale, routeBlocked: stale, fabBlocked: stale, downloadBlocked: false,
+      compileEnabled: [canCompile, canCompile, canCompile],
+      showRecompile: stale, showFiles: false, overflow: false,
+    });
+  };
+
+  await run('load_project', { usb_connector: 'USB-C' });
+  assert.equal(await js("document.getElementById('export-recompile-btn').hidden"), true);
+  await tab('route');
+  await click('eng-wasm');
+  const compiled = await run('compile_to_pcb');
+  assert.equal(compiled.board.stats.total_components, 12);
+  const original = await run('export_files', { kind: 'board' });
+  await run('export_files', { kind: 'manifest' });
+  assert.equal(await js("document.getElementById('fab-results').hidden"), false);
+  await tab('parts');
+  await click('swap-usba-btn');
+  await wait("!document.getElementById('stale-banner').hidden");
+  const edited = await run('get_board_state');
+  assert.equal(edited.pcb_stale, true);
+  assert.deepEqual(edited.board, compiled.board);
+  assert.equal((await run('run_drc')).pcb_stale, true);
+  const preview = await run('preview_board', { view_mode: 'pcb', width: 480, height: 320 });
+  assert.equal(preview.open_connections, compiled.board.stats.open_connections);
+  assert.ok(preview.png.length > 4000);
+
+  await tab('route');
+  await controls(true);
+  await checkOpenRows(cdp, sessionId, 'USB-C PCB after USB-A swap');
+  assert.match(await js("document.getElementById('open-nets-status').innerText"), /recompile.*rout/i);
+  if (shotDir) await wait("document.getElementById('toast').hidden");
+  await cdp.shot(sessionId, shotDir, `${device}-stale-route.png`);
+  await click('run-route-btn');
+  await tab('export');
+  await controls(true);
+  assert.match(await js("document.getElementById('export-notice').innerText"), /recompile.*Gerber/i);
+  assert.match(await js("document.getElementById('dl-board-btn').innerText"), /previous PCB/i);
+  await cdp.shot(sessionId, shotDir, `${device}-stale-export.png`);
+  await click('gen-fab-btn');
+  for (const [name, args] of [['route_board', {}], ['export_files', { kind: 'manifest' }], ['export_files', { kind: 'fab' }]]) {
+    const rejected = await js(`boardlab.run('${name}', ${JSON.stringify(args)})`);
+    assert.equal(rejected.ok, false, name);
+    assert.match(rejected.error, /recompile/i);
+  }
+
+  // Verify the actual download, including which revision the button chose.
+  const downloadPath = path.join(profileDir, device);
+  const file = path.join(downloadPath, original.filename);
+  await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+  try {
+    await click('dl-board-btn');
+    const deadline = Date.now() + 5000;
+    while (!fs.existsSync(file) && Date.now() < deadline) await sleep(50);
+    assert.deepEqual(fs.readFileSync(file), Buffer.from(original.text));
+  } finally {
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'default' });
+  }
+  assert.deepEqual(await run('get_board_state'), edited);
+  assert.equal(await js('boardlab.state().fabCache'), null);
+  await click('undo-btn');
+  await wait("document.getElementById('stale-banner').hidden");
+  await controls(false);
+  const restored = await run('get_board_state');
+  assert.equal(restored.revision, compiled.revision);
+  assert.equal(restored.pcb_stale, false);
+  assert.equal(restored.redo_depth, 1);
+  for (const pin of ['R98.1', 'R1.3']) {
+    assert.equal(await js(`boardlab.run('set_no_connect', { pin: '${pin}' }).then(r => r.ok)`), false);
+    assert.deepEqual(await run('get_board_state'), restored);
+  }
+  await click('redo-btn');
+  await wait("!document.getElementById('stale-banner').hidden");
+  await controls(true);
+  assert.deepEqual(await run('get_board_state'), edited);
+
+  if (mobile) {
+    await tab('route');
+    await js("document.getElementById('compile-pcb-btn').scrollIntoView({ block: 'center' })");
+    await cdp.tap(sessionId, "document.getElementById('compile-pcb-btn')");
+  } else {
+    await js("document.getElementById('export-recompile-btn').focus()");
+    await cdp.press(sessionId, 'Enter', 'Enter', 13, '\r');
+  }
+  await wait("document.getElementById('stale-banner').hidden && !boardlab.state().busy");
+  if (!mobile) assert.equal(await js('document.activeElement.id'), 'dl-board-btn');
+  await controls(false);
+  const updated = await run('get_board_state');
+  assert.equal(updated.pcb_stale, false);
+  assert.equal(updated.revision, edited.revision + 1);
+  assert.equal(updated.board.stats.total_components, 10);
+  await tab('route');
+  await click('run-route-btn');
+  await wait('!!boardlab.state().proposal && !boardlab.state().busy');
+  assert.equal(await js('boardlab.state().proposal.diff.open_after'), 0);
+  await click('banner-apply-btn');
+  await wait('!boardlab.state().proposal');
+  await tab('export');
+  await click('gen-fab-btn');
+  await wait('!!boardlab.state().fabCache && !boardlab.state().busy');
+  const files = await js('boardlab.state().fabCache.files.map(f => f.name)');
+  assert.ok(files.includes('zigbee-dongle-F_Cu.gtl') && files.includes('zigbee-dongle.drl'));
+
+  // An ERC error prevents all three recompile actions, even with a fully routed board.
+  const disconnected = await run('set_no_connect', { pin: 'U1.1' });
+  assert.equal(disconnected.erc.passed, false);
+  await controls(true, false);
+  assert.match(await js("document.getElementById('export-notice').innerText"), /Checks/);
+  await tab('route');
+  assert.match(await js("document.getElementById('open-nets-status').innerText"), /Checks/);
+  console.log(`  ${device} stale USB-C PCB: blocked route and fab, preview, download, undo/redo, USB-A recompile and export passed`);
+}
+
 /** Use real board, proposal and history transitions. Replace only the reports. */
 async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
   const js = expr => cdp.evalJs(sessionId, expr);
-  const run = async (name, args = {}) => {
-    const res = await js(`boardlab.run('${name}', ${JSON.stringify(args)})`);
-    assert.ok(res.ok, res.error);
-  };
+  const run = (name, args) => cdp.run(sessionId, name, args);
   const device = mobile ? 'mobile' : 'desktop';
   const more = "document.getElementById('drc-show-more')";
   const canvas = "document.getElementById('board-canvas')";
@@ -1064,13 +1236,12 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${srv.port}`;
   const sharedUrl = `http://e2e.github.io:${srv.port}/`;
   let chrome = null;
-  let cdpWs = null;
+  let cdp = null;
 
   try {
     chrome = await launchChrome(chromeBin, profileDir);
-    cdpWs = new WebSocket(chrome.wsUrl);
-    await new Promise((r) => cdpWs.once('open', r));
-    const cdp = new CdpSession(cdpWs);
+    await checkConsoleError(chrome.wsUrl, baseUrl);
+    cdp = await CdpSession.connect(chrome.wsUrl);
 
     const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
@@ -1339,6 +1510,7 @@ async function main() {
     await cdp.evalJs(sessionId, `window.boardlab.disconnectBridge()`);
     await cdp.waitFor(sessionId, `window.boardlab.bridge().status === 'off'`, 5_000);
     await checkDrcIssues(cdp, sessionId, shotDir, false);
+    await checkStalePcb(cdp, sessionId, shotDir, false, profileDir);
 
     // =========================================================================
     // 3. Mobile viewport (390x844) — Blocks, Parts, Schematic+ERC, Routed PCB
@@ -1441,6 +1613,7 @@ async function main() {
     await cdp.evalJs(mobSession, `document.querySelector('[data-tab="route"]').click()`);
     assert.equal(await checkOpenRows(cdp, mobSession, 'outdated routed PCB'), 0);
     await checkDrcIssues(cdp, mobSession, shotDir, true);
+    await checkStalePcb(cdp, mobSession, shotDir, true, profileDir);
 
     // =========================================================================
     // 4. Browser AI (BYOK / Local OpenAI-compatible mock) in real Chrome
@@ -1973,7 +2146,7 @@ async function main() {
     assert.equal(cdp.errors.length, 0, `Browser reported console/runtime errors:\n${cdp.errors.join('\n')}`);
     console.log('ALL CHROME E2E CHECKS PASSED (0 console/page errors).');
   } finally {
-    if (cdpWs) cdpWs.close();
+    cdp?.ws.close();
     if (chrome?.proc) {
       await new Promise((resolve) => {
         let done = false;

@@ -108,7 +108,10 @@ non-obvious facts here in the same commit as the work.
   and board download. Both command queues report `pcb_stale` in
   `get_board_state` and `run_drc`. Require recompilation before routing or
   generating a fabrication package or manifest. Routing old copper cannot
-  bring it in sync with the schematic. Only exports of the approved PCB
+  bring it in sync with the schematic. A new project also starts with
+  `stale.pcb` set. Show the previous PCB and Recompile actions only when
+  a board exists. All recompile buttons share the same ERC and busy checks.
+  Only exports of the approved PCB
   populate the Export tab's individual downloads (`fabCache`). A request
   for a proposal's files returns them directly. Check and copper IDs are local
   to an inspection and may be reused after a revision or preview change.
@@ -246,6 +249,10 @@ This checks:
    (390×844): full Zigbee dongle workflow, WASM routing, server fallback,
    ERC + DRC, Gerber export, and live MCP client → relay → tab round trip with
    Blocks, Schematic, and PCB PNG previews.
+
+Chrome reports caught listener failures logged with `console.error` through
+`Runtime.consoleAPICalled`. The E2E probe uses its own tab and CDP connection
+so the normal suite can reject every error without filtering expected text.
 
 The suite overwrites the tracked router WASM even on frontend-only changes.
 Match the Rust version in the binary's `producers` section to reproduce it

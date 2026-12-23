@@ -70,7 +70,7 @@
         <div id="stale-banner" class="stale-banner" hidden>
           <div class="proposal-info">
             <strong>Schematic changed — PCB is out of date</strong>
-            <span id="stale-banner-meta">Recompile to sync updated parts and nets to KiCad PCB.</span>
+            <span id="stale-banner-meta"></span>
           </div>
           <div class="proposal-actions">
             <button type="button" id="banner-recompile-btn" class="btn-primary">Recompile PCB</button>
@@ -333,7 +333,7 @@
                 <input id="opt-seed" type="number" min="0" max="999999" value="0" />
               </label>
             </div>
-            <button type="button" id="run-route-btn" class="btn-primary full-btn">Route board (preview proposal)</button>
+            <button type="button" id="run-route-btn" class="btn-primary full-btn" aria-describedby="open-nets-status">Route board (preview proposal)</button>
           </div>
 
           <div id="proposal-card" class="section-card" hidden>
@@ -350,14 +350,15 @@
         <section id="tab-export" class="tab-body" role="tabpanel" hidden>
           <div class="section-card">
             <h3>Board &amp; fabrication files</h3>
-            <p class="hint">
+            <p id="export-hint" class="hint">
               Export the routed board file or generate RS-274X Gerbers (copper, solder mask, board outline) and
               Excellon metric drill files directly in your browser.
             </p>
-            <div id="export-notice" class="hint" hidden></div>
+            <div id="export-notice" class="hint" role="status" hidden></div>
             <div class="btn-stack">
-              <button type="button" id="dl-board-btn" class="btn-secondary full-btn">Download routed board (.kicad_pcb / .ses)</button>
-              <button type="button" id="gen-fab-btn" class="btn-primary full-btn">Generate Gerbers &amp; Excellon drill</button>
+              <button type="button" id="export-recompile-btn" class="btn-primary full-btn" hidden>Recompile PCB</button>
+              <button type="button" id="dl-board-btn" class="btn-secondary full-btn">Download board (.kicad_pcb / .ses)</button>
+              <button type="button" id="gen-fab-btn" class="btn-primary full-btn" aria-describedby="export-notice">Generate Gerbers &amp; Excellon drill</button>
             </div>
           </div>
           <div id="fab-results" class="section-card" hidden>

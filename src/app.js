@@ -19,6 +19,7 @@ import { createSchematic2D, symbolSelection } from './view/schematic2d.js';
 
 const $ = (id) => document.getElementById(id);
 const quantityButtons = document.querySelectorAll('.qty-group [data-qty]');
+const compileButtons = [$('compile-pcb-btn'), $('banner-recompile-btn'), $('export-recompile-btn')];
 
 function escapeHtml(s) {
   return String(s ?? '')
@@ -910,7 +911,7 @@ function revealHighlightedNet() {
   else if (top > list.scrollTop + room) list.scrollTop = top - room;
 }
 
-function renderOpenNets(inspect, s, stale) {
+function renderOpenNets(inspect, s, stale, canCompile) {
   const list = $('open-nets');
   const total = $('open-total');
   const status = $('open-nets-status');
@@ -955,7 +956,9 @@ function renderOpenNets(inspect, s, stale) {
   const size = list.childElementCount;
   let message;
   if (!inspect) message = 'No PCB yet. Compile a schematic or load a board.';
-  else if (outdated) message = 'PCB out of date. Recompile to update these counts.';
+  else if (outdated) message = canCompile
+    ? 'PCB out of date. Recompile to update these counts and enable routing.'
+    : 'PCB out of date. Fix schematic errors in Checks, then recompile before routing.';
   else if (!count) message = 'All nets connected.';
   else if (!s.view.ratsnest) message = 'Airwires are hidden. Turn them on to see dashed lines.';
   else message = `${size} net${size === 1 ? '' : 's'} · Select a net to highlight it on the PCB.`;
@@ -1084,9 +1087,16 @@ function renderAll() {
   if (isPcbMode) board2d.resize();
   else schematic2d.resize();
 
-  // Stale PCB banner
-  const showStale = !!(proj && proj.stale?.pcb && cur && !s.proposal);
-  $('stale-banner').hidden = !showStale;
+  // An uncompiled project also has stale.pcb set, but has no previous board to inspect.
+  const pcbStale = !!(cur && proj?.stale?.pcb);
+  const canCompile = !!proj?.erc?.passed;
+  $('stale-banner').hidden = !pcbStale || !!s.proposal;
+  if (pcbStale) {
+    $('stale-banner-meta').textContent = canCompile
+      ? 'You can still inspect or download the previous PCB.'
+      : 'Fix schematic errors in Checks to recompile.';
+  }
+  for (const button of compileButtons) button.disabled = s.busy || !canCompile;
 
   // Selection pill
   $('selection-pill').textContent = s.selection
@@ -1219,11 +1229,9 @@ function renderAll() {
   }
 
   // Route tab: use the same inspection as the canvas and the Open KPI.
-  renderOpenNets(act?.inspect, s, proj?.stale?.pcb);
+  renderOpenNets(act?.inspect, s, pcbStale, canCompile);
   $('compile-card').hidden = !proj;
   if (proj) {
-    const canCompile = proj.erc?.passed;
-    $('compile-pcb-btn').disabled = s.busy || !canCompile;
     $('compile-pcb-btn').textContent = cur ? 'Recompile schematic → KiCad 9 PCB' : 'Compile schematic → KiCad 9 PCB';
     $('compile-hint').textContent = canCompile
       ? `ERC passed (0 errors). Compiles ${proj.schematic.symbols.length} bound footprints, ${proj.schematic.nets.length} nets, and RF antenna keepouts into a 2-layer KiCad 9 PCB.`
@@ -1241,26 +1249,32 @@ function renderAll() {
     ? 'Local native multi-threaded router detected on this host.'
     : '';
   $('run-route-btn').disabled =
-    s.busy || !cur || (s.enginePref === 'server' && (!s.serverConsent || !s.serverAvailable));
+    s.busy || !cur || pcbStale || (s.enginePref === 'server' && (!s.serverConsent || !s.serverAvailable));
 
   // Export tab
   const exportNotice = $('export-notice');
   const isDsn = cur?.format === 'dsn';
-  if (!cur && proj) {
-    exportNotice.hidden = false;
-    exportNotice.textContent = 'Compile and autoroute the Zigbee schematic first to export KiCad board and Gerber/Excellon files.';
+  $('export-hint').hidden = pcbStale;
+  $('export-recompile-btn').hidden = !pcbStale;
+  exportNotice.className = pcbStale ? 'status-box warn' : 'hint';
+  let notice = '';
+  if (pcbStale) {
+    notice = canCompile
+      ? 'PCB out of date. Recompile before generating Gerbers and drill files.'
+      : 'PCB out of date. Fix schematic errors in Checks, then recompile before generating fabrication files.';
+  } else if (!cur && proj) {
+    notice = 'Compile and autoroute the Zigbee schematic first to export KiCad board and Gerber/Excellon files.';
   } else if (isDsn) {
-    exportNotice.hidden = false;
-    exportNotice.textContent =
+    notice =
       'Specctra .dsn routing produces a .ses session file. Import the .ses into KiCad (.kicad_pcb) before exporting Gerbers and drill files.';
   } else if (prop) {
-    exportNotice.hidden = false;
-    exportNotice.textContent = `Export uses approved Revision ${rev.revision}. Apply your pending routing proposal first to export the routed copper.`;
-  } else {
-    exportNotice.hidden = true;
+    notice = `Export uses approved Revision ${rev.revision}. Apply your pending routing proposal first to export the routed copper.`;
   }
+  exportNotice.hidden = !notice;
+  if (exportNotice.textContent !== notice) exportNotice.textContent = notice;
+  $('dl-board-btn').textContent = pcbStale ? 'Download previous PCB (.kicad_pcb)' : 'Download board (.kicad_pcb / .ses)';
   $('dl-board-btn').disabled = !cur || s.busy;
-  $('gen-fab-btn').disabled = !cur || isDsn || s.busy;
+  $('gen-fab-btn').disabled = !cur || pcbStale || isDsn || s.busy;
   $('fab-results').hidden = !s.fabCache;
   if (s.fabCache) {
     const m = s.fabCache.manifest;
@@ -1761,8 +1775,16 @@ $('clear-net-btn').addEventListener('click', () => {
   highlightOpenNet('');
 });
 
-$('compile-pcb-btn').addEventListener('click', () => designer.stepCompilePcb());
-$('banner-recompile-btn').addEventListener('click', () => designer.stepCompilePcb());
+for (const button of compileButtons) {
+  button.addEventListener('click', async () => {
+    const fromExport = button === $('export-recompile-btn') && button.matches(':focus-visible');
+    const result = await designer.stepCompilePcb();
+    // The Export action disappears on success. Keep keyboard navigation in the panel.
+    if (fromExport && result.ok && activeTab === 'export' && document.activeElement === document.body) {
+      $('dl-board-btn').focus();
+    }
+  });
+}
 
 // Step 1 Route, DRC & Export controls
 $('eng-wasm').addEventListener('click', () => {
