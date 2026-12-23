@@ -289,6 +289,7 @@ function switchTab(tab) {
   for (const name of ['designer', 'parts', 'checks', 'route', 'export']) {
     $(`tab-${name}`).hidden = name !== tab;
   }
+  if (tab === 'route') revealHighlightedNet();
 }
 
 document.querySelectorAll('.panel-tabs [role="tab"]').forEach((btn) => {
@@ -557,6 +558,18 @@ function renderPartsTab(proj, s, cost) {
   $('cost-disclaimer').textContent = `${cost.extended_feeder_note} ${cost.cost_disclaimer}`;
 }
 
+// A pad tap or an ERC fix can highlight a net before Route is visible.
+// Scroll only the list, without moving focus or the rest of the inspector.
+function revealHighlightedNet() {
+  const list = $('open-nets');
+  const row = list.querySelector('[aria-pressed="true"]');
+  if (!row || !list.clientHeight) return;
+  const top = row.offsetTop;
+  const room = Math.max(0, list.clientHeight - row.offsetHeight);
+  if (top < list.scrollTop) list.scrollTop = top;
+  else if (top > list.scrollTop + room) list.scrollTop = top - room;
+}
+
 function renderOpenNets(inspect, s, stale) {
   const list = $('open-nets');
   const total = $('open-total');
@@ -591,9 +604,11 @@ function renderOpenNets(inspect, s, stale) {
     $('tab-route').scrollTop = 0;
   }
   const highlight = s.viewMode === 'pcb' ? s.view.highlight_net : '';
+  const previous = list.querySelector('[aria-pressed="true"]')?.dataset.openNet;
   for (const button of list.querySelectorAll('button')) {
     button.setAttribute('aria-pressed', String(button.dataset.openNet === highlight));
   }
+  if (highlight && highlight !== previous) revealHighlightedNet();
   $('clear-net-btn').hidden = !inspect || !highlight;
   const outdated = !!(inspect && stale);
   status.className = outdated ? 'status-box warn' : 'hint';

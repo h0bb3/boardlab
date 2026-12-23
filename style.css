@@ -877,8 +877,11 @@ code {
 }
 
 #open-nets-card .card-head {
-  min-height: 34px;
   margin-bottom: 3px;
+}
+
+#open-nets-card:has(#open-nets:not([hidden])) .card-head {
+  min-height: 34px;
 }
 
 #open-total {
@@ -898,6 +901,7 @@ code {
 }
 
 #open-nets {
+  position: relative;
   list-style: none;
   margin: 9px 0 0;
   padding: 0;
@@ -933,13 +937,15 @@ code {
   font-variant-numeric: tabular-nums;
 }
 
-#open-nets button:hover,
-#open-nets button[aria-pressed='true'] {
-  background: var(--soft);
-  color: var(--accent);
+@media (hover: hover) {
+  #open-nets button:hover {
+    background: var(--surface-alt);
+  }
 }
 
 #open-nets button[aria-pressed='true'] {
+  background: var(--soft);
+  color: var(--accent);
   box-shadow: inset 4px 0 var(--accent);
   font-weight: 700;
 }

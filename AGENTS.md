@@ -99,6 +99,9 @@ non-obvious facts here in the same commit as the work.
   Selecting a net is temporary view state. Drop that selection when the
   inspected revision or proposal changes so a routed net cannot stay
   highlighted after its row disappears.
+  The guided UART fix already highlights `UART_HOST_TX` before compilation.
+  Reveal the highlighted row inside the list on first opening Route and on
+  highlight changes. Leave manual scrolling alone on other store updates.
 - **Local WASM only on the hosted site (no server-side routing on `vibedit.app`):**
   Owner decision (2026-12-22): do **not** offer server-side routing on
   `vibedit.app` so routing workloads cannot saturate the small host server.

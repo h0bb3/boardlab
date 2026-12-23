@@ -609,6 +609,43 @@ async function checkOpenRows(cdp, sessionId, stage) {
   return data.open;
 }
 
+/** The UART fix and pad taps can highlight rows below the fold without using Route. */
+async function checkNetReveal(cdp, sessionId, mobile) {
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const visibleNet = () => js(`(() => {
+    const list = document.getElementById('open-nets');
+    const row = list.querySelector('[aria-pressed="true"]');
+    const box = list.getBoundingClientRect(), selected = row?.getBoundingClientRect();
+    return selected && selected.top >= box.top && selected.bottom <= box.bottom && row.dataset.openNet;
+  })()`);
+  await js(`document.querySelector('[data-tab="route"]').click()`);
+  assert.equal(await visibleNet(), 'UART_HOST_TX', 'Reveal the net highlighted by Fix UART');
+  await js(`document.getElementById('open-nets').scrollTop = 0`);
+  await js(`boardlab.run('set_view', { issues: false, fit: true })`);
+  assert.equal(await js("document.getElementById('open-nets').scrollTop"), 0, 'Keep manual scrolling on a layer change');
+
+  // Hit U1 pin 3 on the fitted PCB with the overlapping DRC rings hidden.
+  const point = await js(`(() => {
+    const s = boardlab.state(), board = s.history[s.cursor].board.inspect;
+    const pad = board.pads.find(p => p.comp_ref === 'U1' && p.pin_name === '3');
+    const b = board.bounds_mm, r = document.getElementById('board-canvas').getBoundingClientRect();
+    const scale = 0.84 * Math.min(r.width / b.width, r.height / b.height);
+    return { x: r.left + r.width / 2 + (pad.x_mm - (b.min_x + b.max_x) / 2) * scale,
+             y: r.top + r.height / 2 - (pad.y_mm - (b.min_y + b.max_y) / 2) * scale };
+  })()`);
+  if (mobile) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] }, sessionId);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, sessionId);
+  } else {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await cdp.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 }, sessionId);
+    }
+  }
+  assert.equal(await js('boardlab.state().selection?.kind'), 'pad');
+  assert.equal(await visibleNet(), 'USB_DP', 'Reveal the last row after a pad tap');
+  await js(`boardlab.run('set_view', { issues: true })`);
+}
+
 /** Exercise Route from the compiled Zigbee PCB. Leave the original board ready for the guided route. */
 async function checkOpenNets(cdp, sessionId, shotDir, mobile) {
   const js = expr => cdp.evalJs(sessionId, expr);
@@ -704,6 +741,13 @@ async function checkOpenNets(cdp, sessionId, shotDir, mobile) {
     assert.equal(await js('boardlab.state().view.highlight_net'), '');
     await tapOrEnter(first);
     await tapOrEnter(first);
+    if (mobile) {
+      const [cleared, idle] = await js(`[...document.querySelectorAll('#open-nets button')].slice(0, 2).map(b => {
+        const style = getComputedStyle(b);
+        return [style.backgroundColor, style.color];
+      })`);
+      assert.deepEqual(cleared, idle, 'A second tap must remove the selected colours, even with sticky hover');
+    }
     assert.deepEqual(await painted(), [0, 0]);
     assert.equal(await js('boardlab.state().selection'), null);
     assert.deepEqual(await history(), before, 'Row selection and clearing must preserve undo and redo');
@@ -869,6 +913,7 @@ async function main() {
     );
     await sleep(150);
 
+    await checkNetReveal(cdp, sessionId, false);
     await checkBom(cdp, sessionId, shotDir, false, 'pcb');
     await checkOpenNets(cdp, sessionId, shotDir, false);
     await cdp.evalJs(sessionId, `document.getElementById('guided-next-btn').click()`); // Autoroute in WASM
@@ -1099,6 +1144,7 @@ async function main() {
       `Boolean(window.boardlab.state().history[window.boardlab.state().cursor]?.board && !window.boardlab.state().busy)`,
       15_000
     );
+    await checkNetReveal(cdp, mobSession, true);
     await checkBom(cdp, mobSession, shotDir, true, 'pcb');
     await checkOpenNets(cdp, mobSession, shotDir, true);
     await cdp.evalJs(mobSession, `window.boardlab.run('route_board', { engine: 'wasm', max_passes: 40, apply: true })`);
