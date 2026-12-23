@@ -1018,8 +1018,7 @@ code {
 }
 
 /* Step 2: Requirements, LCSC/JLCPCB catalog, BOM & ERC */
-.inline-toggle,
-.qty-group {
+.inline-toggle {
   display: inline-flex;
   gap: 3px;
 }
@@ -1037,6 +1036,66 @@ code {
   background: var(--soft);
   border-color: var(--accent);
   color: var(--accent);
+}
+
+#cost-unpriced {
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+
+.cost-comparison {
+  width: 100%;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-spacing: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.cost-comparison thead th {
+  padding: 6px 10px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+}
+
+.cost-comparison th:first-child {
+  width: 76px;
+  text-align: center;
+}
+
+.qty-group tr {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.qty-group th,
+.qty-group td {
+  padding: 4px 10px;
+  border-top: 1px solid var(--border);
+}
+
+.qty-group .mini-btn {
+  width: 100%;
+  min-height: 32px;
+}
+
+.qty-group tr:hover .mini-btn {
+  border-color: var(--accent);
+}
+
+.qty-group tr[aria-current='true'] {
+  background: var(--soft);
+  font-weight: 700;
+}
+
+.qty-group .mini-btn[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .pill-ro {

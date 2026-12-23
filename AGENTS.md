@@ -124,6 +124,11 @@ non-obvious facts here in the same commit as the work.
     stock, Basic/Extended feeder tiers, unit price breaks, and explicit
     distributor-vs-assembly stock & cost exclusions disclaimers. **BoardLab
     never places component or PCB orders.**
+  - Build quantity is a view preference and must preserve both undo and redo.
+    Compare BOM plus bare PCB using the estimator's two totals independently.
+    For example, the Zigbee USB-C demo at 3× includes the full $2 PCB minimum
+    and rounds to $6.14 per board but $18.43 for the batch. Unbound symbols
+    are omitted from both totals, so identify them next to the comparison.
   - Deterministic ERC (`src/eda/erc.js`) checks `output_conflict` (e.g. TX↔TX),
     `input_undriven` (e.g. RX↔RX), `missing_power`, `pin_map_mismatch` (symbol
     pins vs bound footprint pads and part-to-symbol compatibility),

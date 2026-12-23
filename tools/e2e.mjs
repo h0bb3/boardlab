@@ -3,7 +3,7 @@
 // Real headless Chrome E2E verification for BoardLab (Steps 1 & 2):
 //   - Desktop (1440x900) & Mobile (390x844) layout, overflow, mouse and touch gestures
 //   - Step 2 Zigbee 3.0 USB Dongle end-to-end flow:
-//       Requirements & Blocks -> Parts (read-only LCSC/JLC + live USB-C <-> USB-A swap)
+//       Requirements & Blocks -> Parts (batch estimates + live USB-C <-> USB-A swap)
 //       -> Schematic + real ERC (TX<->TX + RX<->RX) -> 1-step undoable fix (Undo + Redo verified)
 //       -> Compile to KiCad 9 PCB (with RF keepout) -> local WASM autoroute (0 open, 0 DRC errors)
 //       -> Apply -> RS-274X Gerbers + Excellon drill
@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { estimateProjectCost } from '../src/eda/library.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -216,6 +217,21 @@ class CdpSession {
     throw new Error(`Timed out waiting for: ${expr}`);
   }
 
+  async press(sessionId, key, code, windowsVirtualKeyCode, text = '') {
+    const params = { key, code, windowsVirtualKeyCode };
+    await this.send('Input.dispatchKeyEvent', { type: 'keyDown', ...params, text }, sessionId);
+    await this.send('Input.dispatchKeyEvent', { type: 'keyUp', ...params }, sessionId);
+  }
+
+  async tap(sessionId, element) {
+    const point = await this.evalJs(sessionId, `(() => {
+      const r = ${element}.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await this.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] }, sessionId);
+    await this.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, sessionId);
+  }
+
   async shot(sessionId, outDir, name) {
     if (!outDir) return;
     fs.mkdirSync(outDir, { recursive: true });
@@ -368,11 +384,6 @@ async function checkBom(cdp, sessionId, shotDir, mobile, mode) {
       bom: document.getElementById('bom-list').innerText,
     };
   })()`);
-  const press = async (key, code, windowsVirtualKeyCode, text = '') => {
-    const params = { key, code, windowsVirtualKeyCode };
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', ...params, text }, sessionId);
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...params }, sessionId);
-  };
 
   async function checkCentre(ref, expectedMode, grid) {
     const { selection, view, view_mode } = await js(`boardlab.run('get_selection').then(r => r.result)`);
@@ -411,19 +422,14 @@ async function checkBom(cdp, sessionId, shotDir, mobile, mode) {
   await js(`${refButton('R1')}.scrollIntoView({block: 'center'})`);
   for (const ref of ['R1', 'R2']) {
     if (mobile) {
-      const point = await js(`(() => {
-        const r = ${refButton(ref)}.getBoundingClientRect();
-        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-      })()`);
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] }, sessionId);
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, sessionId);
+      await cdp.tap(sessionId, refButton(ref));
     } else {
       if (ref === 'R1') {
         await js(`${refButton(ref)}.focus()`);
-        await press('Enter', 'Enter', 13, '\r');
+        await cdp.press(sessionId, 'Enter', 'Enter', 13, '\r');
       } else {
-        await press('Tab', 'Tab', 9);
-        await press(' ', 'Space', 32, ' ');
+        await cdp.press(sessionId, 'Tab', 'Tab', 9);
+        await cdp.press(sessionId, ' ', 'Space', 32, ' ');
       }
       assert.equal(await js('document.activeElement.dataset.bomRef'), ref);
     }
@@ -456,6 +462,115 @@ async function checkBom(cdp, sessionId, shotDir, mobile, mode) {
     document.querySelector('[data-mode="${mode === 'pcb' ? 'pcb' : 'blocks'}"]').click();
     document.querySelector('[data-tab="designer"]').click()`);
   console.log(`  BOM → ${mode}: R1 and R2 centred via ${mobile ? 'touch' : 'keyboard'}, costs and history intact`);
+}
+
+/** Compare every batch to the local estimator, including the selected BOM and the undo stack. */
+async function checkCosts(cdp, sessionId, shotDir, mobile) {
+  const js = (expr) => cdp.evalJs(sessionId, expr);
+  const device = mobile ? 'mobile' : 'desktop';
+  const button = qty => `document.querySelector('[data-qty="${qty}"]')`;
+  const showCosts = () => js("document.getElementById('cost-heading').closest('.section-card').scrollIntoView()");
+  const usd = n => `$${n.toFixed(2)}`;
+
+  async function check(usb, qty, cursor, revisions, unpriced = []) {
+    const actual = await js(`(() => {
+      const s = boardlab.state();
+      const all = selector => [...document.querySelectorAll(selector)];
+      const warning = document.getElementById('cost-unpriced');
+      return {
+        project: s.history[s.cursor].project,
+        history: [s.cursor, s.history.map(r => r.revision)],
+        qty: s.costQty,
+        rows: all('.qty-group tr').map(row => [
+          ...[...row.cells].map(cell => cell.innerText),
+          row.getAttribute('aria-current'), row.querySelector('button').getAttribute('aria-pressed'),
+        ]),
+        kpis: all('#cost-summary-strip .kpi').map(k => [k.firstElementChild.innerText, k.lastElementChild.innerText]),
+        bom: all('#bom-list .bom-row').map(row => [
+          [...row.querySelectorAll('[data-bom-ref]')].map(btn => btn.innerText),
+          row.querySelector('.bom-details > span').innerText,
+          row.querySelector('.bom-cost > strong').innerText,
+        ]),
+        warning: warning.checkVisibility() ? warning.innerText : '',
+        disclaimer: document.getElementById('cost-disclaimer').innerText,
+        overflow: all('html, #tab-parts, #parts-project-content, #tab-parts .section-card, .cost-comparison, #cost-summary-strip, .bom-row')
+          .filter(el => el.scrollWidth > el.clientWidth).map(el => el.id || el.className || el.tagName),
+      };
+    })()`);
+    assert.deepEqual(actual.history, [cursor, revisions], 'Quantity must preserve undo and redo');
+    assert.equal(actual.project.requirements.usb_connector.value, usb);
+    assert.equal(actual.qty, qty);
+    assert.deepEqual(actual.overflow, [], `${device} horizontal overflow at ${qty}×`);
+    const estimates = [3, 5, 10, 25].map(n => estimateProjectCost(actual.project, n));
+    assert.equal(estimates[0].pcb_bare_batch_usd, 2, '3 boards incur the full 5-board PCB minimum');
+    assert.equal(estimates[0].pcb_bare_per_board_usd, 0.67);
+    assert.deepEqual(actual.rows, estimates.map(c => [
+      `${c.quantity}×`, usd(c.total_per_board_usd), usd(c.total_batch_usd),
+      String(c.quantity === qty), String(c.quantity === qty),
+    ]));
+    const cost = estimates.find(c => c.quantity === qty);
+    assert.deepEqual(actual.kpis, [
+      [usd(cost.bom_per_board_usd), 'BOM / board'], [usd(cost.pcb_bare_batch_usd), `PCB (${qty}×)`],
+      [usd(cost.total_batch_usd), 'Est. batch'], [`${cost.basic_part_lines}/${cost.extended_part_lines}`, 'Basic/Ext'],
+    ]);
+    assert.deepEqual(actual.bom, cost.bom_lines.map(line => [
+      line.refs, `${line.jlc_type} · ${line.total_qty} pcs @ $${line.unit_usd.toFixed(3)}`, usd(line.batch_usd),
+    ]));
+    assert.equal(actual.disclaimer, `${cost.extended_feeder_note} ${cost.cost_disclaimer}`);
+    assert.deepEqual(cost.unbound_refs, unpriced);
+    if (unpriced.length) assert.ok(actual.warning.includes(unpriced.join(', ')), 'Identify all unpriced parts');
+    else assert.equal(actual.warning, '');
+  }
+
+  async function choose(qty) {
+    await showCosts();
+    if (mobile) {
+      // Both the quantity button and the price cells are touch targets.
+      await cdp.tap(sessionId, qty === 10 ? `${button(qty)}.closest('tr').cells[2]` : button(qty));
+    } else {
+      if (qty === 25) {
+        await cdp.press(sessionId, 'Tab', 'Tab', 9);
+        await cdp.press(sessionId, ' ', 'Space', 32, ' ');
+      } else {
+        await js(`${button(qty)}.focus()`);
+        await cdp.press(sessionId, 'Enter', 'Enter', 13, '\r');
+      }
+      assert.equal(await js('document.activeElement.dataset.qty'), String(qty));
+    }
+    await cdp.waitFor(sessionId, `boardlab.state().costQty === ${qty}`, 3000);
+  }
+
+  await check('USB-C', 5, 0, [1]);
+  await choose(3);
+  await check('USB-C', 3, 0, [1]);
+  await cdp.shot(sessionId, shotDir, `${device}-costs-usbc.png`);
+  await js("document.getElementById('swap-usba-btn').click()");
+  await cdp.waitFor(sessionId, 'boardlab.state().cursor === 1', 5000);
+  await check('USB-A', 3, 1, [1, 2]);
+  assert.equal(await js('boardlab.state().history[1].project.schematic.symbols.length'), 10, 'USB-A removes R1 & R2');
+  assert.match(await js('boardlab.state().lastImpact.summary'), /C46411/);
+  await choose(10);
+  await check('USB-A', 10, 1, [1, 2]);
+  await cdp.shot(sessionId, shotDir, `${device}-02-parts-usba-swap.png`);
+  await js("document.getElementById('undo-btn').click()");
+  await cdp.waitFor(sessionId, 'boardlab.state().cursor === 0', 5000);
+  await check('USB-C', 10, 0, [1, 2]);
+  await choose(25);
+  await check('USB-C', 25, 0, [1, 2]);
+  await choose(5);
+  await check('USB-C', 5, 0, [1, 2]);
+
+  for (const ref of ['R90', 'R91']) {
+    assert.ok(await js(`boardlab.run('add_symbol', { ref: '${ref}', symbol_id: 'resistor' }).then(r => r.ok)`));
+  }
+  await showCosts();
+  await check('USB-C', 5, 2, [1, 2, 3], ['R90', 'R91']);
+  await cdp.shot(sessionId, shotDir, `${device}-costs-unpriced.png`);
+  await js("boardlab.run('undo')");
+  await check('USB-C', 5, 1, [1, 2, 3], ['R90']);
+  await js("boardlab.run('undo')");
+  await check('USB-C', 5, 0, [1, 2, 3]);
+  console.log(`  ${device} costs: 3/5/10/25×, USB swap + undo, unpriced parts, ${mobile ? 'touch' : 'keyboard'} and history passed`);
 }
 
 async function main() {
@@ -531,39 +646,8 @@ async function main() {
     await cdp.shot(sessionId, shotDir, 'desktop-01-zigbee-blocks.png');
     await checkBom(cdp, sessionId, shotDir, false, 'schematic');
 
-    // Open Parts tab & test live USB-C -> USB-A swap impact
     await cdp.evalJs(sessionId, `document.querySelector('[data-tab="parts"]').click()`);
-    await sleep(150);
-    await cdp.evalJs(sessionId, `document.getElementById('swap-usba-btn').click()`);
-    await cdp.waitFor(
-      sessionId,
-      `window.boardlab.state().history[window.boardlab.state().cursor].project.requirements.usb_connector.value === 'USB-A'`,
-      5_000
-    );
-    await sleep(180);
-    const swapInfo = await cdp.evalJs(
-      sessionId,
-      `(() => {
-        const s = window.boardlab.state();
-        return {
-          usb: s.history[s.cursor].project.requirements.usb_connector.value,
-          symbols: s.history[s.cursor].project.schematic.symbols.length,
-          impact: s.lastImpact?.summary || '',
-        };
-      })()`
-    );
-    assert.equal(swapInfo.usb, 'USB-A');
-    assert.equal(swapInfo.symbols, 10, 'Swapping to USB-A should remove R1 & R2 CC resistors');
-    assert.ok(swapInfo.impact.includes('C46411'));
-    await cdp.shot(sessionId, shotDir, 'desktop-02-parts-usba-swap.png');
-
-    // Undo USB-A swap in 1 step back to USB-C
-    await cdp.evalJs(sessionId, `document.getElementById('undo-btn').click()`);
-    await cdp.waitFor(
-      sessionId,
-      `window.boardlab.state().history[window.boardlab.state().cursor].project.requirements.usb_connector.value === 'USB-C'`,
-      5_000
-    );
+    await checkCosts(cdp, sessionId, shotDir, false);
 
     // Back to Designer tab -> Step 2: inspect Schematic & run ERC (catches TX<->TX + RX<->RX)
     await cdp.evalJs(sessionId, `document.querySelector('[data-tab="designer"]').click()`);
@@ -822,6 +906,7 @@ async function main() {
     const mobPartsOverflow = await cdp.evalJs(mobSession, `document.documentElement.scrollWidth > window.innerWidth`);
     assert.equal(mobPartsOverflow, false, 'Mobile Parts tab must have zero horizontal overflow');
     await cdp.shot(mobSession, shotDir, 'mobile-02-parts.png');
+    await checkCosts(cdp, mobSession, shotDir, true);
     await checkBom(cdp, mobSession, shotDir, true, 'schematic');
 
     // Mobile Schematic + Checks (ERC conflict)

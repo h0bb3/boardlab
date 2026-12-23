@@ -204,15 +204,34 @@
             </div>
 
             <div class="section-card">
-              <div class="card-head">
+              <div class="card-head" id="cost-heading">
                 <h3>BOM &amp; bare PCB estimate</h3>
-                <div class="qty-group" role="group" aria-label="Build quantity">
-                  <button type="button" class="mini-btn" data-qty="3" aria-pressed="false">3×</button>
-                  <button type="button" class="mini-btn" data-qty="5" aria-pressed="true">5×</button>
-                  <button type="button" class="mini-btn" data-qty="10" aria-pressed="false">10×</button>
-                  <button type="button" class="mini-btn" data-qty="25" aria-pressed="false">25×</button>
-                </div>
+                <span class="pill-ro">USD</span>
               </div>
+              <div id="cost-unpriced" class="status-box warn" role="status" hidden></div>
+              <table class="cost-comparison" aria-labelledby="cost-heading">
+                <thead>
+                  <tr><th scope="col">Boards</th><th scope="col">Per board</th><th scope="col">Batch total</th></tr>
+                </thead>
+                <tbody class="qty-group">
+                  <tr>
+                    <th scope="row"><button type="button" class="mini-btn" data-qty="3" aria-pressed="false">3×</button></th>
+                    <td></td><td></td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><button type="button" class="mini-btn" data-qty="5" aria-pressed="true">5×</button></th>
+                    <td></td><td></td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><button type="button" class="mini-btn" data-qty="10" aria-pressed="false">10×</button></th>
+                    <td></td><td></td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><button type="button" class="mini-btn" data-qty="25" aria-pressed="false">25×</button></th>
+                    <td></td><td></td>
+                  </tr>
+                </tbody>
+              </table>
               <div id="cost-summary-strip" class="kpi-strip"></div>
               <div id="bom-list" class="bom-list"></div>
               <p id="cost-disclaimer" class="hint" style="margin-top:8px;margin-bottom:0"></p>

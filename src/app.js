@@ -17,6 +17,7 @@ import { createBoard2D } from './view/board2d.js';
 import { createSchematic2D, symbolSelection } from './view/schematic2d.js';
 
 const $ = (id) => document.getElementById(id);
+const quantityButtons = document.querySelectorAll('.qty-group [data-qty]');
 
 function escapeHtml(s) {
   return String(s ?? '')
@@ -449,7 +450,7 @@ function locatePart(ref) {
   }
 }
 
-function renderPartsTab(proj, s) {
+function renderPartsTab(proj, s, cost) {
   const emptyCard = $('parts-empty-card');
   const content = $('parts-project-content');
   if (!proj) {
@@ -525,11 +526,25 @@ function renderPartsTab(proj, s) {
         .join('')
     : '<p class="hint">No matching catalog entries.</p>';
 
-  // Quantity buttons & BOM cost breakdown
-  document.querySelectorAll('[data-qty]').forEach((btn) => {
-    btn.setAttribute('aria-pressed', String(Number(btn.dataset.qty) === s.costQty));
-  });
-  const cost = estimateProjectCost(proj, s.costQty);
+  for (const btn of quantityButtons) {
+    const qty = Number(btn.dataset.qty);
+    const selected = qty === cost.quantity;
+    const estimate = selected ? cost : estimateProjectCost(proj, qty);
+    const row = btn.closest('tr');
+    const unit = `$${estimate.total_per_board_usd.toFixed(2)}`;
+    const batch = `$${estimate.total_batch_usd.toFixed(2)}`;
+    btn.setAttribute('aria-pressed', String(selected));
+    btn.setAttribute('aria-description', `${unit} per board, ${batch} total`);
+    row.setAttribute('aria-current', String(selected));
+    row.cells[1].textContent = unit;
+    row.cells[2].textContent = batch;
+  }
+  const warning = $('cost-unpriced');
+  const missing = cost.unbound_refs.join(', ');
+  const message = missing ? `No price for ${missing}. Totals omit unpriced parts.` : '';
+  warning.hidden = !missing;
+  if (warning.textContent !== message) warning.textContent = message;
+
   $('cost-summary-strip').innerHTML =
     `<div class="kpi"><strong>$${cost.bom_per_board_usd.toFixed(2)}</strong><span>BOM / board</span></div>` +
     `<div class="kpi"><strong>$${cost.pcb_bare_batch_usd.toFixed(2)}</strong><span>PCB (${cost.quantity}×)</span></div>` +
@@ -645,6 +660,7 @@ function renderAll() {
   }
 
   // KPI strip in Designer tab (adapts smoothly to Blocks/Schematic vs PCB!)
+  const cost = proj && estimateProjectCost(proj, s.costQty);
   if (isPcbMode && act) {
     const st = act.inspect.stats;
     $('board-kpi-strip').innerHTML =
@@ -653,13 +669,12 @@ function renderAll() {
       `<div class="kpi"><strong>${Math.round(st.total_length_mm)}</strong><span>mm copper</span></div>` +
       `<div class="kpi"><strong>${act.drc.error_count}/${act.drc.warning_count}</strong><span>DRC e/w</span></div>`;
   } else if (proj) {
-    const cost5 = estimateProjectCost(proj, s.costQty);
     const erc = proj.erc || { error_count: 0, warning_count: 0 };
     $('board-kpi-strip').innerHTML =
       `<div class="kpi"><strong>${proj.schematic.symbols.length}</strong><span>Parts</span></div>` +
       `<div class="kpi"><strong>${proj.schematic.nets.length}</strong><span>Nets</span></div>` +
       `<div class="kpi"><strong>${erc.error_count}/${erc.warning_count}</strong><span>ERC e/w</span></div>` +
-      `<div class="kpi"><strong>$${cost5.bom_per_board_usd.toFixed(2)}</strong><span>BOM/ea</span></div>`;
+      `<div class="kpi"><strong>$${cost.bom_per_board_usd.toFixed(2)}</strong><span>BOM/ea</span></div>`;
   } else {
     $('board-kpi-strip').innerHTML = '';
   }
@@ -709,7 +724,7 @@ function renderAll() {
   gBtn.disabled = s.busy || aiRunning;
 
   // Parts tab
-  renderPartsTab(proj, s);
+  renderPartsTab(proj, s, cost);
 
   // Checks tab (ERC + DRC unified)
   const erc = proj?.erc || null;
@@ -1215,8 +1230,8 @@ $('catalog-list').addEventListener('click', async (e) => {
   }
 });
 
-document.querySelectorAll('[data-qty]').forEach((btn) => {
-  btn.addEventListener('click', () => {
+quantityButtons.forEach((btn) => {
+  btn.closest('tr').addEventListener('click', () => {
     store.setCostQty(Number(btn.dataset.qty));
   });
 });
