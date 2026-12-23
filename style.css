@@ -1161,6 +1161,7 @@ code {
 
 .bom-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -1171,15 +1172,54 @@ code {
   font-size: 12px;
 }
 
-.bom-row-left {
+.bom-refs {
+  display: flex;
+  min-width: 78px;
+  max-width: 100%;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bom-refs button {
+  flex: 1 0 auto;
+  min-width: 36px;
+  max-width: 100%;
+  padding: 4px;
+  overflow-wrap: anywhere;
+  color: var(--accent);
+  background: var(--soft);
+  font-weight: 700;
+}
+
+.bom-refs button[aria-current='true'] {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.bom-cost {
+  display: flex;
+  flex: 1 1 205px;
+  align-items: center;
+  gap: 8px;
+}
+
+.bom-details {
+  flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
+  overflow-wrap: anywhere;
+  gap: 2px;
 }
 
-.bom-row-left span {
+.bom-details span {
   font-size: 11px;
   color: var(--muted);
+}
+
+.bom-details .mono {
+  white-space: nowrap;
 }
 
 #erc-section {

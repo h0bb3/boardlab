@@ -49,6 +49,13 @@ non-obvious facts here in the same commit as the work.
   a drag without a jump. Treat cancellation and capture loss as contact
   removal only. Browsers can send `lostpointercapture` for a pointer already
   removed by `pointerup` or `pointercancel`.
+- **BOM navigation** identifies the symbol by reference, even on the PCB.
+  Keep `kind: 'symbol'` so the Designer can resolve "this" to the component
+  and its nets. `location` is the schematic symbol centre in grid units.
+  Only when viewing a current PCB, take `point_mm` from the active inspection
+  (including a routing preview). Its Y axis is opposite to the schematic
+  project's KiCad `placement_mm`. Fall back to the schematic for a stale or
+  missing placement. Locating a part must preserve undo and redo history.
 - **Honest chat modes & optional browser-direct AI (`src/ai/`):**
   - When neither an external MCP agent nor Browser AI is active, the Designer
     panel clearly identifies itself as **`Demo · local commands`** (regex

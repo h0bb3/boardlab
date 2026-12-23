@@ -383,7 +383,22 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
         if (!comp.ref_des) continue;
         const [cx, cy] = proj(comp.x_mm, comp.y_mm);
         if (cx < -30 || cx > w + 30 || cy < -20 || cy > h + 20) continue;
-        g.fillText(comp.ref_des, cx, cy);
+        // Keep the target legible over airwires and when its pads are hidden.
+        if (hlComp === comp.ref_des) {
+          const width = g.measureText(comp.ref_des).width + 6;
+          g.beginPath();
+          g.roundRect(cx - width / 2, cy - 8, width, 16, 3);
+          g.fillStyle = pal.highlight;
+          g.fill();
+          g.strokeStyle = pal.boardFill;
+          g.lineWidth = 1.5;
+          g.stroke();
+          g.fillStyle = pal.boardFill;
+          g.fillText(comp.ref_des, cx, cy);
+          g.fillStyle = pal.label;
+        } else {
+          g.fillText(comp.ref_des, cx, cy);
+        }
       }
     }
 

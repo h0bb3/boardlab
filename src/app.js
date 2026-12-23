@@ -14,7 +14,7 @@ import { estimateProjectCost, searchParts } from './eda/library.js';
 import { createRouterClient } from './router/client.js';
 import { toggleTheme } from './theme.js';
 import { createBoard2D } from './view/board2d.js';
-import { createSchematic2D } from './view/schematic2d.js';
+import { createSchematic2D, symbolSelection } from './view/schematic2d.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -34,6 +34,7 @@ const routerClient = createRouterClient();
 let activeTab = 'designer';
 let partQuery = '';
 let partCategory = '';
+let renderedBom = '';
 let toastTimer = null;
 let activityTimer = null;
 
@@ -400,12 +401,61 @@ function renderBridgeState(b = bridge.state()) {
   }
 }
 
+function renderBom(lines, selection) {
+  const list = $('bom-list');
+  const html = lines.map((line) => {
+    const buttons = line.refs.map((ref) => {
+      const name = escapeHtml(ref);
+      return `<button type="button" class="mono" data-bom-ref="${name}" aria-label="Locate ${name}" title="Locate ${name}">${name}</button>`;
+    }).join('');
+    return (
+      `<div class="bom-row"><div class="bom-refs">${buttons}</div>` +
+      `<div class="bom-cost"><div class="bom-details"><strong>${escapeHtml(line.mpn)} <span class="mono">(${escapeHtml(line.lcsc)})</span></strong>` +
+      `<span>${escapeHtml(line.jlc_type)} · ${line.total_qty} pcs @ $${line.unit_usd.toFixed(3)}</span></div>` +
+      `<strong class="mono">$${line.batch_usd.toFixed(2)}</strong></div></div>`
+    );
+  }).join('');
+  // Store notifications also redraw Parts. Keep the focused button in the tab order.
+  if (html !== renderedBom) {
+    list.innerHTML = html;
+    renderedBom = html;
+  }
+  for (const btn of list.querySelectorAll('[data-bom-ref]')) {
+    btn.setAttribute('aria-current', String(btn.dataset.bomRef === selection?.ref));
+  }
+}
+
+function locatePart(ref) {
+  const proj = store.currentProject();
+  const sym = proj?.schematic.symbols.find((s) => s.ref === ref);
+  if (!sym) return;
+  const component = store.state.viewMode === 'pcb' && !proj.stale?.pcb
+    ? store.active()?.inspect.components?.find((c) => c.ref_des === ref)
+    : null;
+  const selection = symbolSelection(sym);
+  if (component) selection.point_mm = [component.x_mm, component.y_mm];
+  store.setSelection(selection, {
+    mode: component ? 'pcb' : 'schematic',
+    highlight_component: ref,
+    highlight_net: '',
+    focus_issue: '',
+  });
+  commands.syncCanvases();
+  if (component) {
+    board2d.focusPoint(...selection.point_mm, 3.2);
+  } else {
+    // At 12 px per grid unit, pin warnings leave the reference readable on a phone.
+    schematic2d.focusPoint(...selection.location, 2.8, 12);
+  }
+}
+
 function renderPartsTab(proj, s) {
   const emptyCard = $('parts-empty-card');
   const content = $('parts-project-content');
   if (!proj) {
     emptyCard.hidden = false;
     content.hidden = true;
+    renderBom([], null);
     return;
   }
   emptyCard.hidden = true;
@@ -486,16 +536,7 @@ function renderPartsTab(proj, s) {
     `<div class="kpi"><strong>$${cost.total_batch_usd.toFixed(2)}</strong><span>Est. batch</span></div>` +
     `<div class="kpi"><strong>${cost.basic_part_lines}/${cost.extended_part_lines}</strong><span>Basic/Ext</span></div>`;
 
-  $('bom-list').innerHTML = cost.bom_lines
-    .map(
-      (line) =>
-        `<div class="bom-row"><div class="bom-row-left"><strong>${escapeHtml(
-          line.refs.join(', ')
-        )} · ${escapeHtml(line.mpn)} <span class="mono">(${escapeHtml(line.lcsc)})</span></strong>` +
-        `<span>${escapeHtml(line.jlc_type)} · ${line.total_qty} pcs @ $${line.unit_usd.toFixed(3)}</span></div>` +
-        `<strong class="mono">$${line.batch_usd.toFixed(2)}</strong></div>`
-    )
-    .join('');
+  renderBom(cost.bom_lines, s.selection);
 
   $('cost-disclaimer').textContent = `${cost.extended_feeder_note} ${cost.cost_disclaimer}`;
 }
@@ -1141,6 +1182,10 @@ $('chat-form').addEventListener('submit', (e) => {
 $('start-zigbee-btn').addEventListener('click', () => designer.stepStartZigbee());
 $('swap-usbc-btn').addEventListener('click', () => designer.stepSwapUsb('USB-C'));
 $('swap-usba-btn').addEventListener('click', () => designer.stepSwapUsb('USB-A'));
+$('bom-list').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-bom-ref]');
+  if (btn) locatePart(btn.dataset.bomRef);
+});
 
 $('part-search-input').addEventListener('input', (e) => {
   partQuery = e.target.value;

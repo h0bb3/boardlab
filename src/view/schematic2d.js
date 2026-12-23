@@ -82,6 +82,19 @@ function roundRectPath(g, x, y, w, h, r) {
   g.closePath();
 }
 
+// A BOM lookup selects the same object as a tap, at the symbol's centre.
+export function symbolSelection(sym, location) {
+  const def = getSymbol(sym.symbol_id);
+  const part = getPart(sym.part_id);
+  return {
+    kind: 'symbol',
+    ref: sym.ref,
+    part_id: sym.part_id,
+    label: `${sym.ref} · ${sym.value}${part ? ` (${part.lcsc})` : ''}`,
+    location: location ?? [sym.x + def.width / 2, sym.y + def.height / 2],
+  };
+}
+
 export function createSchematic2D(canvas, { onSelect = () => {}, onHover = () => {} } = {}) {
   const ctx = canvas.getContext('2d');
   let project = null;
@@ -158,12 +171,12 @@ export function createSchematic2D(canvas, { onSelect = () => {}, onHover = () =>
     draw();
   }
 
-  function focusPoint(gx, gy, zoomFactor = 1.6) {
+  function focusPoint(gx, gy, zoomFactor = 1.6, minScale = cam.minScale) {
     const b = boundsFor(project, mode);
     const fitScale = Math.min((cssW * 0.84) / Math.max(20, b.maxX - b.minX), (cssH * 0.84) / Math.max(15, b.maxY - b.minY));
     cam.cx = gx;
     cam.cy = gy;
-    cam.scale = Math.max(cam.minScale, Math.min(cam.maxScale, fitScale * zoomFactor));
+    cam.scale = Math.min(cam.maxScale, Math.max(minScale, fitScale * zoomFactor));
     draw();
   }
 
@@ -682,14 +695,7 @@ export function createSchematic2D(canvas, { onSelect = () => {}, onHover = () =>
       const def = getSymbol(sym.symbol_id);
       if (!def) continue;
       if (gx >= sym.x - 1 && gx <= sym.x + def.width + 1 && gy >= sym.y - 1 && gy <= sym.y + def.height + 1) {
-        const part = getPart(sym.part_id);
-        return {
-          kind: 'symbol',
-          ref: sym.ref,
-          part_id: sym.part_id,
-          label: `${sym.ref} · ${sym.value}${part ? ` (${part.lcsc})` : ''}`,
-          location: [gx, gy],
-        };
+        return symbolSelection(sym, [gx, gy]);
       }
     }
     return null;

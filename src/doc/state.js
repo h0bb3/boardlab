@@ -160,6 +160,12 @@ export function createStore() {
     state.proposal = null;
     state.fabCache = null;
     state.selectedIssueDetail = null;
+    // A requirement swap can remove a symbol or bind a new part to its reference.
+    const sel = state.selection;
+    if (sel?.kind === 'symbol') {
+      const sym = nextEntry.project?.schematic.symbols.find((s) => s.ref === sel.ref);
+      if (!sym || sym.part_id !== sel.part_id || (sel.point_mm && nextEntry.project.stale?.pcb)) clearSelection();
+    }
     if (impact !== null) state.lastImpact = impact;
     if (viewMode) state.viewMode = viewMode;
     notify();
@@ -219,6 +225,11 @@ export function createStore() {
     return had;
   }
 
+  function clearSelection() {
+    if (state.selection?.ref === state.view.highlight_component) state.view.highlight_component = '';
+    state.selection = null;
+  }
+
   function undo() {
     if (state.cursor <= 0) throw new Error('Nothing to undo.');
     state.cursor -= 1;
@@ -226,7 +237,7 @@ export function createStore() {
     state.fabCache = null;
     state.selectedIssueDetail = null;
     state.lastImpact = null;
-    state.selection = null;
+    clearSelection();
     state.view.focus_issue = '';
     const rev = currentRev();
     if (state.viewMode === 'pcb' && !rev?.board && rev?.project) {
@@ -243,7 +254,7 @@ export function createStore() {
     state.fabCache = null;
     state.selectedIssueDetail = null;
     state.lastImpact = null;
-    state.selection = null;
+    clearSelection();
     state.view.focus_issue = '';
     notify();
     return currentRev();
@@ -264,9 +275,10 @@ export function createStore() {
     notify();
   }
 
-  function setSelection(sel) {
+  function setSelection(sel, viewPatch = {}) {
+    clearSelection();
     state.selection = sel;
-    notify();
+    setView(viewPatch);
   }
 
   function setBusy(busy, label = '') {
