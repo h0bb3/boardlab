@@ -117,6 +117,16 @@ non-obvious facts here in the same commit as the work.
   at the same value. Redraw on data changes and actual size or pixel ratio
   changes. Treat inspections as immutable and key drawing indexes by object
   identity. A preview and the approved board may share a design name.
+- **Designer chat scrolling (`#chat-log`)** reconciles `<article data-msg-id>`
+  nodes in place so open `.msg-trace` disclosures and keyboard focus survive
+  streaming updates and full `renderAll()` redraws. Follow new text and
+  messages only while already near the bottom (`16 px` slop); detect upward
+  scrolls even before the async `scroll` event fires. When scrolled up,
+  anchor on the first visible surviving `data-msg-id` and its top offset
+  (including across 120-message ring-buffer eviction and tab switches), disable
+  browser `overflow-anchor` on `#chat-log`, and show the floating
+  `Jump to latest` pill (`#chat-jump-btn`, hidden on short chats or at bottom)
+  only when new or updated replies arrive below the viewport.
 - **Open connections in Route** belong to the PCB being viewed. Read
   `store.active('active').inspect.nets` even during a preview. The board in
   `get_board_state` is the approved revision. Hiding Airwires or copper

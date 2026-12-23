@@ -135,7 +135,12 @@
             </div>
           </div>
           <div id="board-kpi-strip" class="kpi-strip"></div>
-          <div id="chat-log" class="chat-log" aria-live="polite"></div>
+          <div class="chat-log-wrap">
+            <div id="chat-log" class="chat-log" aria-live="polite" tabindex="-1"></div>
+            <button type="button" id="chat-jump-btn" class="chat-jump-btn" hidden>
+              <span aria-hidden="true">↓</span> Jump to latest
+            </button>
+          </div>
           <div class="designer-footer">
             <div class="guided-row">
               <button type="button" id="guided-next-btn" class="btn-primary guided-btn">Start guided demo →</button>

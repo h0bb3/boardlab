@@ -61,6 +61,9 @@ function sleep(ms) {
 async function startMockOpenAiServer() {
   const seen = [];
   let slowStream = false;
+  let controlledStream = false;
+  let activeStream = null;
+  let streamWaiters = [];
 
   const server = http.createServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -80,6 +83,40 @@ async function startMockOpenAiServer() {
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache');
+
+    if (controlledStream) {
+      res.write('data: {"choices":[{"delta":{"content":"Inspecting schematic nets...\\n"}}]}\n\n');
+      const ctrl = {
+        closed: false,
+        push(text) {
+          if (!this.closed && !res.writableEnded) {
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`);
+          }
+        },
+        finish(text = '') {
+          if (!this.closed && !res.writableEnded) {
+            if (text) {
+              res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: 'stop' }] })}\n\n`);
+            } else {
+              res.write('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n');
+            }
+            res.write('data: [DONE]\n\n');
+            res.end();
+          }
+          this.closed = true;
+          if (activeStream === this) activeStream = null;
+        },
+      };
+      activeStream = ctrl;
+      req.on('close', () => {
+        ctrl.closed = true;
+        if (activeStream === ctrl) activeStream = null;
+      });
+      const waiters = streamWaiters;
+      streamWaiters = [];
+      for (const resolve of waiters) resolve(ctrl);
+      return;
+    }
 
     if (slowStream) {
       res.write('data: {"choices":[{"delta":{"content":"Inspecting layout slowly..."}}]}\n\n');
@@ -122,7 +159,25 @@ async function startMockOpenAiServer() {
     setSlow(flag) {
       slowStream = Boolean(flag);
     },
+    setControlled(flag) {
+      controlledStream = Boolean(flag);
+    },
+    waitForStream(timeoutMs = 8000) {
+      if (activeStream && !activeStream.closed) return Promise.resolve(activeStream);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          streamWaiters = streamWaiters.filter((fn) => fn !== onReady);
+          reject(new Error('Timed out waiting for controlled mock AI stream'));
+        }, timeoutMs);
+        const onReady = (ctrl) => {
+          clearTimeout(timer);
+          resolve(ctrl);
+        };
+        streamWaiters.push(onReady);
+      });
+    },
     close() {
+      if (activeStream) activeStream.finish();
       return new Promise((resolve) => server.close(resolve));
     },
   };
@@ -1403,20 +1458,28 @@ async function main() {
       );
       await sleep(180);
 
-      // Verify initial honest Demo state (no MCP, no BYOK)
+      // Verify initial honest Demo state (no MCP, no BYOK) and short chat hides Jump to latest
       const initMode = await cdp.evalJs(
         aiSession,
-        `({
-          title: document.getElementById('chat-mode-title')?.textContent?.trim(),
-          mcpVisible: !document.getElementById('mode-mcp-btn').hidden,
-          aiVisible: !document.getElementById('mode-ai-btn').hidden,
-          ercErrors: window.boardlab.state().history[0].project.erc.error_count,
-        })`
+        `(() => {
+          const log = document.getElementById('chat-log');
+          const jump = document.getElementById('chat-jump-btn');
+          return {
+            title: document.getElementById('chat-mode-title')?.textContent?.trim(),
+            mcpVisible: !document.getElementById('mode-mcp-btn').hidden,
+            aiVisible: !document.getElementById('mode-ai-btn').hidden,
+            ercErrors: window.boardlab.state().history[0].project.erc.error_count,
+            shortChat: log.scrollHeight <= log.clientHeight + 2,
+            jumpHidden: jump.hidden,
+          };
+        })()`
       );
       assert.equal(initMode.title, 'Demo · local commands');
       assert.equal(initMode.mcpVisible, true);
       assert.equal(initMode.aiVisible, true);
       assert.equal(initMode.ercErrors, 2);
+      assert.equal(initMode.shortChat, true, 'Initial Zigbee chat should fit without scrolling on desktop');
+      assert.equal(initMode.jumpHidden, true, 'Short chat must hide Jump to latest');
 
       // Open Browser AI settings modal, configure local OpenAI-compatible mock endpoint (sessionStorage default)
       const testToken = 'boardlab-e2e-mock-token-999';
@@ -1480,8 +1543,175 @@ async function main() {
       assert.equal(mockAi.seen[0].auth, `Bearer ${testToken}`);
       await cdp.shot(aiSession, shotDir, 'desktop-08-byok-streamed-tool-call.png');
 
-      // Test Stop button cancelling a slow streaming request cleanly
-      mockAi.setSlow(true);
+      // Fill the chat log with real demo commands (USB-A/USB-C swaps) so #chat-log overflows
+      for (const btnId of ['swap-usba-btn', 'swap-usbc-btn', 'swap-usba-btn', 'swap-usbc-btn']) {
+        const beforeCount = await cdp.evalJs(aiSession, `window.boardlab.state().messages.length`);
+        await cdp.evalJs(aiSession, `document.getElementById(${JSON.stringify(btnId)}).click()`);
+        await cdp.waitFor(aiSession, `window.boardlab.state().messages.length >= ${beforeCount + 2}`, 5_000);
+      }
+      const filled = await cdp.evalJs(
+        aiSession,
+        `(() => {
+          const log = document.getElementById('chat-log');
+          return {
+            overflow: log.scrollHeight - log.clientHeight,
+            nearBottom: log.scrollHeight - log.clientHeight - log.scrollTop <= 16,
+            jumpHidden: document.getElementById('chat-jump-btn').hidden,
+          };
+        })()`
+      );
+      assert.ok(filled.overflow > 250, `Expected overflowing chat log, got overflow ${filled.overflow}px`);
+      assert.equal(filled.nearBottom, true, 'Auto-follow should keep filled chat at bottom');
+      assert.equal(filled.jumpHidden, true, 'At bottom of filled chat, Jump to latest must stay hidden');
+
+      // Controlled local streaming: preserve reading position, open .msg-trace, and keyboard focus
+      mockAi.setControlled(true);
+      const stream1Promise = mockAi.waitForStream();
+      await cdp.evalJs(
+        aiSession,
+        `(() => {
+          const inp = document.getElementById('chat-input');
+          inp.value = 'Review power rails and antenna keepout.';
+          document.getElementById('chat-form').requestSubmit();
+        })()`
+      );
+      const stream1 = await stream1Promise;
+      await cdp.waitFor(
+        aiSession,
+        `window.boardlab.ai().running && document.getElementById('chat-log').textContent.includes('Inspecting schematic nets...')`,
+        8_000
+      );
+
+      // Open an older command's trace, focus its summary, and scroll up to read it
+      const beforeScroll = await cdp.evalJs(
+        aiSession,
+        `(() => {
+          const log = document.getElementById('chat-log');
+          const older = [...log.querySelectorAll('article[data-msg-id]')].find((el) => el.querySelector('details.msg-trace'));
+          const details = older.querySelector('details.msg-trace');
+          const summary = details.querySelector('summary');
+          summary.click();
+          summary.focus();
+          log.scrollTop = Math.max(0, older.offsetTop - 10);
+          return {
+            msgId: older.dataset.msgId,
+            scrollTop: log.scrollTop,
+            offsetTop: older.getBoundingClientRect().top - log.getBoundingClientRect().top,
+            traceOpen: details.open,
+            summaryFocused: document.activeElement === summary,
+          };
+        })()`
+      );
+      await sleep(80);
+      assert.equal(beforeScroll.traceOpen, true);
+      assert.equal(beforeScroll.summaryFocused, true);
+
+      const readScrollState = (msgId) =>
+        cdp.evalJs(
+          aiSession,
+          `(() => {
+            const log = document.getElementById('chat-log');
+            const jump = document.getElementById('chat-jump-btn');
+            const older = log.querySelector('[data-msg-id="${msgId}"]');
+            const details = older?.querySelector('details.msg-trace');
+            const summary = details?.querySelector('summary');
+            return {
+              scrollTop: log.scrollTop,
+              nearBottom: log.scrollHeight - log.clientHeight - log.scrollTop <= 16,
+              offsetTop: older ? older.getBoundingClientRect().top - log.getBoundingClientRect().top : null,
+              traceOpen: Boolean(details?.open),
+              summaryFocused: Boolean(summary && document.activeElement === summary),
+              jumpHidden: jump.hidden,
+              jumpText: jump.textContent.trim(),
+            };
+          })()`
+        );
+
+      // Stream text deltas while scrolled up -> reading place, open trace, and focus stay put; Jump to latest appears
+      stream1.push('Checking 3V3 LDO decoupling and thermal pad.\nDelta line 1\nDelta line 2\nDelta line 3\n');
+      await cdp.waitFor(aiSession, `document.getElementById('chat-log').textContent.includes('Delta line 3')`, 5_000);
+      const afterDelta1 = await readScrollState(beforeScroll.msgId);
+      assert.ok(Math.abs(afterDelta1.offsetTop - beforeScroll.offsetTop) <= 1.5, 'Reading anchor moved on delta 1');
+      assert.ok(Math.abs(afterDelta1.scrollTop - beforeScroll.scrollTop) <= 1.5, 'scrollTop moved on delta 1');
+      assert.equal(afterDelta1.traceOpen, true, 'Open .msg-trace collapsed on delta 1');
+      assert.equal(afterDelta1.summaryFocused, true, 'Keyboard focus lost on delta 1');
+      assert.equal(afterDelta1.jumpHidden, false, 'Jump to latest must appear when stream updates offscreen');
+      assert.ok(afterDelta1.jumpText.includes('Jump to latest'));
+
+      stream1.push('Checking CC2652P RF keepout and USB CC pull-downs.\nDelta line 4\nDelta line 5\n');
+      await cdp.waitFor(aiSession, `document.getElementById('chat-log').textContent.includes('Delta line 5')`, 5_000);
+      const afterDelta2 = await readScrollState(beforeScroll.msgId);
+      assert.ok(Math.abs(afterDelta2.offsetTop - beforeScroll.offsetTop) <= 1.5, 'Reading anchor moved on delta 2');
+      assert.equal(afterDelta2.traceOpen, true, 'Open .msg-trace collapsed on delta 2');
+      assert.equal(afterDelta2.summaryFocused, true, 'Keyboard focus lost on delta 2');
+      assert.equal(afterDelta2.jumpHidden, false);
+
+      // Final stream completion triggers full renderAll() redraw -> reading place, open trace, and focus must hold
+      stream1.finish('Power rails and RF keepout verified.');
+      await cdp.waitFor(
+        aiSession,
+        `!window.boardlab.ai().running && document.getElementById('chat-log').textContent.includes('Power rails and RF keepout verified.')`,
+        8_000
+      );
+      const afterFinalRedraw = await readScrollState(beforeScroll.msgId);
+      assert.ok(Math.abs(afterFinalRedraw.offsetTop - beforeScroll.offsetTop) <= 1.5, 'Reading anchor moved on final redraw');
+      assert.ok(Math.abs(afterFinalRedraw.scrollTop - beforeScroll.scrollTop) <= 1.5, 'scrollTop moved on final redraw');
+      assert.equal(afterFinalRedraw.traceOpen, true, 'Open .msg-trace collapsed on final redraw');
+      assert.equal(afterFinalRedraw.summaryFocused, true, 'Keyboard focus lost on final redraw');
+      assert.equal(afterFinalRedraw.jumpHidden, false, 'Jump to latest must stay visible after offscreen final redraw');
+      await cdp.shot(aiSession, shotDir, 'desktop-09-chat-jump-to-latest.png');
+
+      // Clicking Jump to latest jumps back to the end and hides the button
+      await cdp.evalJs(aiSession, `document.getElementById('chat-jump-btn').click()`);
+      await sleep(80);
+      const afterJump = await readScrollState(beforeScroll.msgId);
+      assert.equal(afterJump.nearBottom, true, 'Jump to latest must scroll to bottom');
+      assert.equal(afterJump.jumpHidden, true, 'Jump to latest must hide once at bottom');
+
+      // Manual return to bottom clears Jump to latest and resumes auto-follow
+      const stream2Promise = mockAi.waitForStream();
+      await cdp.evalJs(
+        aiSession,
+        `(() => {
+          const inp = document.getElementById('chat-input');
+          inp.value = 'Summarize BOM feeder mix.';
+          document.getElementById('chat-form').requestSubmit();
+        })()`
+      );
+      const stream2 = await stream2Promise;
+      await cdp.waitFor(
+        aiSession,
+        `window.boardlab.ai().running && document.getElementById('chat-log').textContent.includes('Summarize BOM feeder mix.')`,
+        8_000
+      );
+      const stream2Start = await readScrollState(beforeScroll.msgId);
+      assert.equal(stream2Start.nearBottom, true, 'Auto-follow should resume after Jump to latest');
+      assert.equal(stream2Start.jumpHidden, true);
+
+      await cdp.evalJs(aiSession, `document.getElementById('chat-log').scrollTop = 0`);
+      await sleep(80);
+      stream2.push('Basic passives cover most BOM lines.\nManual check line 1\nManual check line 2\n');
+      await cdp.waitFor(aiSession, `document.getElementById('chat-log').textContent.includes('Manual check line 2')`, 5_000);
+      const whileScrolledUp2 = await readScrollState(beforeScroll.msgId);
+      assert.equal(whileScrolledUp2.nearBottom, false);
+      assert.equal(whileScrolledUp2.jumpHidden, false);
+
+      // Manually scroll back to bottom -> button hides and subsequent deltas auto-follow
+      await cdp.evalJs(aiSession, `(() => { const l = document.getElementById('chat-log'); l.scrollTop = l.scrollHeight; })()`);
+      await cdp.waitFor(aiSession, `document.getElementById('chat-jump-btn').hidden`, 4_000);
+      stream2.push('Extended feeders remain minimal.\nManual follow line 3\nManual follow line 4\n');
+      stream2.finish('BOM feeder summary done.');
+      await cdp.waitFor(
+        aiSession,
+        `!window.boardlab.ai().running && document.getElementById('chat-log').textContent.includes('BOM feeder summary done.')`,
+        8_000
+      );
+      const afterManualReturn = await readScrollState(beforeScroll.msgId);
+      assert.equal(afterManualReturn.nearBottom, true, 'Manual return to bottom must resume auto-follow');
+      assert.equal(afterManualReturn.jumpHidden, true);
+
+      // Stop button while scrolled up preserves reading place and open trace
+      const stream3Promise = mockAi.waitForStream();
       await cdp.evalJs(
         aiSession,
         `(() => {
@@ -1490,18 +1720,94 @@ async function main() {
           document.getElementById('chat-form').requestSubmit();
         })()`
       );
+      const stream3 = await stream3Promise;
       await cdp.waitFor(
         aiSession,
-        `window.boardlab.ai().running && !document.getElementById('chat-stop-btn').hidden && document.getElementById('chat-log').textContent.includes('Inspecting layout slowly')`,
+        `window.boardlab.ai().running && !document.getElementById('chat-stop-btn').hidden`,
         8_000
       );
+      const beforeStop = await cdp.evalJs(
+        aiSession,
+        `(() => {
+          const log = document.getElementById('chat-log');
+          const older = log.querySelector('[data-msg-id="${beforeScroll.msgId}"]');
+          log.scrollTop = Math.max(0, older.offsetTop - 10);
+          return {
+            scrollTop: log.scrollTop,
+            offsetTop: older.getBoundingClientRect().top - log.getBoundingClientRect().top,
+            traceOpen: Boolean(older.querySelector('details.msg-trace')?.open),
+          };
+        })()`
+      );
+      await sleep(80);
+      stream3.push('Inspecting layout slowly...\nSlow line 1\nSlow line 2\n');
+      await cdp.waitFor(aiSession, `document.getElementById('chat-log').textContent.includes('Slow line 2')`, 5_000);
       await cdp.evalJs(aiSession, `document.getElementById('chat-stop-btn').click()`);
       await cdp.waitFor(
         aiSession,
         `!window.boardlab.ai().running && document.getElementById('chat-stop-btn').hidden && document.getElementById('chat-log').textContent.includes('Stopped')`,
         8_000
       );
-      mockAi.setSlow(false);
+      const afterStop = await readScrollState(beforeScroll.msgId);
+      assert.ok(Math.abs(afterStop.offsetTop - beforeStop.offsetTop) <= 1.5, 'Stop must preserve reading anchor');
+      assert.equal(afterStop.traceOpen, true, 'Stop must preserve open .msg-trace');
+      assert.equal(afterStop.jumpHidden, false, 'Jump to latest stays available after Stop while scrolled up');
+
+      // Mobile (390x844) layout check for Jump to latest pill
+      await cdp.send(
+        'Emulation.setDeviceMetricsOverride',
+        { width: 390, height: 844, deviceScaleFactor: 2, mobile: true },
+        aiSession
+      );
+      await sleep(120);
+      const mobJump = await cdp.evalJs(
+        aiSession,
+        `(() => {
+          const log = document.getElementById('chat-log');
+          const jump = document.getElementById('chat-jump-btn');
+          const pane = document.querySelector('.inspector-pane');
+          const logR = log.getBoundingClientRect();
+          const jumpR = jump.getBoundingClientRect();
+          const paneR = pane.getBoundingClientRect();
+          return {
+            overflowX: document.documentElement.scrollWidth > window.innerWidth + 1 || paneR.right > window.innerWidth + 1,
+            jumpHidden: jump.hidden,
+            insideLog: jumpR.left >= logR.left - 1 && jumpR.right <= logR.right + 1 && jumpR.bottom <= logR.bottom + 1,
+          };
+        })()`
+      );
+      assert.equal(mobJump.overflowX, false, 'Mobile Jump to latest must not overflow horizontally');
+      assert.equal(mobJump.jumpHidden, false, 'Jump to latest should stay visible on mobile while scrolled up');
+      assert.equal(mobJump.insideLog, true, 'Jump to latest pill should sit cleanly inside chat viewport on mobile');
+      await cdp.shot(aiSession, shotDir, 'mobile-08-chat-jump-to-latest.png');
+
+      await cdp.evalJs(aiSession, `document.getElementById('chat-jump-btn').click()`);
+      await sleep(80);
+      const mobAfterJump = await readScrollState(beforeScroll.msgId);
+      assert.equal(mobAfterJump.nearBottom, true);
+      assert.equal(mobAfterJump.jumpHidden, true);
+
+      // Restore desktop viewport & disable controlled stream
+      await cdp.send(
+        'Emulation.setDeviceMetricsOverride',
+        { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false },
+        aiSession
+      );
+      await sleep(80);
+      mockAi.setControlled(false);
+
+      // Clear chat -> short/empty chat hides Jump to latest
+      await cdp.evalJs(aiSession, `document.getElementById('mode-ai-clear-btn').click()`);
+      await sleep(80);
+      const afterClearChat = await cdp.evalJs(
+        aiSession,
+        `({
+          count: document.getElementById('chat-log').children.length,
+          jumpHidden: document.getElementById('chat-jump-btn').hidden,
+        })`
+      );
+      assert.equal(afterClearChat.count, 0);
+      assert.equal(afterClearChat.jumpHidden, true);
 
       // Clear key via modal -> returns cleanly to Demo mode with both storages empty
       await cdp.evalJs(aiSession, `document.getElementById('mode-ai-btn').click()`);

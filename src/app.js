@@ -40,6 +40,12 @@ let renderedBom = '';
 let renderedNets;
 let renderedDrcIssues;
 let drcShown = 0;
+const CHAT_BOTTOM_SLOP = 16;
+let chatFollow = true;
+let chatHasUnread = false;
+let chatLastScrollTop = 0;
+let chatAnchor = null;
+const chatMsgSnapshots = new Map();
 let toastTimer = null;
 let activityTimer = null;
 
@@ -134,14 +140,309 @@ function buildWorkspaceSnapshot() {
   };
 }
 
+function isChatNearBottom(logEl) {
+  return logEl.scrollHeight - logEl.clientHeight - logEl.scrollTop <= CHAT_BOTTOM_SLOP;
+}
+
+function captureChatAnchor(logEl, survivingIds = null) {
+  if (!logEl || logEl.clientHeight <= 0) return null;
+  const logRect = logEl.getBoundingClientRect();
+  for (const child of logEl.children) {
+    const id = child.dataset?.msgId;
+    if (!id) continue;
+    if (survivingIds && !survivingIds.has(id)) continue;
+    const rect = child.getBoundingClientRect();
+    if (rect.bottom > logRect.top + 1) {
+      return { id, offset: rect.top - logRect.top };
+    }
+  }
+  return null;
+}
+
+function restoreChatAnchor(logEl, anchor) {
+  if (!logEl || !anchor || logEl.clientHeight <= 0) return false;
+  const el = logEl.querySelector(`[data-msg-id="${CSS.escape(anchor.id)}"]`);
+  if (!el) return false;
+  const logRect = logEl.getBoundingClientRect();
+  const delta = el.getBoundingClientRect().top - logRect.top - anchor.offset;
+  if (Math.abs(delta) > 0.5) {
+    logEl.scrollTop += delta;
+  }
+  return true;
+}
+
+function syncChatFollowBeforeUpdate(logEl) {
+  if (!logEl || logEl.clientHeight <= 0) return;
+  if (chatFollow) {
+    // Detect an upward scroll even if the async scroll event has not fired yet.
+    if (logEl.scrollTop < chatLastScrollTop - 4 && !isChatNearBottom(logEl)) {
+      chatFollow = false;
+      chatAnchor = captureChatAnchor(logEl);
+    }
+  } else if (isChatNearBottom(logEl)) {
+    chatFollow = true;
+    chatHasUnread = false;
+    chatAnchor = null;
+  }
+}
+
+function updateJumpLatestBtn() {
+  const logEl = $('chat-log');
+  const btn = $('chat-jump-btn');
+  if (!logEl || !btn) return;
+  const canOverflow = logEl.clientHeight > 0 && logEl.scrollHeight > logEl.clientHeight + 2;
+  btn.hidden = !(!chatFollow && chatHasUnread && canOverflow);
+}
+
+function scrollChatToLatest({ restoreFocus = false } = {}) {
+  const logEl = $('chat-log');
+  const btn = $('chat-jump-btn');
+  if (!logEl) return;
+  const wasFocused = restoreFocus && btn && document.activeElement === btn;
+  chatFollow = true;
+  chatHasUnread = false;
+  chatAnchor = null;
+  if (logEl.clientHeight > 0) {
+    logEl.scrollTop = logEl.scrollHeight;
+    chatLastScrollTop = logEl.scrollTop;
+  }
+  updateJumpLatestBtn();
+  if (wasFocused) logEl.focus({ preventScroll: true });
+}
+
+function createMessageArticle(id) {
+  const article = document.createElement('article');
+  article.dataset.msgId = id;
+  const head = document.createElement('div');
+  head.className = 'msg-head';
+  head.append(document.createElement('span'));
+  const body = document.createElement('div');
+  body.className = 'msg-body';
+  article.append(head, body);
+  return article;
+}
+
+function syncMessageArticle(article, m, prevSnap, openTraceIds) {
+  const src = m.source || (m.role === 'user' ? 'user' : 'demo');
+  let roleLabel;
+  if (m.role === 'user') {
+    roleLabel = 'You';
+  } else if (src === 'mcp') {
+    roleLabel = m.tool ? `MCP · ${m.tool}` : 'MCP Agent';
+  } else if (src === 'ai') {
+    roleLabel = m.tool ? `AI · ${m.tool}` : `AI · ${m.model || 'Designer'}`;
+  } else {
+    roleLabel = m.tool ? `Demo · ${m.tool}` : 'Demo';
+  }
+  const badgeText = m.badge ? String(m.badge) : '';
+  const bodyText = String(m.text ?? '');
+  const traceSummary = src === 'ai' ? 'Tool call trace' : 'Command trace';
+  const traceText = m.trace ? JSON.stringify(m.trace, null, 2) : '';
+  const classes = [
+    'msg',
+    m.role,
+    src === 'ai' ? 'ai' : '',
+    m.streaming ? 'streaming' : '',
+    m.isError ? 'err' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  if (
+    prevSnap &&
+    prevSnap.classes === classes &&
+    prevSnap.roleLabel === roleLabel &&
+    prevSnap.badgeText === badgeText &&
+    prevSnap.bodyText === bodyText &&
+    prevSnap.traceSummary === traceSummary &&
+    prevSnap.traceText === traceText
+  ) {
+    return prevSnap;
+  }
+
+  if (article.className !== classes) article.className = classes;
+
+  const head = article.querySelector(':scope > .msg-head');
+  const roleEl = head.firstElementChild;
+  if (roleEl.textContent !== roleLabel) roleEl.textContent = roleLabel;
+
+  let badgeEl = head.querySelector(':scope > .msg-badge');
+  if (badgeText) {
+    if (!badgeEl) {
+      badgeEl = document.createElement('span');
+      badgeEl.className = 'msg-badge';
+      head.append(badgeEl);
+    }
+    if (badgeEl.textContent !== badgeText) badgeEl.textContent = badgeText;
+  } else if (badgeEl) {
+    badgeEl.remove();
+  }
+
+  const bodyEl = article.querySelector(':scope > .msg-body');
+  if (bodyEl.textContent !== bodyText) bodyEl.textContent = bodyText;
+
+  let traceEl = article.querySelector(':scope > details.msg-trace');
+  if (traceText) {
+    if (!traceEl) {
+      traceEl = document.createElement('details');
+      traceEl.className = 'msg-trace';
+      const summary = document.createElement('summary');
+      const pre = document.createElement('pre');
+      pre.className = 'mono';
+      traceEl.append(summary, pre);
+      article.append(traceEl);
+    }
+    if (openTraceIds.has(article.dataset.msgId)) traceEl.open = true;
+    const summary = traceEl.querySelector(':scope > summary');
+    if (summary.textContent !== traceSummary) summary.textContent = traceSummary;
+    const pre = traceEl.querySelector(':scope > pre');
+    if (pre.textContent !== traceText) pre.textContent = traceText;
+  } else if (traceEl) {
+    traceEl.remove();
+  }
+
+  return { classes, roleLabel, badgeText, bodyText, traceSummary, traceText };
+}
+
+function hasChangedBelowViewport(logEl, changedIds) {
+  if (!changedIds.size) return false;
+  const logRect = logEl.getBoundingClientRect();
+  for (const id of changedIds) {
+    const el = logEl.querySelector(`[data-msg-id="${CSS.escape(id)}"]`);
+    if (el && el.getBoundingClientRect().bottom > logRect.bottom - 2) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function renderChatLog(messages) {
+  const logEl = $('chat-log');
+  if (!logEl) return;
+
+  syncChatFollowBeforeUpdate(logEl);
+
+  const visible = logEl.clientHeight > 0;
+  const nextIds = new Set(messages.map((m) => String(m.id)));
+  const anchor = !chatFollow && visible ? captureChatAnchor(logEl, nextIds) : null;
+  const openTraceIds = new Set();
+  for (const d of logEl.querySelectorAll('article[data-msg-id] > details.msg-trace[open]')) {
+    const id = d.parentElement?.dataset.msgId;
+    if (id) openTraceIds.add(id);
+  }
+  const activeEl = document.activeElement;
+  const focusedSummaryMsgId =
+    activeEl && logEl.contains(activeEl) && activeEl.matches('.msg-trace > summary')
+      ? activeEl.closest('[data-msg-id]')?.dataset.msgId || null
+      : null;
+
+  const existingById = new Map();
+  for (const child of [...logEl.children]) {
+    const id = child.dataset?.msgId;
+    if (!id || !nextIds.has(id)) {
+      if (id) chatMsgSnapshots.delete(id);
+      child.remove();
+    } else {
+      existingById.set(id, child);
+    }
+  }
+
+  const changedIds = new Set();
+  let cursor = logEl.firstElementChild;
+  for (const m of messages) {
+    const id = String(m.id);
+    let article = existingById.get(id);
+    if (!article) {
+      article = createMessageArticle(id);
+      logEl.insertBefore(article, cursor);
+    } else if (article !== cursor) {
+      logEl.insertBefore(article, cursor);
+    } else {
+      cursor = cursor.nextElementSibling;
+    }
+    const prevSnap = chatMsgSnapshots.get(id);
+    const nextSnap = syncMessageArticle(article, m, prevSnap, openTraceIds);
+    if (nextSnap !== prevSnap) {
+      chatMsgSnapshots.set(id, nextSnap);
+      changedIds.add(id);
+    }
+  }
+
+  if (focusedSummaryMsgId && document.activeElement !== activeEl) {
+    const summary = logEl.querySelector(
+      `[data-msg-id="${CSS.escape(focusedSummaryMsgId)}"] > .msg-trace > summary`
+    );
+    summary?.focus({ preventScroll: true });
+  }
+
+  if (!messages.length) {
+    chatFollow = true;
+    chatHasUnread = false;
+    chatAnchor = null;
+    chatLastScrollTop = 0;
+    logEl.scrollTop = 0;
+  } else if (visible) {
+    if (logEl.scrollHeight <= logEl.clientHeight + 2) {
+      chatFollow = true;
+      chatHasUnread = false;
+      chatAnchor = null;
+      chatLastScrollTop = 0;
+    } else if (chatFollow) {
+      logEl.scrollTop = logEl.scrollHeight;
+      chatLastScrollTop = logEl.scrollTop;
+      chatHasUnread = false;
+      chatAnchor = null;
+    } else {
+      if (anchor) restoreChatAnchor(logEl, anchor);
+      chatLastScrollTop = logEl.scrollTop;
+      if (isChatNearBottom(logEl)) {
+        chatFollow = true;
+        chatHasUnread = false;
+        chatAnchor = null;
+      } else {
+        chatAnchor = captureChatAnchor(logEl);
+        if (hasChangedBelowViewport(logEl, changedIds)) {
+          chatHasUnread = true;
+        }
+      }
+    }
+  } else if (!chatFollow && changedIds.size > 0) {
+    chatHasUnread = true;
+  }
+
+  updateJumpLatestBtn();
+}
+
 function updateStreamingMessageDom(msgId, fullText) {
   const logEl = $('chat-log');
   if (!logEl) return;
-  const bodyEl = logEl.querySelector(`[data-msg-id="${msgId}"] .msg-body`);
-  if (bodyEl) {
-    bodyEl.textContent = fullText;
-    logEl.scrollTop = logEl.scrollHeight;
+  const id = String(msgId);
+  const article = logEl.querySelector(`[data-msg-id="${CSS.escape(id)}"]`);
+  const bodyEl = article?.querySelector('.msg-body');
+  if (!bodyEl) return;
+
+  syncChatFollowBeforeUpdate(logEl);
+  const text = String(fullText ?? '');
+  bodyEl.textContent = text;
+  const snap = chatMsgSnapshots.get(id);
+  if (snap) snap.bodyText = text;
+
+  if (logEl.clientHeight > 0) {
+    if (chatFollow) {
+      logEl.scrollTop = logEl.scrollHeight;
+      chatLastScrollTop = logEl.scrollTop;
+      chatHasUnread = false;
+      chatAnchor = null;
+    } else if (
+      article.getBoundingClientRect().bottom > logEl.getBoundingClientRect().bottom - 2 ||
+      !isChatNearBottom(logEl)
+    ) {
+      chatHasUnread = true;
+    }
+  } else if (!chatFollow) {
+    chatHasUnread = true;
   }
+  updateJumpLatestBtn();
 }
 
 const aiAgent = createAiAgent({
@@ -285,6 +586,13 @@ for (const d of DEMO_BOARDS) {
 demoSelect.value = store.state.demoId;
 
 function switchTab(tab) {
+  if (activeTab === 'designer' && tab !== 'designer') {
+    const logEl = $('chat-log');
+    if (logEl && logEl.clientHeight > 0) {
+      syncChatFollowBeforeUpdate(logEl);
+      if (!chatFollow) chatAnchor = captureChatAnchor(logEl);
+    }
+  }
   activeTab = tab;
   document.querySelectorAll('.panel-tabs [role="tab"]').forEach((btn) => {
     btn.setAttribute('aria-selected', String(btn.dataset.tab === tab));
@@ -293,6 +601,22 @@ function switchTab(tab) {
     $(`tab-${name}`).hidden = name !== tab;
   }
   if (tab === 'route') revealHighlightedNet();
+  if (tab === 'designer') {
+    const logEl = $('chat-log');
+    if (logEl && logEl.clientHeight > 0) {
+      if (chatFollow || logEl.scrollHeight <= logEl.clientHeight + 2) {
+        logEl.scrollTop = logEl.scrollHeight;
+        chatLastScrollTop = logEl.scrollTop;
+        chatFollow = true;
+        chatHasUnread = false;
+        chatAnchor = null;
+      } else if (chatAnchor) {
+        restoreChatAnchor(logEl, chatAnchor);
+        chatLastScrollTop = logEl.scrollTop;
+      }
+      updateJumpLatestBtn();
+    }
+  }
 }
 
 document.querySelectorAll('.panel-tabs [role="tab"]').forEach((btn) => {
@@ -799,42 +1123,7 @@ function renderAll() {
   }
 
   // Chat log
-  const logEl = $('chat-log');
-  logEl.innerHTML = s.messages
-    .map((m) => {
-      const src = m.source || (m.role === 'user' ? 'user' : 'demo');
-      let roleLabel;
-      if (m.role === 'user') {
-        roleLabel = 'You';
-      } else if (src === 'mcp') {
-        roleLabel = m.tool ? `MCP · ${escapeHtml(m.tool)}` : 'MCP Agent';
-      } else if (src === 'ai') {
-        roleLabel = m.tool ? `AI · ${escapeHtml(m.tool)}` : `AI · ${escapeHtml(m.model || 'Designer')}`;
-      } else {
-        roleLabel = m.tool ? `Demo · ${escapeHtml(m.tool)}` : 'Demo';
-      }
-      const badge = m.badge ? `<span class="msg-badge">${escapeHtml(m.badge)}</span>` : '';
-      const traceSummary = src === 'ai' ? 'Tool call trace' : 'Command trace';
-      const trace = m.trace
-        ? `<details class="msg-trace"><summary>${traceSummary}</summary><pre class="mono">${escapeHtml(
-            JSON.stringify(m.trace, null, 2)
-          )}</pre></details>`
-        : '';
-      const classes = [
-        'msg',
-        m.role,
-        src === 'ai' ? 'ai' : '',
-        m.streaming ? 'streaming' : '',
-        m.isError ? 'err' : '',
-      ]
-        .filter(Boolean)
-        .join(' ');
-      return `<article class="${classes}" data-msg-id="${m.id}"><div class="msg-head"><span>${roleLabel}</span>${badge}</div><div class="msg-body">${escapeHtml(
-        m.text
-      )}</div>${trace}</article>`;
-    })
-    .join('');
-  logEl.scrollTop = logEl.scrollHeight;
+  renderChatLog(s.messages);
 
   // Guided button
   const next = designer.guidedNextPrompt();
@@ -1229,6 +1518,44 @@ $('mode-ai-off-btn').addEventListener('click', () => {
 $('chat-stop-btn').addEventListener('click', () => {
   aiAgent.abort();
   showToast('Stopping AI response…');
+});
+$('chat-log').addEventListener(
+  'scroll',
+  () => {
+    const logEl = $('chat-log');
+    if (!logEl || logEl.clientHeight <= 0) return;
+    chatLastScrollTop = logEl.scrollTop;
+    if (isChatNearBottom(logEl)) {
+      chatFollow = true;
+      chatHasUnread = false;
+      chatAnchor = null;
+    } else {
+      chatFollow = false;
+      chatAnchor = captureChatAnchor(logEl);
+    }
+    updateJumpLatestBtn();
+  },
+  { passive: true }
+);
+$('chat-jump-btn').addEventListener('click', () => {
+  scrollChatToLatest({ restoreFocus: true });
+});
+window.addEventListener('resize', () => {
+  const logEl = $('chat-log');
+  if (!logEl || logEl.clientHeight <= 0) return;
+  if (logEl.scrollHeight <= logEl.clientHeight + 2) {
+    chatFollow = true;
+    chatHasUnread = false;
+    chatAnchor = null;
+    chatLastScrollTop = 0;
+  } else if (chatFollow) {
+    logEl.scrollTop = logEl.scrollHeight;
+    chatLastScrollTop = logEl.scrollTop;
+  } else if (chatAnchor) {
+    restoreChatAnchor(logEl, chatAnchor);
+    chatLastScrollTop = logEl.scrollTop;
+  }
+  updateJumpLatestBtn();
 });
 
 $('theme-btn').addEventListener('click', () => {
