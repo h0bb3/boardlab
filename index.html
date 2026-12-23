@@ -267,8 +267,14 @@
             </div>
             <div id="drc-summary-box" class="status-box"></div>
           </div>
-          <div id="drc-detail-box" class="section-card" hidden></div>
-          <div id="drc-issue-list" class="issue-list"></div>
+          <div id="drc-results" hidden>
+            <div id="drc-detail-box" class="section-card" role="status" hidden></div>
+            <div id="drc-issue-list" class="issue-list"></div>
+            <div class="drc-list-footer">
+              <span id="drc-issue-count" role="status"></span>
+              <button type="button" id="drc-show-more" class="btn-secondary" aria-controls="drc-issue-list" hidden>Show more</button>
+            </div>
+          </div>
           <details class="section-card" open>
             <summary>Rules not checked by built-in DRC</summary>
             <ul id="drc-unsupported-list" class="bullet-list"></ul>

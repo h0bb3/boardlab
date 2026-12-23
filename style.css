@@ -1047,6 +1047,38 @@ code {
   color: var(--muted);
 }
 
+#drc-results {
+  overflow-wrap: anywhere;
+}
+
+.drc-list-footer {
+  position: sticky;
+  bottom: -12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+#drc-issue-count {
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+#drc-show-more {
+  flex: none;
+  min-height: 40px;
+}
+
+#drc-issue-list > * {
+  scroll-margin-bottom: 56px;
+}
+
 .file-row {
   display: flex;
   align-items: center;
@@ -1550,6 +1582,12 @@ code {
 
   #open-nets {
     max-height: clamp(150px, 18dvh, 220px);
+  }
+
+  /* Keep routing and check notifications clear of the DRC count and Show more. */
+  body:has(#tab-checks:not([hidden]) #drc-results:not([hidden])) .toast {
+    bottom: 50dvh;
+    pointer-events: none;
   }
 
   .view-overlay.top-bar {

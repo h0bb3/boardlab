@@ -149,6 +149,13 @@ non-obvious facts here in the same commit as the work.
   `UserFixed` items imported from existing `.kicad_pcb` files) on both
   rectangular and polygon board outlines, and explicitly lists unsupported
   rules (silkscreen, full zone refill, NPTH mounting holes).
+- **DRC navigation in Checks** follows the active report's immutable
+  `issues` array. The approved board wrapper changes on every read and a
+  proposal can reuse issue IDs. Keep expanded rows and keyboard focus across
+  redraws, starting with 60 rows when the report changes. The PCB canvas and
+  `preview_board` show the first 80 rings plus the focused issue, drawn last.
+  Hit-test only the rings drawn on the canvas. The PIC Programmer demo has
+  125 findings before routing and exercises both limits.
 - **Step 2 schematic, parts, and ERC (`src/eda/`):**
   - Requirements explicitly separate `confirmed`, `assumed` (defaults), and
     `open` (unanswered) entries. Requirement swaps (such as `USB-C` ↔ `USB-A`)

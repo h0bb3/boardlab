@@ -38,6 +38,8 @@ let partQuery = '';
 let partCategory = '';
 let renderedBom = '';
 let renderedNets;
+let renderedDrcIssues;
+let drcShown = 0;
 let toastTimer = null;
 let activityTimer = null;
 
@@ -631,6 +633,48 @@ function highlightOpenNet(name) {
   if (name) board2d.fit();
 }
 
+function appendDrcIssues() {
+  const rows = renderedDrcIssues.slice(drcShown, drcShown + 60).map(iss => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `issue-row ${iss.severity}`;
+    button.dataset.issueId = iss.id;
+    const title = document.createElement('strong');
+    title.textContent = `${iss.id} · ${iss.title}`;
+    const rule = document.createElement('small');
+    rule.textContent = iss.rule;
+    if (Array.isArray(iss.location_mm)) {
+      const [x, y] = iss.location_mm;
+      rule.textContent += ` (${x.toFixed(1)}, ${y.toFixed(1)}) mm`;
+    }
+    button.append(title, rule);
+    return button;
+  });
+  $('drc-issue-list').append(...rows);
+  drcShown += rows.length;
+  const total = renderedDrcIssues.length;
+  $('drc-issue-count').textContent = `Showing ${drcShown} of ${total} issue${total === 1 ? '' : 's'}`;
+  $('drc-show-more').hidden = drcShown >= total;
+  return rows[0];
+}
+
+function renderDrcIssues(issues) {
+  // The approved board wrapper is rebuilt on every read. The report's rows are stable.
+  if (renderedDrcIssues === issues) return;
+  renderedDrcIssues = issues;
+  drcShown = 0;
+  const list = $('drc-issue-list');
+  list.before($('drc-detail-box'));
+  list.replaceChildren();
+  $('drc-results').hidden = !issues;
+  $('tab-checks').scrollTop = 0;
+  if (!issues) return;
+  if (!issues.length) {
+    list.innerHTML = '<div class="section-card"><p class="hint" style="margin:0">Zero errors and zero warnings reported by the built-in DRC checker.</p></div>';
+  }
+  appendDrcIssues();
+}
+
 function renderAll() {
   const s = store.state;
   const rev = store.currentRev();
@@ -852,39 +896,13 @@ function renderAll() {
       .join('');
   }
 
+  renderDrcIssues(act?.drc.issues);
   if (act) {
     const sumBox = $('drc-summary-box');
     sumBox.className = `status-box ${act.drc.error_count > 0 ? 'err' : act.drc.warning_count > 0 ? 'warn' : ''}`;
     sumBox.textContent = explainDrcSummary(act.drc);
 
-    const list = $('drc-issue-list');
-    list.innerHTML = act.drc.issues.length
-      ? act.drc.issues
-          .slice(0, 60)
-          .map((iss) => {
-            const loc = Array.isArray(iss.location_mm)
-              ? `(${iss.location_mm[0].toFixed(1)}, ${iss.location_mm[1].toFixed(1)}) mm`
-              : '';
-            return `<button type="button" class="issue-row ${iss.severity}" data-issue-id="${escapeHtml(
-              iss.id
-            )}"><strong>${escapeHtml(iss.id)} · ${escapeHtml(iss.title)}</strong><small>${escapeHtml(
-              iss.rule
-            )} ${escapeHtml(loc)}</small></button>`;
-          })
-          .join('')
-      : `<div class="section-card"><p class="hint" style="margin:0">Zero errors and zero warnings reported by the built-in DRC checker.</p></div>`;
-
-    const detailBox = $('drc-detail-box');
-    if (s.selectedIssueDetail && s.selectedIssueDetail.kind !== 'erc') {
-      const detail = s.selectedIssueDetail;
-      detailBox.hidden = false;
-      detailBox.innerHTML =
-        `<h3>${escapeHtml(detail.id)} · ${escapeHtml(detail.title)}</h3>` +
-        `<p class="hint" style="margin-bottom:6px">${escapeHtml(detail.explanation)}</p>` +
-        `<p class="hint" style="margin:0"><strong>Next:</strong> ${escapeHtml(detail.recommended_action)}</p>`;
-    } else {
-      detailBox.hidden = true;
-    }
+    $('drc-detail-box').hidden = !s.selectedIssueDetail || s.selectedIssueDetail.kind === 'erc';
 
     $('drc-unsupported-list').innerHTML = (act.drc.unsupported_rules || [])
       .map((u) => `<li>${escapeHtml(u)}</li>`)
@@ -895,7 +913,6 @@ function renderAll() {
     $('drc-summary-box').textContent = proj
       ? 'Compile the verified schematic to PCB first to run physical DRC.'
       : 'Load a board to run DRC.';
-    $('drc-issue-list').innerHTML = '';
     $('drc-unsupported-list').innerHTML = '';
   }
 
@@ -1401,12 +1418,26 @@ $('rerun-drc-btn').addEventListener('click', async () => {
   else showToast(res.error);
 });
 
+$('drc-show-more').addEventListener('click', () => {
+  if (!renderedDrcIssues || drcShown >= renderedDrcIssues.length) return;
+  const first = appendDrcIssues();
+  first.focus({ preventScroll: true });
+  first.scrollIntoView({ block: 'center' });
+});
+
 $('drc-issue-list').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-issue-id]');
   if (!btn) return;
   const res = await commands.run('explain_issue', { issue_id: btn.dataset.issueId, focus: true });
-  if (res.ok) {
+  if (res.ok && btn.isConnected) {
     const exp = res.result;
+    const detail = $('drc-detail-box');
+    // Keep the explanation next to the row without jumping back to the report header.
+    btn.after(detail);
+    detail.innerHTML =
+      `<h3>${escapeHtml(exp.id)} · ${escapeHtml(exp.title)}</h3>` +
+      `<p class="hint" style="margin-bottom:6px">${escapeHtml(exp.explanation)}</p>` +
+      `<p class="hint" style="margin:0"><strong>Next:</strong> ${escapeHtml(exp.recommended_action)}</p>`;
     store.state.selectedIssueDetail = exp;
     store.addMessage({
       role: 'designer',
@@ -1415,7 +1446,7 @@ $('drc-issue-list').addEventListener('click', async (e) => {
       text: `${exp.title}: ${exp.explanation} Next: ${exp.recommended_action}`,
       trace: exp,
     });
-    showToast(`Focused ${exp.id}`);
+    detail.scrollIntoView({ block: 'nearest' });
   }
 });
 

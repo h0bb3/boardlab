@@ -7,6 +7,7 @@
 //       -> Schematic + real ERC (TX<->TX + RX<->RX) -> 1-step undoable fix (Undo + Redo verified)
 //       -> Compile to KiCad 9 PCB (with RF keepout) -> local WASM autoroute (0 open, 0 DRC errors)
 //       -> Open nets, preview + discard, apply + undo/redo -> RS-274X Gerbers + Excellon drill
+//   - DRC reports (0, 60, 61, 121 issues), keyboard/touch, PCB rings and preview PNGs
 //   - Live browser-tab MCP round trip via @modelcontextprotocol/sdk:
 //       Step 2 tools (project_status, search_parts, preview_board schematic & PCB PNGs)
 //       + Step 1 bench boards (sonde_xilinx t720 SHA-256 verification, ecc83 UI consent gate & pour warning)
@@ -784,6 +785,169 @@ async function checkAppliedNets(cdp, sessionId) {
   await js(`document.querySelector('[data-tab="designer"]').click()`);
 }
 
+/** Use real board, proposal and history transitions. Replace only the reports. */
+async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = async (name, args = {}) => {
+    const res = await js(`boardlab.run('${name}', ${JSON.stringify(args)})`);
+    assert.ok(res.ok, res.error);
+  };
+  const device = mobile ? 'mobile' : 'desktop';
+  const more = "document.getElementById('drc-show-more')";
+  const canvas = "document.getElementById('board-canvas')";
+  const row = n => `document.querySelector('[data-issue-id="drc-${n}"]')`;
+  const enter = () => cdp.press(sessionId, 'Enter', 'Enter', 13, '\r');
+  const history = () => js('(() => { const s = boardlab.state(); return [s.cursor, s.history.map(r => r.revision)]; })()');
+
+  async function report(total) {
+    await js(`(() => {
+      const s = boardlab.state(), board = s.proposal || s.history[s.cursor].board;
+      const b = board.inspect.bounds_mm;
+      const centre = [(b.min_x + b.max_x) / 2, (b.min_y + b.max_y) / 2];
+      const issues = Array.from({ length: ${total} }, (_, i) => ({
+        id: 'drc-' + (i + 1), title: 'Copper clearance ' + (i + 1), severity: 'error',
+        rule: 'Minimum spacing', message: 'Spacing violation at pad ' + (i + 1) + '.',
+        suggestion: 'Move the trace away from the pad.',
+        location_mm: i + 1 === ${total} ? [154, -107] : i === 80 ? centre : null,
+      }));
+      board.drc = { ...board.drc, issues, passed: !issues.length, error_count: issues.length, warning_count: 0 };
+    })()`);
+    await run('set_view', { fit: true, issues: true });
+    await check(Math.min(60, total), total);
+  }
+
+  async function check(shown, total) {
+    const result = await js(`(() => {
+      const tab = document.getElementById('tab-checks');
+      return {
+        rows: [...tab.querySelectorAll('#drc-issue-list button')].map(b => b.dataset.issueId),
+        status: document.getElementById('drc-issue-count').innerText,
+        more: ${more}.checkVisibility() ? ${more}.innerText : '',
+        overflow: tab.scrollWidth > tab.clientWidth,
+      };
+    })()`);
+    assert.deepEqual(result.rows, Array.from({ length: shown }, (_, i) => 'drc-' + (i + 1)), 'DRC order and uniqueness');
+    assert.equal(result.status, `Showing ${shown} of ${total} issues`);
+    assert.equal(result.more, shown < total ? 'Show more' : '');
+    assert.equal(result.overflow, false);
+  }
+
+  async function expand(from, total) {
+    const before = await history();
+    await js(`${row(from)}.scrollIntoView({ block: 'center' })`);
+    if (mobile) await cdp.tap(sessionId, more);
+    else {
+      await js(`${row(from)}.focus()`);
+      await cdp.press(sessionId, 'Tab', 'Tab', 9);
+      assert.ok(await js(`document.activeElement === ${more}`));
+      await enter();
+    }
+    await run('set_view', { fit: true }); // Redraw the same report.
+    await check(Math.min(from + 60, total), total);
+    assert.ok(await js(`document.activeElement === ${row(from + 1)}`), 'Continue at the first new DRC row');
+    assert.deepEqual(await history(), before, 'Show more must preserve undo and redo');
+  }
+
+  async function openLast(n) {
+    if (mobile) await cdp.tap(sessionId, row(n));
+    else await enter();
+    const id = 'drc-' + n;
+    await cdp.waitFor(sessionId, `boardlab.state().selectedIssueDetail?.id === '${id}'`, 3000);
+    const actual = await js(`(async () => {
+      const s = boardlab.state(), el = ${canvas}, r = el.getBoundingClientRect();
+      el.dispatchEvent(new PointerEvent('pointermove', {
+        clientX: r.left + Math.round(r.width) / 2, clientY: r.top + Math.round(r.height) / 2,
+      }));
+      // Sample the focused error ring on both the live canvas and the decoded preview.
+      const ring = (ctx, scale) => {
+        const { width, height } = ctx.canvas;
+        const rgb = ctx.getImageData(width / 2 + 16 * scale, height / 2, 1, 1).data;
+        return '#' + [...rgb.slice(0, 3)].map(v => v.toString(16).padStart(2, '0')).join('');
+      };
+      const preview = await boardlab.run('preview_board', { width: 480, height: 320, focus_issue: '${id}' });
+      const img = new Image();
+      img.src = preview.result.png;
+      await img.decode();
+      const ctx = new OffscreenCanvas(img.width, img.height).getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      return {
+        mode: s.viewMode, focus: s.view.focus_issue, tool: s.messages.at(-1).tool,
+        detail: document.getElementById('drc-detail-box').innerText,
+        centre: document.getElementById('coords-pill').textContent,
+        rings: [ring(el.getContext('2d'), devicePixelRatio), ring(ctx, 1)],
+        colour: (await import('./src/theme.js')).canvasPalette().issueError,
+      };
+    })()`);
+    assert.equal(actual.mode, 'pcb');
+    assert.equal(actual.focus, id);
+    assert.equal(actual.tool, 'explain_issue · ' + id);
+    assert.ok(actual.detail.includes(id + ' · Copper clearance ' + n));
+    assert.ok(actual.detail.includes('Spacing violation at pad ' + n + '.'));
+    assert.equal(actual.centre, '154.00, -107.00 mm');
+    assert.deepEqual(actual.rings, [actual.colour, actual.colour]);
+    await check(n, n);
+  }
+
+  await js(`document.querySelector('[data-tab="checks"]').click()`);
+  const theme = await js("import('./src/theme.js').then(m => m.currentTheme())");
+  for (const mode of ['light', 'dark']) {
+    await js(`import('./src/theme.js').then(m => m.setTheme('${mode}'))`);
+    await run('load_board', { demo: 'ecc83' });
+    for (const n of [0, 60, 61]) await report(n);
+    await expand(60, 61);
+    await openLast(61);
+
+    await run('load_board', { demo: 'ecc83' });
+    await report(121);
+    await cdp.tap(sessionId, canvas);
+    assert.notEqual(await js('boardlab.state().selection?.kind'), 'issue', 'Invisible ring 81 must not capture taps');
+    await expand(60, 121);
+    await cdp.shot(sessionId, shotDir, `${device}-drc-more-${mode}.png`);
+    await expand(120, 121);
+    await openLast(121);
+    await cdp.shot(sessionId, shotDir, `${device}-drc-last-${mode}.png`);
+    await cdp.tap(sessionId, canvas);
+    assert.equal(await js('boardlab.state().selection?.id'), 'drc-121');
+    assert.deepEqual(await history(), [0, [1]]);
+  }
+  await js(`import('./src/theme.js').then(m => m.setTheme('${theme}'))`);
+  await run('route_board');
+  await report(121);
+  await expand(60, 121);
+  await js("document.getElementById('banner-discard-btn').click()");
+  await cdp.waitFor(sessionId, '!boardlab.state().proposal');
+  await check(60, 121);
+  assert.deepEqual(await history(), [0, [1]]);
+  await run('route_board', { apply: true });
+  await report(121);
+  await expand(60, 121);
+  await js("document.getElementById('undo-btn').click()");
+  await cdp.waitFor(sessionId, 'boardlab.state().cursor === 0');
+  await check(60, 121);
+  await expand(60, 121);
+  assert.deepEqual(await history(), [0, [1, 2]]);
+  await run('redo');
+  await check(60, 121);
+  await expand(60, 121);
+
+  // A freshly loaded board can start over at revision 1 with the same issue IDs.
+  await run('load_board', { demo: 'pic_programmer' });
+  await check(60, 125);
+  await cdp.shot(sessionId, shotDir, `${device}-drc-pic.png`);
+  await expand(60, 125);
+  await expand(120, 125);
+  await js(`${row(125)}.scrollIntoView({ block: 'center' })`);
+  if (mobile) await cdp.tap(sessionId, row(125));
+  else {
+    await js(`${row(125)}.focus()`);
+    await enter();
+  }
+  await cdp.waitFor(sessionId, `boardlab.state().view.focus_issue === 'drc-125'`, 3000);
+  assert.match(await js("document.getElementById('drc-detail-box').innerText"), /disconnected islands/);
+  await cdp.shot(sessionId, shotDir, `${device}-drc-pic-last.png`);
+  console.log(`  ${device} DRC: 0/60/61/121 and PIC 125, ${mobile ? 'touch' : 'keyboard'}, both themes, preview, discard and undo/redo passed`);
+}
+
 /** On *.github.io nothing secret is stored, and what an earlier version saved goes. */
 async function checkSharedOrigin(cdp, url, shotDir) {
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
@@ -1111,6 +1275,7 @@ async function main() {
     // Disconnect MCP cleanly before testing unconnected Demo mode on Mobile & BYOK tabs
     await cdp.evalJs(sessionId, `window.boardlab.disconnectBridge()`);
     await cdp.waitFor(sessionId, `window.boardlab.bridge().status === 'off'`, 5_000);
+    await checkDrcIssues(cdp, sessionId, shotDir, false);
 
     // =========================================================================
     // 3. Mobile viewport (390x844) — Blocks, Parts, Schematic+ERC, Routed PCB
@@ -1212,6 +1377,7 @@ async function main() {
     assert.equal(mobStalePos, 'static', 'Mobile stale banner must dock statically in flex layout');
     await cdp.evalJs(mobSession, `document.querySelector('[data-tab="route"]').click()`);
     assert.equal(await checkOpenRows(cdp, mobSession, 'outdated routed PCB'), 0);
+    await checkDrcIssues(cdp, mobSession, shotDir, true);
 
     // =========================================================================
     // 4. Browser AI (BYOK / Local OpenAI-compatible mock) in real Chrome

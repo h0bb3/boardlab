@@ -32,10 +32,24 @@ function tracesByLayer(inspect) {
   return [...(inspect?.traces || [])].sort((a, b) => b.layer - a.layer);
 }
 
+// Bound the overview, but always draw the focused issue on top, even beyond row 80.
+function issueRings(drc, focusId) {
+  const issues = drc?.issues || [];
+  const rings = issues.slice(0, 80);
+  const focus = focusId && issues.find(i => i.id === focusId);
+  if (focus) {
+    const index = rings.indexOf(focus);
+    if (index !== -1) rings.splice(index, 1);
+    rings.push(focus);
+  }
+  return { rings, focus };
+}
+
 export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} } = {}) {
   const ctx = canvas.getContext('2d');
   let inspect = null;
   let drc = null;
+  let markers = issueRings(null);
   let view = {
     front: true,
     back: true,
@@ -133,6 +147,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     drc = nextDrc;
     if (nextView) view = { ...view, ...nextView };
     selection = nextSelection ?? null;
+    markers = issueRings(drc, view.focus_issue || (selection?.kind === 'issue' && selection.id));
     if (refit || (inspect && inspect.design_name !== prevName)) {
       fit();
     } else {
@@ -144,7 +159,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     const pal = canvasPalette();
     const useView = opts.view || view;
     const useInspect = opts.inspect || inspect;
-    const useDrc = opts.drc ?? drc;
+    const { rings, focus } = opts.markers || markers;
     const useCam = opts.cam || cam;
 
     const proj = (xMm, yMm) => [
@@ -450,12 +465,12 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     }
 
     // 10. DRC issue callout rings
-    if (useView.issues !== false && useDrc?.issues?.length) {
+    if (useView.issues !== false && rings.length) {
       g.save();
-      for (const iss of useDrc.issues.slice(0, 80)) {
+      for (const iss of rings) {
         if (!Array.isArray(iss.location_mm)) continue;
         const [ix, iy] = proj(iss.location_mm[0], iss.location_mm[1]);
-        const isFocused = useView.focus_issue === iss.id || (selection?.kind === 'issue' && selection.id === iss.id);
+        const isFocused = iss === focus;
         g.globalAlpha = netSelected && !isFocused && !iss.nets?.includes(selection.net) ? 0.25 : 1;
         const col = iss.severity === 'error' ? pal.issueError : pal.issueWarn;
         g.beginPath();
@@ -501,12 +516,12 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     const tolMm = Math.max(0.7, 14 / cam.scale);
 
     // Priority 1: DRC issues
-    if (view.issues !== false && drc?.issues?.length) {
+    if (view.issues !== false && markers.rings.length) {
       let best = null;
-      for (const iss of drc.issues) {
+      for (const iss of markers.rings) {
         if (!Array.isArray(iss.location_mm)) continue;
         const d = Math.hypot(iss.location_mm[0] - bx, iss.location_mm[1] - by);
-        if (d <= tolMm * 1.4 && (!best || d < best.d)) best = { d, iss };
+        if (d <= tolMm * 1.4 && (!best || d < best.d || (d === best.d && iss === markers.focus))) best = { d, iss };
       }
       if (best) {
         return {
@@ -631,24 +646,21 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     const useInspect = targetInspect || inspect;
     const useDrc = targetDrc ?? drc;
     const useView = viewOverride ? { ...view, ...viewOverride } : view;
+    const preview = issueRings(useDrc, useView.focus_issue);
     let useCam = { ...cam };
     if (useInspect?.bounds_mm) {
       const b = useInspect.bounds_mm;
       useCam.cx = (b.min_x + b.max_x) * 0.5;
       useCam.cy = (b.min_y + b.max_y) * 0.5;
       useCam.scale = Math.min((width * 0.84) / Math.max(1, b.width), (height * 0.84) / Math.max(1, b.height));
-      if (useView.focus_issue && useDrc?.issues) {
-        const iss = useDrc.issues.find((i) => i.id === useView.focus_issue);
-        if (iss?.location_mm) {
-          useCam.cx = iss.location_mm[0];
-          useCam.cy = iss.location_mm[1];
-          useCam.scale *= 2.3;
-        }
+      if (preview.focus?.location_mm) {
+        [useCam.cx, useCam.cy] = preview.focus.location_mm;
+        useCam.scale *= 2.3;
       }
     }
     renderToContext(octx, width, height, {
       inspect: useInspect,
-      drc: useDrc,
+      markers: preview,
       view: useView,
       cam: useCam,
     });
