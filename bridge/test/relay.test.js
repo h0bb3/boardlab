@@ -293,8 +293,11 @@ test('CommonJS tab-relay.cjs mounts cleanly for vibedit.app and relays MCP tool 
   const reqCjs = createRequire(import.meta.url);
   const { createRelay } = reqCjs('../tab-relay.cjs');
 
-  const relay = createRelay({ origins: ['https://h0bb3.github.io'], allowLocalOrigins: false });
+  const relay = createRelay({ allowLocalOrigins: false });
+  assert.equal(relay.allowedOrigin('https://boardlab.vibedit.app'), true);
   assert.equal(relay.allowedOrigin('https://h0bb3.github.io'), true);
+  assert.equal(relay.allowedOrigin('https://vibedit.app'), false);
+  assert.equal(relay.allowedOrigin('https://projects.vibedit.app'), false);
   assert.equal(relay.allowedOrigin('https://evil.example'), false);
 
   const wss = new WebSocketServer({ noServer: true });

@@ -21,7 +21,7 @@ const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { CallToolRequestSchema, ListToolsRequestSchema } = require('@modelcontextprotocol/sdk/types.js');
 
-const VERSION = '0.2.1';
+const VERSION = '0.2.2';
 const CODE_RE = /^[A-Za-z0-9_-]{20,64}$/;
 const TOOL_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const WS_OPEN = 1;
@@ -90,9 +90,9 @@ function sanitizeResultContent(raw) {
 
 function createRelay(options = {}) {
   const opt = {
-    origins: ['https://h0bb3.github.io'],
+    origins: ['https://boardlab.vibedit.app', 'https://h0bb3.github.io'],
     allowLocalOrigins: false,
-    homepage: 'https://h0bb3.github.io/boardlab/',
+    homepage: 'https://boardlab.vibedit.app/',
     callTimeoutMs: 90_000,
     helloTimeoutMs: 10_000,
     pingMs: 30_000,
