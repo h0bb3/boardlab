@@ -114,11 +114,13 @@ export function createSchematic2D(canvas, { onSelect = () => {}, onHover = () =>
     if (rect.width < 20 || rect.height < 20) return;
     const nextW = Math.round(rect.width);
     const nextH = Math.round(rect.height);
+    const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (measured && nextW === cssW && nextH === cssH && nextDpr === dpr) return;
     const sizeChanged = !measured || Math.abs(nextW - cssW) > 24 || Math.abs(nextH - cssH) > 24;
     measured = true;
     cssW = nextW;
     cssH = nextH;
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    dpr = nextDpr;
     canvas.width = Math.round(cssW * dpr);
     canvas.height = Math.round(cssH * dpr);
     if (sizeChanged && project && !view.focus_issue) fit();
@@ -651,7 +653,7 @@ export function createSchematic2D(canvas, { onSelect = () => {}, onHover = () =>
   }
 
   function draw() {
-    if (!ctx) return;
+    if (!ctx || canvas.hidden) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     renderToContext(ctx, cssW, cssH);
   }

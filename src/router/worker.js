@@ -3,26 +3,35 @@
 
 import { exportFabWasm, inspectBoardWasm, routeBoardWasm } from './wasi.js';
 
-let compiledModule = null;
-let wasmUrl = null;
-let compileMs = 0;
+let cached = null;
 
-async function ensureModule(url) {
-  if (compiledModule && wasmUrl === url) return compiledModule;
+async function loadModule(url) {
   const resp = await fetch(url);
   if (!resp.ok) throw new Error(`Failed to fetch WASM router (${resp.status}).`);
-  const bytes = await resp.arrayBuffer();
   const t0 = performance.now();
-  compiledModule = await WebAssembly.compile(bytes);
-  compileMs = performance.now() - t0;
-  wasmUrl = url;
-  return compiledModule;
+  const canStream = WebAssembly.compileStreaming && resp.headers.get('Content-Type')?.toLowerCase() === 'application/wasm';
+  const mod = canStream
+    ? await WebAssembly.compileStreaming(resp)
+    : await WebAssembly.compile(await resp.arrayBuffer());
+  return { mod, compileMs: performance.now() - t0 };
+}
+
+function ensureModule(url) {
+  // An inspection can start while the initial warmup is still downloading.
+  if (cached?.url !== url) {
+    const pending = loadModule(url).catch((err) => {
+      if (cached?.pending === pending) cached = null;
+      throw err;
+    });
+    cached = { url, pending };
+  }
+  return cached.pending;
 }
 
 self.onmessage = async (event) => {
   const { id, op, wasmPath, payload } = event.data || {};
   try {
-    const mod = await ensureModule(wasmPath || '../../assets/router/freerouting-rs.wasm');
+    const { mod, compileMs } = await ensureModule(wasmPath || '../../assets/router/freerouting-rs.wasm');
     if (op === 'warmup') {
       self.postMessage({ id, ok: true, result: { ready: true, compileMs } });
       return;

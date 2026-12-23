@@ -104,6 +104,19 @@ non-obvious facts here in the same commit as the work.
 - **Proposals and revision safety:** `route_board` produces a previewable
   proposal by default (`apply: false`). Applying a proposal requires the
   matching `base_revision` and creates one undoable revision step.
+  After a schematic change the retained PCB is still available for inspection
+  and board download. Both command queues report `pcb_stale` in
+  `get_board_state` and `run_drc`. Require recompilation before routing or
+  generating a fabrication package or manifest. Routing old copper cannot
+  bring it in sync with the schematic. Only exports of the approved PCB
+  populate the Export tab's individual downloads (`fabCache`). A request
+  for a proposal's files returns them directly. Check and copper IDs are local
+  to an inspection and may be reused after a revision or preview change.
+- **Canvas rendering** receives `resize` calls from the store without any
+  change in size. Assigning either canvas dimension clears its bitmap even
+  at the same value. Redraw on data changes and actual size or pixel ratio
+  changes. Treat inspections as immutable and key drawing indexes by object
+  identity. A preview and the approved board may share a design name.
 - **Open connections in Route** belong to the PCB being viewed. Read
   `store.active('active').inspect.nets` even during a preview. The board in
   `get_board_state` is the approved revision. Hiding Airwires or copper
@@ -141,6 +154,10 @@ non-obvious facts here in the same commit as the work.
     `open` (unanswered) entries. Requirement swaps (such as `USB-C` ↔ `USB-A`)
     propagate across blocks, bound parts/footprints, tagged CC1/CC2 pull-down
     resistors, PCB/DRC/fab staleness, and BOM cost deltas.
+    Only the primary USB connector owns this swap. Extra ports bind like
+    other symbols. Preserve user pins on CC nets when removing the tagged
+    pull-downs. For block updates an omitted list keeps its associations
+    and an explicit empty list clears them.
   - Component lookup (`search_parts`, `GET /BoardLab/api/parts`, `bind_part`,
     `estimate_cost`) uses a **read-only** curated LCSC/JLCPCB snapshot with
     stock, Basic/Extended feeder tiers, unit price breaks, and explicit
@@ -195,8 +212,8 @@ Run the full local suite before pushing:
 This checks:
 1. Rust `cargo test` and `cargo clippy --all-targets -- -D warnings`
 2. Native + `wasm32-wasip1` builds and **byte-identical SHA-256** verification
-   of WASM vs native `--deterministic` routing on `ecc83`, `sonde_xilinx`, and
-   the compiled Zigbee dongle PCB
+   of WASM vs native `--deterministic` routing on `ecc83`, `sonde_xilinx`,
+   `pic_programmer`, and the compiled Zigbee dongle PCB
 3. Gerber RS-274X + Excellon `.drl` export validation (parse-back check)
 4. Frontend checks (`tools/stamp.py --check`, `tools/pair_colours.py`)
 5. Step 1 & Step 2 EDA, ERC, KiCad 9 compiler, bridge, `tab-relay.cjs`, MCP

@@ -159,10 +159,9 @@ export function createStore() {
     state.cursor = state.history.length - 1;
     state.proposal = null;
     state.fabCache = null;
-    state.selectedIssueDetail = null;
+    clearInspectionSelection();
     // A requirement swap can remove a symbol or bind a new part to its reference.
     const sel = state.selection;
-    if (sel?.kind === 'net') clearSelection();
     if (sel?.kind === 'symbol') {
       const sym = nextEntry.project?.schematic.symbols.find((s) => s.ref === sel.ref);
       if (!sym || sym.part_id !== sel.part_id || (sel.point_mm && nextEntry.project.stale?.pcb)) clearSelection();
@@ -174,7 +173,7 @@ export function createStore() {
   }
 
   function setProposal(prop) {
-    if (state.selection?.kind === 'net') clearSelection();
+    clearInspectionSelection();
     state.proposal = prop;
     state.fabCache = null;
     notify();
@@ -219,17 +218,23 @@ export function createStore() {
   }
 
   function discardProposal() {
-    const had = !!state.proposal;
-    if (had && state.selection?.kind === 'net') clearSelection();
+    if (!state.proposal) return false;
+    clearInspectionSelection();
     state.proposal = null;
     state.fabCache = null;
+    notify();
+    return true;
+  }
+
+  function clearInspectionSelection() {
+    // Trace, pad, via and check IDs can be reused for different objects.
     state.selectedIssueDetail = null;
-    if (had) notify();
-    return had;
+    state.view.focus_issue = '';
+    if (['net', 'trace', 'via', 'pad', 'issue', 'erc_issue'].includes(state.selection?.kind)) clearSelection();
   }
 
   function clearSelection() {
-    if (state.selection?.kind === 'net') state.view.highlight_net = '';
+    if (state.selection?.net === state.view.highlight_net) state.view.highlight_net = '';
     if (state.selection?.ref === state.view.highlight_component) state.view.highlight_component = '';
     state.selection = null;
   }

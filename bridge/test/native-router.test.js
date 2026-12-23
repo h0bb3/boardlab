@@ -16,9 +16,12 @@ import {
 import { renderBoardPng } from '../preview-png.js';
 import { routeBoardWasm } from '../../src/router/wasi.js';
 
-const EXPECTED_T720_HASHES = {
+const EXPECTED_ROUTING_HASHES = {
+  // Original t720 fixtures.
   ecc83: '75f453cc900cf0f6cb98b3d8ff7b195d609082e6f0aed286cf83d814445e24ee',
   sonde_xilinx: 'cfbe686ff3fa9c208b9efdc685a644dc40332838d62b3af343167733d883e047',
+  // Larger board verified with both engines at 48d22d7.
+  pic_programmer: '96d88619622c2095d5ba7d3b8baca83931d2ebfbe60fec5b0dbd69d5f3d90444',
 };
 
 function parseGerberStats(text) {
@@ -67,19 +70,19 @@ test('native inspect and DRC on sonde_xilinx and ecc83', async () => {
   assert.ok(re.inspect.stats.pour_zones >= 1);
 });
 
-test('WASM and native deterministic routing are byte-identical and match t720 hashes', async () => {
+test('WASM and native deterministic routing are byte-identical and match reference hashes', async () => {
   const wasmPath = path.join(REPO_ROOT, 'assets', 'router', 'freerouting-rs.wasm');
   assert.ok(fs.existsSync(wasmPath), 'WASM binary must exist; run ./tools/build-router.sh');
   const mod = await WebAssembly.compile(fs.readFileSync(wasmPath));
 
-  for (const id of ['ecc83', 'sonde_xilinx']) {
+  for (const [id, expected] of Object.entries(EXPECTED_ROUTING_HASHES)) {
     const demo = loadDemoFiles(id);
     const [nat, wasm] = await Promise.all([
       routeNative({ ...demo, maxPasses: 40, deterministic: true }),
       routeBoardWasm(mod, { ...demo, maxPasses: 40 }),
     ]);
     assert.equal(wasm.sha256, nat.sha256, `${id}: WASM and native deterministic outputs must match byte-for-byte`);
-    assert.equal(wasm.sha256, EXPECTED_T720_HASHES[id], `${id}: must match t720 reference hash`);
+    assert.equal(wasm.sha256, expected, `${id}: must match reference hash`);
     assert.equal(wasm.drc.error_count, 0);
   }
 });

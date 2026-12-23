@@ -285,7 +285,7 @@ export const TOOLS = [
   ),
   tool(
     'route_board',
-    'Autoroutes the open PCB with freerouting-rs. Creates a reviewable routing proposal by default (apply: false) so the user can inspect the diff, DRC, and 2D preview before applying.',
+    'Autoroutes the open PCB with freerouting-rs. If get_board_state reports pcb_stale, recompile with compile_to_pcb first. Creates a reviewable routing proposal by default (apply: false) so the user can inspect the diff, DRC, and 2D preview before applying.',
     {
       engine: str('Routing engine: "wasm" (local in-browser WebAssembly, offline), "server" (multi-threaded native server fallback), or "auto" (WASM in browser, native in headless server).', {
         enum: ['auto', 'wasm', 'server'],
@@ -378,7 +378,7 @@ export const TOOLS = [
   ),
   tool(
     'export_files',
-    'Exports the routed board (.kicad_pcb or .ses) or a fabrication package (RS-274X Gerbers for copper, solder mask, board outline + Excellon .drl drill file + manifest). Inline text stops at 64 KiB; pass download: true for larger exports.',
+    'Exports a board snapshot (.kicad_pcb or .ses) or a fabrication package (RS-274X Gerbers for copper, solder mask, board outline + Excellon .drl drill file + manifest). If pcb_stale is true, recompile before requesting fab or manifest. Inline text stops at 64 KiB. Pass download: true for larger exports.',
     {
       kind: str('What to export: "board" (routed .kicad_pcb or .ses), "fab" (RS-274X Gerbers + Excellon drill + manifest), or "manifest" (fab summary only).', {
         enum: ['board', 'fab', 'manifest'],

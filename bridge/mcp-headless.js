@@ -23,6 +23,7 @@ import {
   cloneProject,
   connectPins,
   createZigbeeProject,
+  requireCurrentPcb,
   setNoConnect,
   setRequirement,
   summarizeProjectStatus,
@@ -109,6 +110,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
     history.push(next);
     cursor = history.length - 1;
     proposal = null;
+    view.focus_issue = '';
     if (nextMode) viewMode = nextMode;
     return next;
   }
@@ -164,6 +166,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
       project_active: !!proj,
       project_name: proj?.meta?.name ?? null,
       board: summaryOf(cur),
+      pcb_stale: !!proj?.stale?.pcb,
       pending_proposal: proposal
         ? {
             base_revision: proposal.baseRevision,
@@ -424,6 +427,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
       if (name === 'route_board') {
         const cur = current();
         if (!cur) return errText('No board is loaded. Call compile_to_pcb or load_board first.');
+        requireCurrentPcb(currentProject());
         const requestedWasm = a.engine === 'wasm';
         const res = await routeNative({
           filename: cur.filename,
@@ -498,6 +502,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           });
         }
         proposal = candidate;
+        view.focus_issue = '';
         return okJson({
           applied: false,
           proposal_ready: true,
@@ -582,6 +587,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
       if (name === 'discard_proposal') {
         if (!proposal) return okJson({ discarded: false, message: 'No pending proposal.' });
         proposal = null;
+        view.focus_issue = '';
         return okJson({ discarded: true, revision: currentRev()?.revision ?? 0 });
       }
       if (name === 'run_drc') {
@@ -589,6 +595,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         return okJson({
           target: entry === proposal ? 'proposal' : 'current',
           revision: currentRev()?.revision ?? 0,
+          pcb_stale: !!currentProject()?.stale?.pcb,
           ...entry.drc,
           summary: explainDrcSummary(entry.drc),
         });
@@ -816,6 +823,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
             text: bytes.toString('utf8'),
           });
         }
+        requireCurrentPcb(currentProject());
         if (entry.format === 'dsn') {
           return errText(
             'Gerber/Excellon fabrication export is not available for Specctra .dsn routing files because routed traces live in the exported .ses session. Export kind: "board" (.ses), import it into the original KiCad .kicad_pcb, and export fabrication files from the .kicad_pcb.'

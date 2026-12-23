@@ -13,6 +13,13 @@ export function cloneProject(proj) {
   return proj ? JSON.parse(JSON.stringify(proj)) : null;
 }
 
+// A retained PCB can still be inspected after editing its source schematic.
+export function requireCurrentPcb(project) {
+  if (project?.stale?.pcb) {
+    throw new Error('PCB out of date. Recompile the schematic with compile_to_pcb before routing or generating fabrication files.');
+  }
+}
+
 function fmtUsdDelta(d) {
   return `${d < 0 ? '-' : '+'}$${Math.abs(d).toFixed(2)}`;
 }
@@ -407,11 +414,7 @@ function addPinsToNet(project, name, pins) {
 /**
  * Finds the primary USB connector symbol (by role or symbol_id).
  */
-function findUsbConnectorSymbol(project, preferredRef = null) {
-  if (preferredRef) {
-    const exact = project.schematic.symbols.find((s) => s.ref === preferredRef);
-    if (exact && USB_SYMBOL_IDS.has(exact.symbol_id)) return exact;
-  }
+function findUsbConnectorSymbol(project) {
   return (
     project.schematic.symbols.find((s) => s.role === 'usb_connector') ||
     project.schematic.symbols.find((s) => USB_SYMBOL_IDS.has(s.symbol_id)) ||
@@ -424,11 +427,11 @@ function findUsbConnectorSymbol(project, preferredRef = null) {
  * Short-circuits when already on the requested connector unless `footprintOverride` is explicitly given.
  * Only adds/removes explicitly tagged `role: 'usb_cc_pulldown'` resistors so user-added resistors are never touched.
  */
-function propagateUsbConnectorSwap(project, targetUsb, { preferredRef = null, footprintOverride = null } = {}) {
-  const wantUsbA = String(targetUsb).toUpperCase().includes('USB-A');
+function propagateUsbConnectorSwap(project, targetUsb, { footprintOverride = null } = {}) {
+  const wantUsbA = /usb-?a/i.test(targetUsb);
   const nextVal = wantUsbA ? 'USB-A' : 'USB-C';
   const targetPart = getPart(wantUsbA ? 'usb_a_4p' : 'usb_c_6p');
-  const usbSym = findUsbConnectorSymbol(project, preferredRef);
+  const usbSym = findUsbConnectorSymbol(project);
   const blkUsb = project.blocks.find((b) => b.id === (usbSym?.block_id || 'blk_usb'));
 
   const addedRefs = [];
@@ -482,7 +485,7 @@ function propagateUsbConnectorSwap(project, targetUsb, { preferredRef = null, fo
         );
       }
     }
-    project.schematic.nets = project.schematic.nets.filter((n) => n.name !== 'CC1' && n.name !== 'CC2');
+    // removePinFromAllNets already pruned empty CC nets. Keep any user wiring.
 
     // Wire USB-A pinout: 1=VBUS, 2=D-, 3=D+, 4=GND
     addPinsToNet(project, 'VBUS', [`${ref}.1`]);
@@ -654,8 +657,12 @@ export function setRequirement(project, { key, label, value, status = 'confirmed
 /**
  * Adds or updates a functional block in the block diagram.
  */
-export function addBlock(project, { id, name, role = '', requirements = [], refs = [], links = [], x, y, w, h } = {}) {
+export function addBlock(project, { id, name, role = '', requirements, refs, links, x, y, w, h } = {}) {
   if (!name) throw new Error('Block "name" is required.');
+  if (links !== undefined && (!Array.isArray(links) ||
+      links.some((link) => typeof link?.to !== 'string' || typeof link.label !== 'string'))) {
+    throw new Error('Block links must each have a destination "to" and a "label".');
+  }
   const next = cloneProject(project);
   const blockId =
     id ||
@@ -678,11 +685,11 @@ export function addBlock(project, { id, name, role = '', requirements = [], refs
     h: Math.max(6, finiteOr(h, existing?.h ?? 11)),
     requirements: Array.isArray(requirements) ? requirements.map(String) : existing?.requirements || [],
     refs: Array.isArray(refs) ? refs.map(String) : existing?.refs || [],
-    links: Array.isArray(links) ? links : existing?.links || [],
+    links: links?.map(({ to, label }) => ({ to, label })) ?? existing?.links ?? [],
   };
   if (idx >= 0) next.blocks[idx] = block;
   else next.blocks.push(block);
-  next.stale.pcb = true;
+  next.stale = { ...next.stale, pcb: true, drc: true, fab: true };
   return { project: next, block, updated: idx >= 0 };
 }
 
@@ -711,14 +718,14 @@ export function bindPart(project, { ref, part, footprint_id = null } = {}) {
   let removedRefs = [];
   let impactedBlocks = sym.block_id ? [sym.block_id] : [];
 
+  // Only the project's primary port owns the USB requirement and CC resistors.
   const isUsbConnectorSwap =
-    catPart && USB_SYMBOL_IDS.has(sym.symbol_id) && USB_SYMBOL_IDS.has(catPart.symbol_id);
+    catPart && USB_SYMBOL_IDS.has(catPart.symbol_id) && sym === findUsbConnectorSymbol(next);
 
   if (isUsbConnectorSwap) {
     const targetUsb = catPart.id === 'usb_a_4p' ? 'USB-A' : 'USB-C';
     const swap = propagateUsbConnectorSwap(next, targetUsb, {
-      preferredRef: r,
-      footprintOverride: footprint_id || null,
+      footprintOverride: footprint_id || catPart.footprint_id,
     });
     if (next.requirements.usb_connector) {
       next.requirements.usb_connector.value = swap.nextVal;
@@ -841,11 +848,11 @@ export function addSymbol(project, { ref, symbol_id, part = null, value = '', bl
 export function connectPins(project, { net, pins, replace = false } = {}) {
   const netName = String(net || '').trim();
   if (!netName) throw new Error('Net name is required.');
-  if (!Array.isArray(pins) || pins.length === 0) {
+  if (!Array.isArray(pins) || pins.length === 0 || pins.some((pin) => typeof pin !== 'string' || !pin.trim())) {
     throw new Error('Provide at least one pin reference in "pins" (e.g. ["U1.5", "U3.4"]).');
   }
   const next = cloneProject(project);
-  const cleanPins = [...new Set(pins.map((p) => String(p).trim()).filter(Boolean))];
+  const cleanPins = [...new Set(pins.map((p) => p.trim()))];
 
   if (replace) {
     const existing = next.schematic.nets.find((n) => n.name === netName);

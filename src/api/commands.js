@@ -18,6 +18,7 @@ import {
   bindPart,
   connectPins,
   createZigbeeProject,
+  requireCurrentPcb,
   setNoConnect,
   setRequirement,
   summarizeProjectStatus,
@@ -131,6 +132,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       project_active: !!proj,
       project_name: proj?.meta?.name ?? null,
       board: summaryOf(cur),
+      pcb_stale: !!proj?.stale?.pcb,
       pending_proposal: s.proposal
         ? {
             base_revision: s.proposal.baseRevision,
@@ -459,6 +461,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
     if (name === 'route_board') {
       const cur = store.current();
       if (!cur) throw new Error('No PCB is loaded or compiled yet. Call compile_to_pcb or load_board first.');
+      requireCurrentPcb(store.currentProject());
       const wantEngine = a.engine === 'server' ? 'server' : 'wasm';
       const maxPasses = Math.max(1, Math.min(100, Math.round(Number(a.max_passes ?? 40) || 40)));
       const seed = Math.max(0, Math.round(Number(a.seed ?? 0) || 0));
@@ -612,6 +615,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       return {
         target: entry === store.state.proposal ? 'proposal' : 'current',
         revision: store.currentRev()?.revision ?? 0,
+        pcb_stale: !!store.currentProject()?.stale?.pcb,
         ...entry.drc,
         summary: explainDrcSummary(entry.drc),
       };
@@ -834,6 +838,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         return { kind: 'board', filename: outName, bytes: bytes.length, sha256, text: dec.decode(bytes) };
       }
 
+      requireCurrentPcb(store.currentProject());
       if (entry.format === 'dsn') {
         throw new Error(
           'Gerber/Excellon fabrication export is not available for Specctra .dsn boards because routed traces live in the .ses session file. Download the .ses file, import it into the original KiCad .kicad_pcb, and export fabrication files from the .kicad_pcb.'
@@ -848,7 +853,8 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
           proBytes: entry.proBytes,
           druBytes: entry.druBytes,
         });
-        store.setFabCache(fab);
+        // The Export tab offers individual downloads for the approved PCB.
+        if (target === 'current') store.setFabCache(fab);
         if (a.kind === 'manifest') {
           return { kind: 'manifest', manifest: fab.manifest, ms: Math.round(fab.ms) };
         }

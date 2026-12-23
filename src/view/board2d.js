@@ -5,6 +5,33 @@
 import { canvasPalette } from '../theme.js';
 import { bindCanvasPointers } from './canvas-pointers.js';
 
+function padVisible(pad, view, layerCount) {
+  if (view.pads === false) return false;
+  if (!pad.is_smd || pad.layers?.length !== 1) return true;
+  const layer = pad.layers[0];
+  if (layer === 0) return view.front !== false;
+  return layer !== layerCount - 1 || view.back !== false;
+}
+
+// Reject only when every point is beyond the same edge. An entire trace
+// can cross the viewport without a single vertex inside it.
+function outside(pts, left, right, bottom, top) {
+  let west = true, east = true, south = true, north = true;
+  for (let i = 0; i < pts.length; i++) {
+    const x = pts[i][0], y = pts[i][1];
+    west &&= x < left;
+    east &&= x > right;
+    south &&= y < bottom;
+    north &&= y > top;
+    if (!west && !east && !south && !north) return false;
+  }
+  return true;
+}
+
+function tracesByLayer(inspect) {
+  return [...(inspect?.traces || [])].sort((a, b) => b.layer - a.layer);
+}
+
 export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} } = {}) {
   const ctx = canvas.getContext('2d');
   let inspect = null;
@@ -29,19 +56,22 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
   let cssH = 500;
   let measured = false;
   let dpr = Math.min(window.devicePixelRatio || 1, 2);
-  let netNameById = new Map();
-  let netIdByName = new Map();
+  const netNameById = new Map();
+  const netIdByName = new Map();
+  let orderedTraces = [];
 
   function resize() {
     const rect = canvas.getBoundingClientRect();
     if (rect.width < 20 || rect.height < 20) return;
     const nextW = Math.round(rect.width);
     const nextH = Math.round(rect.height);
+    const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (measured && nextW === cssW && nextH === cssH && nextDpr === dpr) return;
     const sizeChanged = !measured || Math.abs(nextW - cssW) > 24 || Math.abs(nextH - cssH) > 24;
     measured = true;
     cssW = nextW;
     cssH = nextH;
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    dpr = nextDpr;
     canvas.width = Math.round(cssW * dpr);
     canvas.height = Math.round(cssH * dpr);
     if (sizeChanged && inspect && !view.focus_issue) fit();
@@ -89,12 +119,20 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
 
   function setData(nextInspect, nextDrc, nextView, nextSelection, { refit = false } = {}) {
     const prevName = inspect?.design_name;
+    // View changes share one immutable inspection. Keep only its indexes.
+    if (nextInspect !== inspect) {
+      orderedTraces = tracesByLayer(nextInspect);
+      netNameById.clear();
+      netIdByName.clear();
+      for (const net of nextInspect?.nets || []) {
+        netNameById.set(net.id, net.name);
+        netIdByName.set(net.name, net.id);
+      }
+    }
     inspect = nextInspect;
     drc = nextDrc;
     if (nextView) view = { ...view, ...nextView };
     selection = nextSelection ?? null;
-    netNameById = new Map((inspect?.nets || []).map((n) => [n.id, n.name]));
-    netIdByName = new Map((inspect?.nets || []).map((n) => [n.name, n.id]));
     if (refit || (inspect && inspect.design_name !== prevName)) {
       fit();
     } else {
@@ -217,13 +255,18 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
       }
     }
 
-    const localNetIds = new Map((useInspect.nets || []).map((n) => [n.name, n.id]));
-    const hlNetId = useView.highlight_net ? localNetIds.get(useView.highlight_net) ?? -1 : -1;
+    // preview_board can request a different revision from the on-screen PCB.
+    const active = useInspect === inspect;
+    const hlNetId = !useView.highlight_net ? -1 : active
+      ? netIdByName.get(useView.highlight_net)
+      : useInspect.nets?.find(n => n.name === useView.highlight_net)?.id;
     const hlComp = useView.highlight_component || '';
     const netSelected = hlNetId > 0 && selection?.kind === 'net' && selection.net === useView.highlight_net;
 
     // 4. Copper traces (back/inner first, top on top)
-    const traces = [...(useInspect.traces || [])].sort((a, b) => b.layer - a.layer);
+    const traces = active ? orderedTraces : tracesByLayer(useInspect);
+    const halfW = w / (2 * useCam.scale);
+    const halfH = h / (2 * useCam.scale);
     g.lineCap = 'round';
     g.lineJoin = 'round';
     for (const tr of traces) {
@@ -232,6 +275,10 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
       if (isTop && useView.front === false) continue;
       if (isBot && useView.back === false) continue;
       if (!tr.pts || tr.pts.length < 2) continue;
+      const width = Math.max(1.3, (tr.width_mm || 0.2) * useCam.scale);
+      const margin = (width / 2 + 1) / useCam.scale;
+      if (outside(tr.pts, useCam.cx - halfW - margin, useCam.cx + halfW + margin,
+          useCam.cy - halfH - margin, useCam.cy + halfH + margin)) continue;
 
       const isHl = hlNetId > 0 && tr.net_id === hlNetId;
       g.globalAlpha = hlNetId > 0 && !isHl ? 0.25 : 0.94;
@@ -242,13 +289,14 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
           : isBot
             ? pal.botCopper
             : pal.innerCopper;
-      g.lineWidth = Math.max(1.3, (tr.width_mm || 0.2) * useCam.scale);
+      g.lineWidth = width;
       g.beginPath();
-      tr.pts.forEach(([x, y], i) => {
-        const [sx, sy] = proj(x, y);
+      for (let i = 0; i < tr.pts.length; i++) {
+        const sx = w * 0.5 + (tr.pts[i][0] - useCam.cx) * useCam.scale;
+        const sy = h * 0.5 - (tr.pts[i][1] - useCam.cy) * useCam.scale;
         if (i === 0) g.moveTo(sx, sy);
         else g.lineTo(sx, sy);
-      });
+      }
       g.stroke();
     }
     g.globalAlpha = 1;
@@ -256,10 +304,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     // 5. Pads & drills
     if (useView.pads !== false && useInspect.pads?.length) {
       for (const p of useInspect.pads) {
-        if (p.is_smd && p.layers?.length === 1) {
-          if (p.layers[0] === 0 && useView.front === false) continue;
-          if (p.layers[0] === layerCount - 1 && layerCount > 1 && useView.back === false) continue;
-        }
+        if (!padVisible(p, useView, layerCount)) continue;
         const [px, py] = proj(p.x_mm, p.y_mm);
         const isHl =
           (hlNetId > 0 && p.net_id === hlNetId) ||
@@ -445,7 +490,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
   }
 
   function draw() {
-    if (!ctx) return;
+    if (!ctx || canvas.hidden) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     renderToContext(ctx, cssW, cssH);
   }
@@ -491,8 +536,10 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     }
 
     // Priority 3: Pads
+    const layerCount = Math.max(1, (inspect.layers || []).length);
     let bestPad = null;
     for (const p of inspect.pads || []) {
+      if (!padVisible(p, view, layerCount)) continue;
       const d = Math.hypot(p.x_mm - bx, p.y_mm - by);
       if (d <= tolMm * 1.1 && (!bestPad || d < bestPad.d)) bestPad = { d, p };
     }
@@ -511,7 +558,6 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     }
 
     // Priority 4: Traces (skip hidden layers)
-    const layerCount = Math.max(1, (inspect.layers || []).length);
     for (const tr of inspect.traces || []) {
       if (!tr.pts || tr.pts.length < 2) continue;
       if (tr.layer === 0 && view.front === false) continue;
