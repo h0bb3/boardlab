@@ -63,6 +63,8 @@ async function startMockOpenAiServer() {
   let slowStream = false;
   let controlledStream = false;
   let activeStream = null;
+  let nextStreamSeq = 0;
+  let consumedStreamSeq = 0;
   let streamWaiters = [];
 
   const server = http.createServer(async (req, res) => {
@@ -86,7 +88,9 @@ async function startMockOpenAiServer() {
 
     if (controlledStream) {
       res.write('data: {"choices":[{"delta":{"content":"Inspecting schematic nets...\\n"}}]}\n\n');
+      nextStreamSeq += 1;
       const ctrl = {
+        seq: nextStreamSeq,
         closed: false,
         push(text) {
           if (!this.closed && !res.writableEnded) {
@@ -163,7 +167,10 @@ async function startMockOpenAiServer() {
       controlledStream = Boolean(flag);
     },
     waitForStream(timeoutMs = 8000) {
-      if (activeStream && !activeStream.closed) return Promise.resolve(activeStream);
+      if (activeStream && !activeStream.closed && activeStream.seq > consumedStreamSeq) {
+        consumedStreamSeq = activeStream.seq;
+        return Promise.resolve(activeStream);
+      }
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           streamWaiters = streamWaiters.filter((fn) => fn !== onReady);
@@ -171,6 +178,7 @@ async function startMockOpenAiServer() {
         }, timeoutMs);
         const onReady = (ctrl) => {
           clearTimeout(timer);
+          consumedStreamSeq = ctrl.seq;
           resolve(ctrl);
         };
         streamWaiters.push(onReady);
@@ -1753,12 +1761,71 @@ async function main() {
       assert.equal(afterStop.traceOpen, true, 'Stop must preserve open .msg-trace');
       assert.equal(afterStop.jumpHidden, false, 'Jump to latest stays available after Stop while scrolled up');
 
-      // Mobile (390x844) layout check for Jump to latest pill
+      // Small-step trackpad wheel scroll upward during rapid 25 ms streaming on desktop
+      await cdp.evalJs(aiSession, `document.getElementById('chat-jump-btn').click()`);
+      await sleep(60);
+      const streamWheelPromise = mockAi.waitForStream();
+      await cdp.evalJs(
+        aiSession,
+        `(() => {
+          const inp = document.getElementById('chat-input');
+          inp.value = 'Stream rapid updates for wheel test';
+          document.getElementById('chat-form').requestSubmit();
+        })()`
+      );
+      const streamWheel = await streamWheelPromise;
+      await cdp.waitFor(aiSession, `window.boardlab.ai().running`, 8_000);
+      let wheelTick = 0;
+      const wheelTimer = setInterval(() => {
+        wheelTick += 1;
+        streamWheel.push(`Wheel chunk ${wheelTick}\n`);
+      }, 25);
+      try {
+        const logCenter = await cdp.evalJs(
+          aiSession,
+          `(() => {
+            const r = document.getElementById('chat-log').getBoundingClientRect();
+            return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+          })()`
+        );
+        for (let i = 0; i < 6; i++) {
+          await cdp.send(
+            'Input.dispatchMouseEvent',
+            { type: 'mouseWheel', x: logCenter.x, y: logCenter.y, deltaX: 0, deltaY: -4 },
+            aiSession
+          );
+          await sleep(25);
+        }
+        await sleep(140);
+      } finally {
+        clearInterval(wheelTimer);
+        streamWheel.finish('Wheel rapid stream complete.');
+      }
+      await cdp.waitFor(
+        aiSession,
+        `!window.boardlab.ai().running && document.getElementById('chat-log').textContent.includes('Wheel rapid stream complete.')`,
+        8_000
+      );
+      const afterWheelRapid = await cdp.evalJs(
+        aiSession,
+        `(() => {
+          const log = document.getElementById('chat-log');
+          return {
+            distFromBottom: log.scrollHeight - log.clientHeight - log.scrollTop,
+            jumpHidden: document.getElementById('chat-jump-btn').hidden,
+          };
+        })()`
+      );
+      assert.ok(afterWheelRapid.distFromBottom > 20, `Small wheel steps must escape rapid stream (got ${afterWheelRapid.distFromBottom}px)`);
+      assert.equal(afterWheelRapid.jumpHidden, false, 'Jump to latest must show after small wheel scroll during rapid stream');
+
+      // Mobile (390x844) layout check for Jump to latest pill + slow small-step touch drag during rapid 25 ms streaming
       await cdp.send(
         'Emulation.setDeviceMetricsOverride',
         { width: 390, height: 844, deviceScaleFactor: 2, mobile: true },
         aiSession
       );
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 }, aiSession);
       await sleep(120);
       const mobJump = await cdp.evalJs(
         aiSession,
@@ -1787,7 +1854,77 @@ async function main() {
       assert.equal(mobAfterJump.nearBottom, true);
       assert.equal(mobAfterJump.jumpHidden, true);
 
+      // Slow small-step touch drag upward during rapid 25 ms streaming on 390x844
+      const streamTouchPromise = mockAi.waitForStream();
+      await cdp.evalJs(
+        aiSession,
+        `(() => {
+          const inp = document.getElementById('chat-input');
+          inp.value = 'Stream rapid updates for mobile touch test';
+          document.getElementById('chat-form').requestSubmit();
+        })()`
+      );
+      const streamTouch = await streamTouchPromise;
+      await cdp.waitFor(aiSession, `window.boardlab.ai().running`, 8_000);
+      let touchTick = 0;
+      const touchTimer = setInterval(() => {
+        touchTick += 1;
+        streamTouch.push(`Touch chunk ${touchTick}\n`);
+      }, 25);
+      try {
+        const logBox = await cdp.evalJs(
+          aiSession,
+          `(() => {
+            const r = document.getElementById('chat-log').getBoundingClientRect();
+            return { x: r.left + r.width / 2, top: r.top + 10, height: r.height };
+          })()`
+        );
+        const startY = logBox.top;
+        await cdp.send(
+          'Input.dispatchTouchEvent',
+          { type: 'touchStart', touchPoints: [{ x: logBox.x, y: startY, id: 1 }] },
+          aiSession
+        );
+        for (let step = 1; step <= 24; step++) {
+          await sleep(16);
+          await cdp.send(
+            'Input.dispatchTouchEvent',
+            { type: 'touchMove', touchPoints: [{ x: logBox.x, y: startY + step * 3, id: 1 }] },
+            aiSession
+          );
+        }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, aiSession);
+        await sleep(140);
+      } finally {
+        clearInterval(touchTimer);
+        streamTouch.finish('Touch rapid stream complete.');
+      }
+      await cdp.waitFor(
+        aiSession,
+        `!window.boardlab.ai().running && document.getElementById('chat-log').textContent.includes('Touch rapid stream complete.')`,
+        8_000
+      );
+      const afterTouchRapid = await cdp.evalJs(
+        aiSession,
+        `(() => {
+          const log = document.getElementById('chat-log');
+          return {
+            distFromBottom: log.scrollHeight - log.clientHeight - log.scrollTop,
+            jumpHidden: document.getElementById('chat-jump-btn').hidden,
+          };
+        })()`
+      );
+      assert.ok(afterTouchRapid.distFromBottom > 30, `Slow touch drag must escape rapid 25 ms stream (got ${afterTouchRapid.distFromBottom}px)`);
+      assert.equal(afterTouchRapid.jumpHidden, false, 'Jump to latest must appear after slow touch drag during rapid stream');
+
+      await cdp.evalJs(aiSession, `document.getElementById('chat-jump-btn').click()`);
+      await sleep(80);
+      const mobAfterTouchJump = await readScrollState(beforeScroll.msgId);
+      assert.equal(mobAfterTouchJump.nearBottom, true);
+      assert.equal(mobAfterTouchJump.jumpHidden, true);
+
       // Restore desktop viewport & disable controlled stream
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false }, aiSession);
       await cdp.send(
         'Emulation.setDeviceMetricsOverride',
         { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false },

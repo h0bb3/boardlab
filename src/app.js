@@ -45,6 +45,7 @@ let chatFollow = true;
 let chatHasUnread = false;
 let chatLastScrollTop = 0;
 let chatAnchor = null;
+let chatTouchMinY = null;
 const chatMsgSnapshots = new Map();
 let toastTimer = null;
 let activityTimer = null;
@@ -171,18 +172,36 @@ function restoreChatAnchor(logEl, anchor) {
   return true;
 }
 
+function detachChatFollow(logEl) {
+  if (!logEl || logEl.clientHeight <= 0) return;
+  if (logEl.scrollHeight <= logEl.clientHeight + 2) return;
+  if (!chatFollow) return;
+  chatFollow = false;
+  chatAnchor = captureChatAnchor(logEl);
+  chatLastScrollTop = logEl.scrollTop;
+}
+
 function syncChatFollowBeforeUpdate(logEl) {
   if (!logEl || logEl.clientHeight <= 0) return;
+  const curTop = logEl.scrollTop;
+  const distFromBottom = logEl.scrollHeight - logEl.clientHeight - curTop;
   if (chatFollow) {
-    // Detect an upward scroll even if the async scroll event has not fired yet.
-    if (logEl.scrollTop < chatLastScrollTop - 4 && !isChatNearBottom(logEl)) {
+    // Any upward movement away from the bottom detaches follow even before the async scroll event fires.
+    if (curTop < chatLastScrollTop - 0.5 && distFromBottom > 0.5) {
       chatFollow = false;
       chatAnchor = captureChatAnchor(logEl);
+      chatLastScrollTop = curTop;
     }
-  } else if (isChatNearBottom(logEl)) {
+  } else if (logEl.scrollHeight <= logEl.clientHeight + 2) {
     chatFollow = true;
     chatHasUnread = false;
     chatAnchor = null;
+    chatLastScrollTop = 0;
+  } else if (curTop > chatLastScrollTop + 0.5 && isChatNearBottom(logEl)) {
+    chatFollow = true;
+    chatHasUnread = false;
+    chatAnchor = null;
+    chatLastScrollTop = curTop;
   }
 }
 
@@ -395,15 +414,9 @@ function renderChatLog(messages) {
     } else {
       if (anchor) restoreChatAnchor(logEl, anchor);
       chatLastScrollTop = logEl.scrollTop;
-      if (isChatNearBottom(logEl)) {
-        chatFollow = true;
-        chatHasUnread = false;
-        chatAnchor = null;
-      } else {
-        chatAnchor = captureChatAnchor(logEl);
-        if (hasChangedBelowViewport(logEl, changedIds)) {
-          chatHasUnread = true;
-        }
+      chatAnchor = captureChatAnchor(logEl);
+      if (hasChangedBelowViewport(logEl, changedIds)) {
+        chatHasUnread = true;
       }
     }
   } else if (!chatFollow && changedIds.size > 0) {
@@ -1524,16 +1537,73 @@ $('chat-log').addEventListener(
   () => {
     const logEl = $('chat-log');
     if (!logEl || logEl.clientHeight <= 0) return;
-    chatLastScrollTop = logEl.scrollTop;
-    if (isChatNearBottom(logEl)) {
+    const curTop = logEl.scrollTop;
+    const distFromBottom = logEl.scrollHeight - logEl.clientHeight - curTop;
+    const movedUp = curTop < chatLastScrollTop - 0.5;
+    const movedDown = curTop > chatLastScrollTop + 0.5;
+    chatLastScrollTop = curTop;
+    if (logEl.scrollHeight <= logEl.clientHeight + 2) {
       chatFollow = true;
       chatHasUnread = false;
       chatAnchor = null;
-    } else {
+    } else if (movedUp && distFromBottom > 0.5) {
+      // Moving upward detaches follow immediately, even within CHAT_BOTTOM_SLOP.
       chatFollow = false;
+      chatAnchor = captureChatAnchor(logEl);
+    } else if (movedDown && isChatNearBottom(logEl)) {
+      // Only re-attach within CHAT_BOTTOM_SLOP when scrolling downward toward the end.
+      chatFollow = true;
+      chatHasUnread = false;
+      chatAnchor = null;
+    } else if (!chatFollow) {
       chatAnchor = captureChatAnchor(logEl);
     }
     updateJumpLatestBtn();
+  },
+  { passive: true }
+);
+$('chat-log').addEventListener(
+  'wheel',
+  (e) => {
+    if (e.deltaY < 0) detachChatFollow($('chat-log'));
+  },
+  { passive: true }
+);
+$('chat-log').addEventListener(
+  'touchstart',
+  (e) => {
+    chatTouchMinY = e.touches.length === 1 ? e.touches[0].clientY : null;
+  },
+  { passive: true }
+);
+$('chat-log').addEventListener(
+  'touchmove',
+  (e) => {
+    if (e.touches.length !== 1) {
+      chatTouchMinY = null;
+      return;
+    }
+    const y = e.touches[0].clientY;
+    if (chatTouchMinY === null || y < chatTouchMinY) {
+      chatTouchMinY = y;
+    } else if (y > chatTouchMinY + 1) {
+      // Finger moving down scrolls the log upward toward earlier messages.
+      detachChatFollow($('chat-log'));
+    }
+  },
+  { passive: true }
+);
+$('chat-log').addEventListener(
+  'touchend',
+  () => {
+    chatTouchMinY = null;
+  },
+  { passive: true }
+);
+$('chat-log').addEventListener(
+  'touchcancel',
+  () => {
+    chatTouchMinY = null;
   },
   { passive: true }
 );

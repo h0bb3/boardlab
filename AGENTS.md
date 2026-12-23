@@ -120,8 +120,11 @@ non-obvious facts here in the same commit as the work.
 - **Designer chat scrolling (`#chat-log`)** reconciles `<article data-msg-id>`
   nodes in place so open `.msg-trace` disclosures and keyboard focus survive
   streaming updates and full `renderAll()` redraws. Follow new text and
-  messages only while already near the bottom (`16 px` slop); detect upward
-  scrolls even before the async `scroll` event fires. When scrolled up,
+  messages only while already at the bottom; any upward movement (`scrollTop`
+  decreasing while away from the bottom, `wheel` with `deltaY < 0`, or a
+  single-finger downward `touchmove` > 1 px) detaches auto-follow immediately
+  even during fast 25 ms streaming, while the `16 px` bottom slop only
+  re-attaches when scrolling downward toward the end. When scrolled up,
   anchor on the first visible surviving `data-msg-id` and its top offset
   (including across 120-message ring-buffer eviction and tab switches), disable
   browser `overflow-anchor` on `#chat-log`, and show the floating
