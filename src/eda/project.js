@@ -879,8 +879,19 @@ export function connectPins(project, { net, pins, replace = false } = {}) {
  * Marks or unmarks a pin as intentionally no-connect (clears ERC unconnected_pin warning).
  */
 export function setNoConnect(project, { pin, no_connect = true } = {}) {
-  const key = String(pin || '').trim();
-  if (!key || !key.includes('.')) throw new Error('Provide "pin" in REF.PIN format (e.g. "U1.8").');
+  const key = typeof pin === 'string' ? pin.trim() : '';
+  const dot = key.indexOf('.');
+  if (dot < 0) throw new Error('Provide "pin" in REF.PIN format (e.g. "U1.8").');
+  // Only validate new markers. Older projects can contain markers for missing pins.
+  if (no_connect) {
+    const ref = key.slice(0, dot);
+    const number = key.slice(dot + 1);
+    const sym = project.schematic.symbols.find((s) => s.ref === ref);
+    if (!sym) throw new Error(`Symbol "${ref}" not found in schematic.`);
+    if (!getSymbol(sym.symbol_id)?.pins.some((p) => String(p.number) === number)) {
+      throw new Error(`Pin "${key}" not found on symbol ${ref} (${sym.symbol_id}).`);
+    }
+  }
   const next = cloneProject(project);
   if (no_connect) {
     removePinFromAllNets(next, key);

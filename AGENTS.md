@@ -194,6 +194,10 @@ non-obvious facts here in the same commit as the work.
     `voltage_domain_mismatch` (over-voltage and supply-to-GND shorts), and
     `unconnected_pin` (cleared via `set_no_connect`), and explicitly lists
     unsupported checks.
+    No-connect markers suppress warnings by exact `REF.PIN` string. Validate
+    new markers against the current schematic symbol's library pins before
+    changing nets or history. Otherwise a later symbol can inherit a silent
+    pin. Allow clearing old markers even if the pin no longer exists.
   - Unified undo/redo history (`src/doc/state.js` & `bridge/mcp-headless.js`)
     covers requirement changes, part binds, schematic edits (including atomic
     multi-net `connect_pins` fixes), `compile_to_pcb`, and `apply_proposal`

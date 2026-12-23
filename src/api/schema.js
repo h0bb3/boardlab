@@ -236,8 +236,8 @@ export const TOOLS = [
     'set_no_connect',
     'Marks or unmarks a schematic pin ("REF.PIN") as intentionally no-connect, clearing ERC unconnected_pin warnings. Undoable in 1 step.',
     {
-      pin: str('Pin reference in REF.PIN format, e.g. "U1.8".'),
-      no_connect: bool('True to mark no-connect (default), false to clear the marker.'),
+      pin: str('Existing schematic symbol and pin number in REF.PIN format, e.g. "U1.8".'),
+      no_connect: bool('True to disconnect the pin and mark it unused (default), false to clear a marker even if the pin is gone.'),
     },
     ['pin']
   ),

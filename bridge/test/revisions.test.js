@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createCommands } from '../../src/api/commands.js';
 import { createStore } from '../../src/doc/state.js';
-import { addBlock, addSymbol, bindPart, connectPins, createZigbeeProject, setRequirement } from '../../src/eda/project.js';
+import { addBlock, addSymbol, bindPart, connectPins, createZigbeeProject, setNoConnect, setRequirement } from '../../src/eda/project.js';
 import { exportFabWasm, inspectBoardWasm, routeBoardWasm } from '../../src/router/wasi.js';
 import { createHeadlessSession } from '../mcp-headless.js';
 
@@ -40,6 +40,15 @@ test('Binding another USB port leaves the primary requirement and wiring alone',
   assert.deepEqual(project.requirements, added.requirements);
   assert.deepEqual(project.schematic.nets, added.schematic.nets);
   assert.throws(() => bindPart(project, { ref: 'J3', part: 'usb_c_6p' }), /incompatible/i);
+});
+
+test('Old no-connect markers can be removed even when the symbol or pin is missing', () => {
+  const project = createZigbeeProject();
+  project.schematic.no_connects = ['R98.1', 'R1.3'];
+  const cleared = setNoConnect(project, { pin: 'R98.1', no_connect: false }).project;
+  assert.deepEqual(cleared.schematic.no_connects, ['R1.3']);
+  assert.deepEqual(setNoConnect(cleared, { pin: 'R1.3', no_connect: false }).project.schematic.no_connects, []);
+  assert.deepEqual(project.schematic.no_connects, ['R98.1', 'R1.3']);
 });
 
 const wasm = await WebAssembly.compile(readFileSync(new URL('../../assets/router/freerouting-rs.wasm', import.meta.url)));
@@ -80,14 +89,49 @@ function headlessCommands() {
   };
 }
 
+function checkedCalls(run) {
+  return async (name, args) => {
+    const { ok, error, result } = await run(name, args);
+    assert.ok(ok, error);
+    return result;
+  };
+}
+
 for (const makeCommands of [browserCommands, headlessCommands]) {
+  test(`${makeCommands.name}: only existing pins can be marked no-connect, rejected edits preserve redo`, async () => {
+    const run = makeCommands();
+    const call = checkedCalls(run);
+    const warnings = erc => erc.issues.filter(i => i.code === 'unconnected_pin').flatMap(i => i.pins).sort();
+    await call('load_project');
+    await call('set_requirement', { key: 'usb_connector', value: 'USB-A' });
+    await call('undo');
+    const before = await call('get_board_state');
+    const project = await call('project_status');
+    assert.equal(before.redo_depth, 1);
+    for (const pin of ['R98.1', 'R1.3', 'R1.01', 'R1.1.extra', 'R1.']) {
+      const rejected = await run('set_no_connect', { pin });
+      assert.equal(rejected.ok, false, pin);
+      assert.match(rejected.error, /symbol|pin/i);
+      assert.deepEqual(await call('get_board_state'), before);
+      assert.deepEqual(await call('project_status'), project);
+    }
+    await call('redo');
+    // USB-A has no CC1 pin, even though the previous J1 did.
+    assert.equal((await run('set_no_connect', { pin: 'J1.5' })).ok, false);
+    await call('add_symbol', { ref: 'R98', part: 'res_1k' });
+    assert.deepEqual(warnings(await call('check_schematic')), ['R98.1', 'R98.2']);
+    const marked = await call('set_no_connect', { pin: ' R98.1 ' });
+    assert.deepEqual(warnings(marked.erc), ['R98.2']);
+    assert.equal((await call('project_status')).schematic.no_connect_count, 1);
+    const wired = await call('connect_pins', { net: 'GND', pins: ['R98.1'] });
+    assert.ok(wired.nets[0].pins.includes('R98.1'));
+    assert.deepEqual(warnings(wired.erc), ['R98.2']);
+    assert.equal((await call('project_status')).schematic.no_connect_count, 0);
+  });
+
   test(`${makeCommands.name}: stale PCB cannot be routed or sent to fabrication across undo, redo and branching`, async () => {
     const run = makeCommands();
-    const call = async (name, args) => {
-      const { ok, error, result } = await run(name, args);
-      assert.ok(ok, error);
-      return result;
-    };
+    const call = checkedCalls(run);
     await call('load_project');
     const original = await call('compile_to_pcb');
     await call('set_requirement', { key: 'usb_connector', value: 'USB-A' });
