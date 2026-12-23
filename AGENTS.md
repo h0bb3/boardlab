@@ -92,6 +92,13 @@ non-obvious facts here in the same commit as the work.
 - **Proposals and revision safety:** `route_board` produces a previewable
   proposal by default (`apply: false`). Applying a proposal requires the
   matching `base_revision` and creates one undoable revision step.
+- **Open connections in Route** belong to the PCB being viewed. Read
+  `store.active('active').inspect.nets` even during a preview. The board in
+  `get_board_state` is the approved revision. Hiding Airwires or copper
+  layers must leave counts unchanged. Flag stale PCB counts even at zero.
+  Selecting a net is temporary view state. Drop that selection when the
+  inspected revision or proposal changes so a routed net cannot stay
+  highlighted after its row disappears.
 - **Local WASM only on the hosted site (no server-side routing on `vibedit.app`):**
   Owner decision (2026-12-22): do **not** offer server-side routing on
   `vibedit.app` so routing workloads cannot saturate the small host server.

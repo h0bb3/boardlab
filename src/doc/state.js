@@ -162,6 +162,7 @@ export function createStore() {
     state.selectedIssueDetail = null;
     // A requirement swap can remove a symbol or bind a new part to its reference.
     const sel = state.selection;
+    if (sel?.kind === 'net') clearSelection();
     if (sel?.kind === 'symbol') {
       const sym = nextEntry.project?.schematic.symbols.find((s) => s.ref === sel.ref);
       if (!sym || sym.part_id !== sel.part_id || (sel.point_mm && nextEntry.project.stale?.pcb)) clearSelection();
@@ -173,6 +174,7 @@ export function createStore() {
   }
 
   function setProposal(prop) {
+    if (state.selection?.kind === 'net') clearSelection();
     state.proposal = prop;
     state.fabCache = null;
     notify();
@@ -218,6 +220,7 @@ export function createStore() {
 
   function discardProposal() {
     const had = !!state.proposal;
+    if (had && state.selection?.kind === 'net') clearSelection();
     state.proposal = null;
     state.fabCache = null;
     state.selectedIssueDetail = null;
@@ -226,6 +229,7 @@ export function createStore() {
   }
 
   function clearSelection() {
+    if (state.selection?.kind === 'net') state.view.highlight_net = '';
     if (state.selection?.ref === state.view.highlight_component) state.view.highlight_component = '';
     state.selection = null;
   }
@@ -267,6 +271,9 @@ export function createStore() {
   }
 
   function setView(patch) {
+    if (state.selection?.kind === 'net' && 'highlight_net' in patch && patch.highlight_net !== state.selection.net) {
+      clearSelection();
+    }
     if (patch.mode && ['blocks', 'schematic', 'pcb'].includes(patch.mode)) {
       state.viewMode = patch.mode;
     }

@@ -36,6 +36,7 @@ let activeTab = 'designer';
 let partQuery = '';
 let partCategory = '';
 let renderedBom = '';
+let renderedNets;
 let toastTimer = null;
 let activityTimer = null;
 
@@ -556,6 +557,64 @@ function renderPartsTab(proj, s, cost) {
   $('cost-disclaimer').textContent = `${cost.extended_feeder_note} ${cost.cost_disclaimer}`;
 }
 
+function renderOpenNets(inspect, s, stale) {
+  const list = $('open-nets');
+  const total = $('open-total');
+  const status = $('open-nets-status');
+  const count = inspect?.stats.open_connections;
+  total.hidden = !inspect;
+  total.textContent = count ?? '';
+
+  // Inspections are snapshots. Keep the buttons (and keyboard focus) across view changes.
+  if (renderedNets !== inspect?.nets) {
+    renderedNets = inspect?.nets;
+    const nets = (renderedNets || [])
+      .filter((n) => n.open_connections > 0)
+      .sort((a, b) => b.open_connections - a.open_connections || a.name.localeCompare(b.name, 'en'));
+    list.replaceChildren(...nets.map(({ name, open_connections: open }) => {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.openNet = name;
+      button.setAttribute('aria-label', `${name}, ${open} open connection${open === 1 ? '' : 's'}`);
+      const label = document.createElement('span');
+      label.className = 'mono';
+      label.textContent = name;
+      const number = document.createElement('strong');
+      number.textContent = open;
+      button.append(label, number);
+      item.append(button);
+      return item;
+    }));
+    list.hidden = !nets.length;
+    list.scrollTop = 0;
+    $('tab-route').scrollTop = 0;
+  }
+  const highlight = s.viewMode === 'pcb' ? s.view.highlight_net : '';
+  for (const button of list.querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', String(button.dataset.openNet === highlight));
+  }
+  $('clear-net-btn').hidden = !inspect || !highlight;
+  const outdated = !!(inspect && stale);
+  status.className = outdated ? 'status-box warn' : 'hint';
+  const size = list.childElementCount;
+  let message;
+  if (!inspect) message = 'No PCB yet. Compile a schematic or load a board.';
+  else if (outdated) message = 'PCB out of date. Recompile to update these counts.';
+  else if (!count) message = 'All nets connected.';
+  else if (!s.view.ratsnest) message = 'Airwires are hidden. Turn them on to see dashed lines.';
+  else message = `${size} net${size === 1 ? '' : 's'} · Select a net to highlight it on the PCB.`;
+  if (s.proposal) message = 'Proposal preview · ' + message;
+  if (status.textContent !== message) status.textContent = message;
+}
+
+function highlightOpenNet(name) {
+  const selection = name ? { kind: 'net', net: name, label: `Net ${name}` } : null;
+  store.setSelection(selection, { mode: 'pcb', highlight_net: name, highlight_component: '', focus_issue: '' });
+  commands.syncCanvases();
+  if (name) board2d.fit();
+}
+
 function renderAll() {
   const s = store.state;
   const rev = store.currentRev();
@@ -824,7 +883,8 @@ function renderAll() {
     $('drc-unsupported-list').innerHTML = '';
   }
 
-  // Route tab compile card + engine controls
+  // Route tab: use the same inspection as the canvas and the Open KPI.
+  renderOpenNets(act?.inspect, s, proj?.stale?.pcb);
   $('compile-card').hidden = !proj;
   if (proj) {
     const canCompile = proj.erc?.passed;
@@ -1109,7 +1169,9 @@ $('modal-backdrop').addEventListener('click', (e) => {
   if (e.target === $('modal-backdrop')) closeModal();
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !$('modal-backdrop').hidden) closeModal();
+  if (e.key !== 'Escape') return;
+  if (!$('modal-backdrop').hidden) closeModal();
+  else if (activeTab === 'route' && !$('clear-net-btn').hidden) highlightOpenNet('');
 });
 $('connect-btn').addEventListener('click', renderConnectModal);
 $('agent-banner').addEventListener('click', renderConnectModal);
@@ -1252,6 +1314,15 @@ $('erc-issue-list').addEventListener('click', async (e) => {
     store.notify();
     showToast(`Focused ${exp.id}`);
   }
+});
+
+$('open-nets').addEventListener('click', (e) => {
+  const button = e.target.closest('[data-open-net]');
+  if (button) highlightOpenNet(button.getAttribute('aria-pressed') === 'true' ? '' : button.dataset.openNet);
+});
+$('clear-net-btn').addEventListener('click', () => {
+  $('open-nets').querySelector('[aria-pressed="true"]')?.focus();
+  highlightOpenNet('');
 });
 
 $('compile-pcb-btn').addEventListener('click', () => designer.stepCompilePcb());

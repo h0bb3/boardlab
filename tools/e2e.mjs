@@ -6,7 +6,7 @@
 //       Requirements & Blocks -> Parts (batch estimates + live USB-C <-> USB-A swap)
 //       -> Schematic + real ERC (TX<->TX + RX<->RX) -> 1-step undoable fix (Undo + Redo verified)
 //       -> Compile to KiCad 9 PCB (with RF keepout) -> local WASM autoroute (0 open, 0 DRC errors)
-//       -> Apply -> RS-274X Gerbers + Excellon drill
+//       -> Open nets, preview + discard, apply + undo/redo -> RS-274X Gerbers + Excellon drill
 //   - Live browser-tab MCP round trip via @modelcontextprotocol/sdk:
 //       Step 2 tools (project_status, search_parts, preview_board schematic & PCB PNGs)
 //       + Step 1 bench boards (sonde_xilinx t720 SHA-256 verification, ecc83 UI consent gate & pour warning)
@@ -573,6 +573,172 @@ async function checkCosts(cdp, sessionId, shotDir, mobile) {
   console.log(`  ${device} costs: 3/5/10/25×, USB swap + undo, unpriced parts, ${mobile ? 'touch' : 'keyboard'} and history passed`);
 }
 
+async function checkOpenRows(cdp, sessionId, stage) {
+  const data = await cdp.evalJs(sessionId, `(() => {
+    const s = boardlab.state(), rev = s.history[s.cursor];
+    const inspect = (s.proposal || rev.board)?.inspect;
+    const all = selector => [...document.querySelectorAll(selector)];
+    const total = document.getElementById('open-total');
+    return {
+      expected: inspect?.nets.map(n => [n.name, n.open_connections]),
+      open: inspect?.stats.open_connections,
+      total: total.hidden ? null : Number(total.textContent),
+      status: document.getElementById('open-nets-status').innerText,
+      preview: !!s.proposal, stale: !!rev.project?.stale?.pcb,
+      rows: all('#open-nets button').filter(b => b.checkVisibility())
+        .map(b => [b.firstElementChild.textContent, Number(b.lastElementChild.textContent)]),
+      overflow: all('html, #tab-route, #open-nets-card, #open-nets, #open-nets button')
+        .filter(el => el.scrollWidth > el.clientWidth).map(el => el.id || el.dataset.openNet),
+    };
+  })()`);
+  assert.deepEqual(data.overflow, [], stage);
+  if (!data.expected) {
+    assert.equal(data.total, null, stage);
+    assert.deepEqual(data.rows, []);
+    assert.match(data.status, /No PCB/);
+    return;
+  }
+  const expected = data.expected.filter(([, count]) => count > 0)
+    .sort(([a, x], [b, y]) => y - x || a.localeCompare(b, 'en'));
+  assert.deepEqual(data.rows, expected, stage);
+  assert.equal(data.rows.reduce((sum, [, count]) => sum + count, 0), data.open, stage);
+  assert.equal(data.total, data.open, stage);
+  assert.equal(data.status.includes('Proposal preview'), data.preview);
+  assert.equal(data.status.includes('out of date'), data.stale);
+  assert.equal(data.status.includes('All nets connected'), !data.stale && data.open === 0);
+  return data.open;
+}
+
+/** Exercise Route from the compiled Zigbee PCB. Leave the original board ready for the guided route. */
+async function checkOpenNets(cdp, sessionId, shotDir, mobile) {
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = async (name, args = {}) => {
+    const result = await js(`boardlab.run('${name}', ${JSON.stringify(args)})`);
+    assert.ok(result.ok, result.error);
+  };
+  const check = stage => checkOpenRows(cdp, sessionId, stage);
+  const device = mobile ? 'mobile' : 'desktop';
+  const first = "document.querySelector('#open-nets button')";
+  const enter = () => cdp.press(sessionId, 'Enter', 'Enter', 13, '\r');
+  const tapOrEnter = async element => {
+    if (mobile) await cdp.tap(sessionId, element);
+    else {
+      await js(`${element}.focus()`);
+      await enter();
+      assert.equal(await js(`document.activeElement === ${element}`), true);
+    }
+  };
+  const history = () => js('(() => { const s = boardlab.state(); return [s.cursor, s.history.map(r => [r.revision, r.label])]; })()');
+  await js(`document.querySelector('[data-tab="route"]').click()`);
+  await run('undo');
+  assert.equal(await check('before compilation'), undefined);
+  await run('redo');
+  const open = await check('before routing');
+  assert.ok(open > 0);
+
+  // Compile a real long, markup-like name, then undo both test revisions.
+  const longName = 'UART_<TX>&' + 'LongName'.repeat(12);
+  await run('connect_pins', { net: longName, pins: ['U1.5', 'U3.4'] });
+  assert.equal(await check('outdated PCB'), open);
+  await run('compile_to_pcb');
+  await check('long name');
+  const longRow = `[...document.querySelectorAll('#open-nets button')].find(b => b.firstElementChild.textContent === '${longName}')`;
+  await js(`${longRow}.scrollIntoView({block: 'center'})`);
+  await tapOrEnter(longRow);
+  assert.equal(await js('boardlab.state().view.highlight_net'), longName);
+  await check('selected long name');
+  await cdp.shot(sessionId, shotDir, `${device}-net-long.png`);
+  await run('undo');
+  await run('undo');
+
+  const before = await history();
+  const theme = await js("import('./src/theme.js').then(m => m.currentTheme())");
+  for (const mode of ['light', 'dark']) {
+    await js(`import('./src/theme.js').then(m => m.setTheme('${mode}'))`);
+    await run('set_view', { mode: 'schematic', highlight_component: 'R1', focus_issue: 'drc-1' });
+    await tapOrEnter(first);
+    const selected = await js("boardlab.run('get_selection').then(r => r.result)");
+    assert.equal(selected.view_mode, 'pcb');
+    assert.equal(selected.selection.net, 'GND');
+    assert.equal(selected.view.highlight_net, 'GND');
+    assert.equal(selected.view.highlight_component, '');
+    assert.equal(selected.view.focus_issue, '');
+    assert.equal(await js(`${first}.getAttribute('aria-pressed')`), 'true');
+    await cdp.shot(sessionId, shotDir, `${device}-net-${mode}.png`);
+
+    // Count the highlighted pads and dashed segments actually drawn by the PCB canvas.
+    const painted = () => js(`(async () => {
+      const { highlight } = (await import('./src/theme.js')).canvasPalette();
+      const g = document.getElementById('board-canvas').getContext('2d');
+      let pads = 0, wires = 0;
+      for (const op of ['fill', 'fillRect', 'stroke']) {
+        const paint = g[op];
+        g[op] = function (...args) {
+          if (op === 'stroke') {
+            if (g.strokeStyle === highlight && g.getLineDash().length) wires++;
+          } else if (g.fillStyle === highlight) pads++;
+          paint.apply(g, args);
+        };
+      }
+      document.getElementById('fit-btn').click();
+      for (const op of ['fill', 'fillRect', 'stroke']) delete g[op];
+      return [pads, wires];
+    })()`);
+    assert.deepEqual(await painted(), [11, 10], 'GND pads and airwires');
+    await run('set_view', { ratsnest: false, front: false, back: false, pads: false });
+    assert.deepEqual(await painted(), [0, 0]);
+    if (mobile) await cdp.tap(sessionId, "document.querySelectorAll('#open-nets button')[1]");
+    else {
+      await cdp.press(sessionId, 'Tab', 'Tab', 9);
+      await cdp.press(sessionId, ' ', 'Space', 32, ' ');
+    }
+    assert.equal(await js('boardlab.state().view.highlight_net'), '3V3');
+    assert.equal(await check('layers hidden'), open);
+    assert.deepEqual(await painted(), [0, 0], 'Selecting a net must respect hidden layers and Airwires');
+    await run('set_view', { front: true, back: true, pads: true });
+    assert.deepEqual(await painted(), [6, 0]);
+    await run('set_view', { ratsnest: true });
+    assert.deepEqual(await painted(), [6, 5]);
+    if (mobile) await cdp.tap(sessionId, "document.getElementById('clear-net-btn')");
+    else await cdp.press(sessionId, 'Escape', 'Escape', 27);
+    assert.equal(await js('boardlab.state().view.highlight_net'), '');
+    await tapOrEnter(first);
+    await tapOrEnter(first);
+    assert.deepEqual(await painted(), [0, 0]);
+    assert.equal(await js('boardlab.state().selection'), null);
+    assert.deepEqual(await history(), before, 'Row selection and clearing must preserve undo and redo');
+  }
+  await js(`import('./src/theme.js').then(m => m.setTheme('${theme}'))`);
+  await tapOrEnter(first);
+  await js("document.getElementById('run-route-btn').click()");
+  await cdp.waitFor(sessionId, '!!boardlab.state().proposal && !boardlab.state().busy');
+  assert.equal(await check('proposal'), 0);
+  assert.equal(await js('boardlab.state().view.highlight_net'), '');
+  await cdp.shot(sessionId, shotDir, `${device}-net-preview.png`);
+  await js("document.getElementById('banner-discard-btn').click()");
+  await cdp.waitFor(sessionId, '!boardlab.state().proposal');
+  assert.equal(await check('discard'), open);
+  assert.deepEqual(await history(), before);
+  await js(`document.querySelector('[data-tab="designer"]').click()`);
+  console.log(`  ${device} Route: ${open} open → preview 0 → discard ${open}, layers, long name and ${mobile ? 'touch' : 'keyboard'} in both themes passed`);
+}
+
+async function checkAppliedNets(cdp, sessionId) {
+  const js = expr => cdp.evalJs(sessionId, expr);
+  await js(`document.querySelector('[data-tab="route"]').click()`);
+  assert.equal(await checkOpenRows(cdp, sessionId, 'apply'), 0);
+  const applied = await js('boardlab.state().cursor');
+  await js("boardlab.run('undo')");
+  assert.ok(await checkOpenRows(cdp, sessionId, 'undo') > 0);
+  await js("document.querySelector('#open-nets button').click()");
+  assert.equal(await js("document.getElementById('redo-btn').disabled"), false);
+  await js("boardlab.run('redo')");
+  assert.equal(await js('boardlab.state().cursor'), applied);
+  assert.equal(await checkOpenRows(cdp, sessionId, 'redo'), 0);
+  assert.equal(await js('boardlab.state().view.highlight_net'), '');
+  await js(`document.querySelector('[data-tab="designer"]').click()`);
+}
+
 async function main() {
   const shotDir = process.env.E2E_SCREENSHOTS || '';
   const chromeBin = findChrome();
@@ -704,6 +870,7 @@ async function main() {
     await sleep(150);
 
     await checkBom(cdp, sessionId, shotDir, false, 'pcb');
+    await checkOpenNets(cdp, sessionId, shotDir, false);
     await cdp.evalJs(sessionId, `document.getElementById('guided-next-btn').click()`); // Autoroute in WASM
     await cdp.waitFor(
       sessionId,
@@ -737,6 +904,7 @@ async function main() {
       `Boolean(!window.boardlab.state().proposal && window.boardlab.state().history[window.boardlab.state().cursor]?.board?.inspect?.stats?.open_connections === 0 && !window.boardlab.state().busy)`,
       15_000
     );
+    await checkAppliedNets(cdp, sessionId);
     await sleep(220);
     await cdp.shot(sessionId, shotDir, 'desktop-04-zigbee-routed-pcb.png');
 
@@ -932,13 +1100,14 @@ async function main() {
       15_000
     );
     await checkBom(cdp, mobSession, shotDir, true, 'pcb');
+    await checkOpenNets(cdp, mobSession, shotDir, true);
     await cdp.evalJs(mobSession, `window.boardlab.run('route_board', { engine: 'wasm', max_passes: 40, apply: true })`);
     await cdp.waitFor(
       mobSession,
       `Boolean(window.boardlab.state().history[window.boardlab.state().cursor]?.board?.inspect?.stats?.open_connections === 0 && !window.boardlab.state().busy)`,
       25_000
     );
-    await cdp.evalJs(mobSession, `document.querySelector('[data-tab="designer"]').click()`);
+    await checkAppliedNets(cdp, mobSession);
     await sleep(250);
     const mobPcbOverflow = await cdp.evalJs(mobSession, `document.documentElement.scrollWidth > window.innerWidth`);
     assert.equal(mobPcbOverflow, false, 'Mobile routed PCB must have zero horizontal overflow');
@@ -954,6 +1123,8 @@ async function main() {
       `getComputedStyle(document.getElementById('stale-banner')).position`
     );
     assert.equal(mobStalePos, 'static', 'Mobile stale banner must dock statically in flex layout');
+    await cdp.evalJs(mobSession, `document.querySelector('[data-tab="route"]').click()`);
+    assert.equal(await checkOpenRows(cdp, mobSession, 'outdated routed PCB'), 0);
 
     // =========================================================================
     // 4. Browser AI (BYOK / Local OpenAI-compatible mock) in real Chrome

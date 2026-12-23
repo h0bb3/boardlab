@@ -876,6 +876,74 @@ code {
   line-height: 1.45;
 }
 
+#open-nets-card .card-head {
+  min-height: 34px;
+  margin-bottom: 3px;
+}
+
+#open-total {
+  display: inline-block;
+  margin-left: 3px;
+  padding: 2px 8px;
+  font-size: 13px;
+  vertical-align: 1px;
+}
+
+#clear-net-btn {
+  min-height: 34px;
+}
+
+#open-nets-status {
+  margin: 0;
+}
+
+#open-nets {
+  list-style: none;
+  margin: 9px 0 0;
+  padding: 0;
+  max-height: clamp(150px, 24dvh, 286px);
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+#open-nets li + li {
+  border-top: 1px solid var(--border);
+}
+
+#open-nets button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 42px;
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  outline-offset: -2px;
+}
+
+#open-nets strong {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+#open-nets button:hover,
+#open-nets button[aria-pressed='true'] {
+  background: var(--soft);
+  color: var(--accent);
+}
+
+#open-nets button[aria-pressed='true'] {
+  box-shadow: inset 4px 0 var(--accent);
+  font-weight: 700;
+}
+
 .segmented {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1472,6 +1540,10 @@ code {
   .panel-tabs [role='tab'] {
     font-size: 11.5px;
     padding: 5px 2px;
+  }
+
+  #open-nets {
+    max-height: clamp(150px, 18dvh, 220px);
   }
 
   .view-overlay.top-bar {

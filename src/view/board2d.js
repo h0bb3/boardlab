@@ -220,6 +220,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     const localNetIds = new Map((useInspect.nets || []).map((n) => [n.name, n.id]));
     const hlNetId = useView.highlight_net ? localNetIds.get(useView.highlight_net) ?? -1 : -1;
     const hlComp = useView.highlight_component || '';
+    const netSelected = hlNetId > 0 && selection?.kind === 'net' && selection.net === useView.highlight_net;
 
     // 4. Copper traces (back/inner first, top on top)
     const traces = [...(useInspect.traces || [])].sort((a, b) => b.layer - a.layer);
@@ -349,6 +350,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
         const [x1, y1] = proj(wire.from[0], wire.from[1]);
         const [x2, y2] = proj(wire.to[0], wire.to[1]);
         const isHl = hlNetId > 0 && wire.net_id === hlNetId;
+        g.globalAlpha = netSelected && !isHl ? 0.3 : 1;
         g.strokeStyle = isHl ? pal.highlight : pal.ratsnest;
         g.lineWidth = isHl ? 2 : 1.1;
         g.beginPath();
@@ -404,10 +406,12 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
 
     // 10. DRC issue callout rings
     if (useView.issues !== false && useDrc?.issues?.length) {
+      g.save();
       for (const iss of useDrc.issues.slice(0, 80)) {
         if (!Array.isArray(iss.location_mm)) continue;
         const [ix, iy] = proj(iss.location_mm[0], iss.location_mm[1]);
         const isFocused = useView.focus_issue === iss.id || (selection?.kind === 'issue' && selection.id === iss.id);
+        g.globalAlpha = netSelected && !isFocused && !iss.nets?.includes(selection.net) ? 0.25 : 1;
         const col = iss.severity === 'error' ? pal.issueError : pal.issueWarn;
         g.beginPath();
         g.arc(ix, iy, isFocused ? 16 : 9, 0, Math.PI * 2);
@@ -424,6 +428,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
           g.stroke();
         }
       }
+      g.restore();
     }
 
     // 11. Board size badge (drawn clearly inside board bottom-right or clear of overlays)

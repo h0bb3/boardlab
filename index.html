@@ -277,6 +277,15 @@
 
         <!-- Tab 4: Compile & Autoroute -->
         <section id="tab-route" class="tab-body" role="tabpanel" hidden>
+          <div id="open-nets-card" class="section-card">
+            <div class="card-head">
+              <h3 id="open-nets-heading">Open connections <span id="open-total" class="pill-ro" hidden></span></h3>
+              <button type="button" id="clear-net-btn" class="mini-btn btn-secondary" hidden>Clear highlight</button>
+            </div>
+            <p id="open-nets-status" class="hint" role="status"></p>
+            <ul id="open-nets" aria-labelledby="open-nets-heading" hidden></ul>
+          </div>
+
           <div id="compile-card" class="section-card" hidden>
             <h3>Compile schematic to KiCad 9 PCB</h3>
             <p id="compile-hint" class="hint">
