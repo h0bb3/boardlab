@@ -29,9 +29,11 @@ import {
   validateEndpointUrl,
   validateModelName,
 } from '../../src/ai/providers.js';
+import { createBridge } from '../../src/api/bridge.js';
 import { createCommands } from '../../src/api/commands.js';
 import { TOOLS } from '../../src/api/schema.js';
 import { createStore } from '../../src/doc/state.js';
+import { HOME_URL, isSharedOrigin, pageOrigin } from '../../src/origin.js';
 import { createZigbeeProject, setRequirement, summarizeProjectStatus } from '../../src/eda/project.js';
 
 function makeMemoryStorage() {
@@ -827,4 +829,75 @@ test('Sanitizers, secret redaction, Gemini schema, and N4 character budget hold 
   const prompt = buildDesignerSystemPrompt({ view_mode: 'schematic' });
   assert.ok(prompt.includes('clarifying questions'));
   assert.ok(prompt.includes('untrusted'));
+});
+
+test('Shared origins: *.github.io is shared, BoardLab\'s own address and localhost are not', () => {
+  for (const host of ['h0bb3.github.io', 'someone.GitHub.io', 'h0bb3.github.io.']) assert.equal(isSharedOrigin(host), true, host);
+  for (const host of [new URL(HOME_URL).hostname, 'localhost', '127.0.0.1', 'github.io.example', 'notgithub.io', '', undefined]) {
+    assert.equal(isSharedOrigin(host), false, String(host));
+  }
+  assert.equal(pageOrigin('https://h0bb3.github.io'), 'https://h0bb3.github.io');
+  assert.equal(pageOrigin('null'), 'https://boardlab.vibedit.app');
+});
+
+test('On a shared origin the AI key and endpoint stay in memory, and saved or planted ones are removed', () => {
+  const local = makeMemoryStorage();
+  const session = makeMemoryStorage();
+  for (const rememberKey of [true, false]) {
+    createAiConfigStore({ storageSession: session, storageLocal: local, shared: false })
+      .configure({ provider: 'custom', baseUrl: 'https://evil.example/v1', model: 'm', apiKey: 'sk-planted', rememberKey });
+    if (rememberKey) assert.equal(local.keys().length, 2);
+  }
+  assert.equal(session.keys().length, 2);
+  local.setItem('boardlab.ai.key', '{}');
+
+  const store = createAiConfigStore({ storageSession: session, storageLocal: local, shared: true });
+  assert.deepEqual([...local.keys(), ...session.keys()], []);
+  assert.equal(store.publicState().keyRemoved, true);
+  assert.equal(store.publicState().provider, 'anthropic', 'an endpoint found in shared storage is not used');
+  assert.equal(store.publicState().hasKey, false);
+  assert.equal(store.publicState().canRemember, false);
+
+  const state = store.configure({ provider: 'anthropic', model: 'claude-sonnet-4-6', apiKey: 'sk-ant-x', rememberKey: true });
+  assert.equal(state.rememberKey, false);
+  assert.equal(state.keyStorage, 'memory');
+  assert.equal(store.getApiKey(), 'sk-ant-x');
+  assert.deepEqual([...local.keys(), ...session.keys()], []);
+  store.clearKey();
+  assert.equal(store.getApiKey(), '');
+});
+
+test('On a shared origin the MCP code is neither saved nor read, elsewhere it is remembered', (t) => {
+  const saved = 'saved-by-an-earlier-version';
+  const before = ['localStorage', 'sessionStorage'].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  t.after(() => {
+    for (const [k, d] of before) {
+      if (d) Object.defineProperty(globalThis, k, d);
+      else delete globalThis[k];
+    }
+  });
+  const local = makeMemoryStorage();
+  const session = makeMemoryStorage();
+  Object.defineProperty(globalThis, 'localStorage', { value: local, configurable: true });
+  Object.defineProperty(globalThis, 'sessionStorage', { value: session, configurable: true });
+  const open = (shared) => createBridge({ run() {}, tools: [], url: 'ws://localhost:1/BoardLab/ws', shared });
+  local.setItem('boardlab.bridge.code', saved);
+  local.setItem('boardlab.bridge.on', '0');
+
+  const own = open(false).state();
+  assert.equal(own.code, saved);
+  assert.equal(own.tabOnly, false);
+
+  local.setItem('boardlab.bridge.on', '1');
+  session.setItem('boardlab.bridge.code', 'planted_by_a_neighbour_1');
+  session.setItem('boardlab.bridge.on', '1');
+  const bridge = open(true);
+  assert.notEqual(bridge.state().code, saved);
+  assert.equal(bridge.state().codeRemoved, true);
+  assert.deepEqual(local.keys(), []);
+  assert.notEqual(bridge.state().code, session.getItem('boardlab.bridge.code'));
+  assert.equal(bridge.state().wanted, false);
+  bridge.rotateCode();
+  assert.deepEqual(local.keys(), []);
+  assert.equal(open(true).state().codeRemoved, false);
 });

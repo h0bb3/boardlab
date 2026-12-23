@@ -1,5 +1,5 @@
 // Written by tools/stamp.py: do not edit.
-export const BUILD = '619891680c';
+export const BUILD = 'ae1cf971eb';
 export const FILES = [
   "index.html",
   "style.css",
@@ -25,6 +25,7 @@ export const FILES = [
   "src/eda/library.js",
   "src/eda/pcb-compiler.js",
   "src/eda/project.js",
+  "src/origin.js",
   "src/router/client.js",
   "src/router/wasi.js",
   "src/router/worker.js",

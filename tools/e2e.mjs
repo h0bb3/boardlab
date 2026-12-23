@@ -136,6 +136,7 @@ async function launchChrome(chromeBin, userDataDir) {
     '--no-default-browser-check',
     '--disable-background-networking',
     '--disable-gpu',
+    '--host-resolver-rules=MAP e2e.github.io 127.0.0.1',
     '--window-size=1440,900',
     'about:blank',
   ];
@@ -783,6 +784,45 @@ async function checkAppliedNets(cdp, sessionId) {
   await js(`document.querySelector('[data-tab="designer"]').click()`);
 }
 
+/** On *.github.io nothing secret is stored, and what an earlier version saved goes. */
+async function checkSharedOrigin(cdp, url, shotDir) {
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  const js = (expr) => cdp.evalJs(sessionId, expr);
+  await cdp.send('Page.enable', {}, sessionId);
+  await cdp.send('Runtime.enable', {}, sessionId);
+  await cdp.send('Log.enable', {}, sessionId);
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, sessionId);
+  const { identifier } = await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    localStorage.setItem('boardlab.bridge.code', 'saved-by-an-earlier-version');
+    localStorage.setItem('boardlab.bridge.on', '1');
+    localStorage.setItem('boardlab.ai.config', JSON.stringify({ enabled: true, provider: 'custom', model: 'm', baseUrl: 'https://evil.example/v1', rememberKey: true }));
+    localStorage.setItem('boardlab.ai.key', JSON.stringify({ provider: 'custom', origin: 'https://evil.example', key: 'sk-old' }));
+  ` }, sessionId);
+  await cdp.send('Page.navigate', { url }, sessionId);
+  await cdp.waitFor(sessionId, `!!window.boardlab && !!document.body?.innerText.includes('had to be removed from this browser')`);
+  await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier }, sessionId);
+  const secrets = `[...Object.keys(localStorage), ...Object.keys(sessionStorage)].filter(k => /bridge|ai\\./.test(k))`;
+  assert.deepEqual(await js(secrets), []);
+  assert.equal(await js('boardlab.ai().hasKey'), false);
+  assert.equal(await js('boardlab.bridge().wanted'), false);
+
+  await js(`document.getElementById('connect-btn').click()`);
+  assert.equal(await js(`document.querySelector('#shared-origin-note a')?.href`), 'https://boardlab.vibedit.app/');
+  await cdp.shot(sessionId, shotDir, 'mobile-shared-origin-connect.png');
+  await js(`document.getElementById('modal-close').click(); document.getElementById('mode-ai-btn').click()`);
+  assert.equal(await js(`document.getElementById('ai-remember-chk').checkVisibility()`), false);
+  await cdp.shot(sessionId, shotDir, 'mobile-shared-origin-ai.png');
+  // Even a ticked box saves nothing.
+  await js(`document.getElementById('ai-remember-chk').checked = true;
+    document.getElementById('ai-key-input').value = 'sk-ant-shared-test';
+    document.getElementById('ai-save-btn').click()`);
+  assert.equal(await js('boardlab.ai().keyStorage'), 'memory');
+  assert.deepEqual(await js(secrets), []);
+  await cdp.send('Target.closeTarget', { targetId });
+  console.log('Shared origin: nothing secret stored, old records removed.');
+}
+
 async function main() {
   const shotDir = process.env.E2E_SCREENSHOTS || '';
   const chromeBin = findChrome();
@@ -792,9 +832,10 @@ async function main() {
     host: '127.0.0.1',
     base: '/BoardLab',
     serveStatic: true,
-    relayOptions: { allowLocalOrigins: true },
+    relayOptions: { allowLocalOrigins: true, origins: ['http://e2e.github.io'] },
   });
   const baseUrl = `http://127.0.0.1:${srv.port}`;
+  const sharedUrl = `http://e2e.github.io:${srv.port}/`;
   let chrome = null;
   let cdpWs = null;
 
@@ -1317,6 +1358,8 @@ async function main() {
     } finally {
       await mockAi.close();
     }
+
+    await checkSharedOrigin(cdp, sharedUrl, shotDir);
 
     assert.equal(cdp.errors.length, 0, `Browser reported console/runtime errors:\n${cdp.errors.join('\n')}`);
     console.log('ALL CHROME E2E CHECKS PASSED (0 console/page errors).');

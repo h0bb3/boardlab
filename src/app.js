@@ -4,6 +4,7 @@
 import { createAiAgent } from './ai/agent.js';
 import { createAiConfigStore, PROVIDER_LIST, PROVIDERS } from './ai/providers.js';
 import { activity, createBridge, relayUrl } from './api/bridge.js';
+import { HOME_URL } from './origin.js';
 import { createCommands, triggerDownload } from './api/commands.js';
 import { DEMO_BOARDS, TOOLS } from './api/schema.js';
 import { createDesigner } from './demo/designer.js';
@@ -323,9 +324,9 @@ function renderChatMode(b = bridge.state()) {
     } else if (ai.keyStorage === 'local') {
       extra.hidden = false;
       extra.textContent = 'Key: localStorage';
-    } else if (ai.keyStorage === 'session') {
+    } else if (ai.keyStorage === 'session' || ai.keyStorage === 'memory') {
       extra.hidden = false;
-      extra.textContent = 'Key: session';
+      extra.textContent = `Key: ${ai.keyStorage}`;
     } else if (ai.isLocal) {
       extra.hidden = false;
       extra.textContent = 'Local LLM';
@@ -990,6 +991,10 @@ function closeModal() {
   $('modal-backdrop').hidden = true;
 }
 
+function sharedOriginNote(what) {
+  return `<div class="status-box warn" id="shared-origin-note">Other sites share this page's address and its browser storage, so ${what}. To have it remembered, open BoardLab at <a href="${HOME_URL}">${HOME_URL}</a>.</div>`;
+}
+
 function renderConnectModal() {
   const b = bridge.state();
   const recentHtml = b.recent.length
@@ -1010,6 +1015,7 @@ function renderConnectModal() {
      <div class="status-box ${b.status === 'error' ? 'warn' : ''}"><strong>Status:</strong> ${escapeHtml(
        b.status
      )} — ${escapeHtml(b.note || 'Not connected')}</div>
+     ${b.tabOnly ? sharedOriginNote('this MCP address is not saved: a reload makes a new one') : ''}
      <div class="code-box mono">${escapeHtml(b.address)}</div>
      <div class="btn-row">
        <button type="button" id="m-copy" class="btn-secondary">Copy MCP address</button>
@@ -1069,9 +1075,10 @@ function renderAiSettingsModal() {
          <input id="ai-key-input" type="password" autocomplete="off" spellcheck="false" />
          <span id="ai-key-status" class="ai-key-status"></span>
        </label>
-       <label class="checkbox-row">
+       ${ai.canRemember ? '' : sharedOriginNote('your key is not saved: a reload forgets it')}
+       <label class="checkbox-row" ${ai.canRemember ? '' : 'hidden'}>
          <input type="checkbox" id="ai-remember-chk" />
-         <span>Remember key on this device (<code>localStorage</code>). Leave unchecked for tab-only <code>sessionStorage</code>. Note: other pages on the same origin share browser storage.</span>
+         <span>Remember key on this device (<code>localStorage</code>). Leave unchecked for tab-only <code>sessionStorage</code>.</span>
        </label>
        <p id="ai-cors-note" class="hint" style="margin:0"></p>
        <div id="ai-modal-error" class="status-box err" hidden></div>
@@ -1114,7 +1121,7 @@ function renderAiSettingsModal() {
       ? 'Leave blank to keep saved key, or paste a new key'
       : spec.keyPlaceholder;
     if (hasSameProviderKey) {
-      keyStatus.textContent = `Key stored in ${cur.keyStorage === 'local' ? 'localStorage' : 'sessionStorage'} (never shown in DOM or sent to vibedit).`;
+      keyStatus.textContent = `Key ${{ local: 'stored in localStorage', session: 'stored in sessionStorage' }[cur.keyStorage] ?? 'kept in memory until you reload'} (never shown in DOM or sent to vibedit).`;
     } else if (!spec.requiresKey) {
       keyStatus.textContent = 'API key is optional for local servers.';
     } else {
@@ -1504,6 +1511,15 @@ renderAll();
 
     if (params.get('connect') === '1') {
       bridge.connect();
+    }
+
+    const removed = [bridge.state().codeRemoved && 'MCP address', aiConfig.publicState().keyRemoved && 'AI key'].filter(Boolean);
+    if (removed.length) {
+      store.addMessage({
+        role: 'designer',
+        source: 'demo',
+        text: `Your saved ${removed.join(' and ')} had to be removed from this browser, because other sites share this page's storage. Open BoardLab at ${HOME_URL} and set up again there: it remembers.`,
+      });
     }
 
     const startDemo = params.get('demo') || 'zigbee_dongle';

@@ -3,6 +3,8 @@
 // opt-in localStorage), endpoint validation, secret redaction, and SSE streaming parsers.
 // Zero server proxy: keys never leave the user's browser except to the chosen provider.
 
+import { isSharedOrigin, pageOrigin } from '../origin.js';
+
 export const MAX_STREAM_BYTES = 2 * 1024 * 1024; // 2 MiB hard cap for all provider responses
 const MAX_ERROR_READ_BYTES = 16 * 1024; // 16 KiB hard cap for error bodies (redacted before slicing)
 
@@ -60,8 +62,7 @@ export const PROVIDERS = Object.freeze({
     requiresKey: false,
     billed: false,
     keyPlaceholder: 'Optional (leave blank for local Ollama)',
-    corsNote:
-      'Calls your Ollama OpenAI-compatible API directly. When using GitHub Pages, start local Ollama with OLLAMA_ORIGINS="https://h0bb3.github.io".',
+    corsNote: `Calls your Ollama OpenAI-compatible API directly. Start local Ollama with OLLAMA_ORIGINS="${pageOrigin()}" so that it answers this page.`,
   }),
   custom: Object.freeze({
     id: 'custom',
@@ -266,9 +267,22 @@ export function createAiConfigStore({
   keySuffix = '',
   storageSession = typeof sessionStorage !== 'undefined' ? sessionStorage : null,
   storageLocal = typeof localStorage !== 'undefined' ? localStorage : null,
+  shared = isSharedOrigin(),
 } = {}) {
   const KEY_CFG = `boardlab.ai.config${keySuffix}`;
   const KEY_SECRET = `boardlab.ai.key${keySuffix}`;
+  let keyRemoved = false;
+  if (shared) {
+    // Other sites read and write this storage: what an earlier version left
+    // there is removed, the endpoint too, since another site could have set it
+    // to an address of its own and wait for a key.
+    keyRemoved = Boolean(safeStorageGet(storageLocal, KEY_SECRET));
+    for (const storage of [storageLocal, storageSession]) {
+      safeStorageRemove(storage, KEY_SECRET);
+      safeStorageRemove(storage, KEY_CFG);
+    }
+    storageLocal = storageSession = null;
+  }
   const listeners = new Set();
 
   let config = {
@@ -281,7 +295,7 @@ export function createAiConfigStore({
   let apiKey = '';
   let apiKeyProvider = '';
   let apiKeyOrigin = '';
-  let keyStorage = 'none'; // 'none' | 'session' | 'local'
+  let keyStorage = 'none'; // 'none' | 'session' | 'local' | 'memory' (shared origin)
 
   // Hydrate config and secret coherently from the SAME storage layer (session first, then local)
   const sessCfg = parseConfigBlob(safeStorageGet(storageSession, KEY_CFG));
@@ -367,7 +381,7 @@ export function createAiConfigStore({
       } else {
         safeStorageSet(storageSession, KEY_SECRET, boundSecret);
         if (wipeLocal) safeStorageRemove(storageLocal, KEY_SECRET);
-        keyStorage = 'session';
+        keyStorage = shared ? 'memory' : 'session';
       }
     } else {
       apiKey = '';
@@ -414,6 +428,8 @@ export function createAiConfigStore({
       billed: !isLocal && (spec.billed || spec.id === 'ollama'),
       requiresKey: spec.requiresKey,
       rememberKey: config.rememberKey,
+      canRemember: !shared,
+      keyRemoved,
       hasKey,
       keyStorage: hasKey ? keyStorage : 'none',
     });
@@ -469,7 +485,7 @@ export function createAiConfigStore({
       provider,
       model: validModel,
       baseUrl: validUrl,
-      rememberKey: Boolean(rememberKey),
+      rememberKey: Boolean(rememberKey) && !shared,
     };
     apiKey = resolvedKey;
     apiKeyProvider = resolvedKey ? provider : '';
@@ -973,7 +989,7 @@ export async function streamProviderTurn({
     const baseMsg = redactSecrets(err?.message || String(err), key);
     const corsHint =
       config.provider === 'ollama'
-        ? ' Check that Ollama is running and allows CORS (e.g. OLLAMA_ORIGINS="https://h0bb3.github.io").'
+        ? ` Check that Ollama is running and allows CORS (e.g. OLLAMA_ORIGINS="${pageOrigin()}").`
         : config.provider === 'custom'
           ? ' Check that the endpoint is reachable, uses HTTPS (or localhost), and sends Access-Control-Allow-Origin headers.'
           : ' Check your network connection and browser extensions.';

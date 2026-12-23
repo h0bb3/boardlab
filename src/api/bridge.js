@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Browser-tab end of the CoreCAD-style BoardLab MCP relay (bridge/relay.js).
 
+import { isSharedOrigin } from '../origin.js';
 import { INSTRUCTIONS, READS } from './schema.js';
 
 const DEFAULT_PUBLIC_URL = 'wss://vibedit.app/BoardLab/ws';
@@ -82,10 +83,14 @@ export function createBridge({
   onToolEvent = () => {},
   url = relayUrl(),
   keySuffix = '',
+  shared = isSharedOrigin(),
 }) {
   const KEY_CODE = `boardlab.bridge.code${keySuffix}`;
   const KEY_ON = `boardlab.bridge.on${keySuffix}`;
+  // Who has the code drives this tab. On an origin shared with other sites it
+  // is neither saved nor read, and one from an earlier version is removed.
   const read = (k) => {
+    if (shared) return null;
     try {
       return localStorage.getItem(k);
     } catch {
@@ -93,6 +98,7 @@ export function createBridge({
     }
   };
   const write = (k, v) => {
+    if (shared) return;
     try {
       if (v === null) localStorage.removeItem(k);
       else localStorage.setItem(k, v);
@@ -100,6 +106,17 @@ export function createBridge({
       /* ignore */
     }
   };
+  let codeRemoved = false;
+  if (shared) {
+    try {
+      // Every visit saved a code: only one that was connected is missed.
+      codeRemoved = localStorage.getItem(KEY_CODE) !== null && localStorage.getItem(KEY_ON) === '1';
+      localStorage.removeItem(KEY_CODE);
+      localStorage.removeItem(KEY_ON);
+    } catch {
+      /* ignore */
+    }
+  }
 
   let code = read(KEY_CODE);
   if (!CODE_RE.test(code ?? '')) {
@@ -122,7 +139,7 @@ export function createBridge({
     recent: [],
   };
 
-  const view = () => ({ ...state, code, url, address: addressFor(url, code), wanted });
+  const view = () => ({ ...state, code, url, address: addressFor(url, code), wanted, tabOnly: shared, codeRemoved });
   const changed = () => onChange(view());
 
   function openSocket() {

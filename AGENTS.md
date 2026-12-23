@@ -8,8 +8,10 @@ non-obvious facts here in the same commit as the work.
 - **Name:** **BoardLab** (English title and repository per owner decision,
   2026-12-21).
 - **Owner:** Personal open-source project (`h0bb3/boardlab`).
-- **Published page:** `https://h0bb3.github.io/boardlab/` (GitHub Pages from
-  `main`, zero build step; `assets/router/freerouting-rs.wasm` is committed on
+- **Published page:** `https://boardlab.vibedit.app/`, an origin of its own,
+  served by `vibedit` from a checkout of `main` that a cron line on the server
+  fast-forwards every 15 minutes. `https://h0bb3.github.io/boardlab/` (GitHub
+  Pages from `main`) still works as a mirror. (Zero build step; `assets/router/freerouting-rs.wasm` is committed on
   `main` with exact Corresponding Source under `router/`).
 - **Live MCP relay:** `https://vibedit.app/BoardLab` (`wss://vibedit.app/BoardLab/ws`
   + `POST https://vibedit.app/BoardLab/mcp/<code>`), mounted from
@@ -71,7 +73,8 @@ non-obvious facts here in the same commit as the work.
   - **Zero server LLM proxy & key hygiene:** BoardLab and `vibedit.app` never
     proxy LLM traffic or receive API keys. Keys are stored solely as bound
     `{provider, origin, key}` records defaulting to tab-only `sessionStorage`
-    (opt-in `localStorage` only when explicitly checked; config + key always
+    (opt-in `localStorage` only when explicitly checked, and only on an
+    unshared origin, see below; config + key always
     hydrate coherently from the same storage layer; legacy unbound strings are
     discarded), are never exposed on `window.boardlab` or rendered into DOM
     HTML, never carry across provider/origin switches, and are redacted from
@@ -82,6 +85,15 @@ non-obvious facts here in the same commit as the work.
     and in-browser AI calls cannot trigger automatic `export_files` browser
     downloads (rejecting any non-false `download` value in both `agent.js` and
     `commands.js`).
+- **Shared origins keep no secrets (`src/origin.js`, 2026-12-23):** Browser
+  storage belongs to the origin, and every Pages site of the account shares
+  `h0bb3.github.io`. On `*.github.io` the AI key, its endpoint and the MCP code
+  therefore live in memory only, "Remember key" is hidden, records from earlier
+  versions are removed at load, and the dialogs point to `HOME_URL`. Nothing
+  found in either storage is used there, since another site could have planted
+  its own endpoint or code. Anything new that must not be read or set by
+  another site follows the same rule. A page on the shared origin that frames
+  or opens BoardLab can still reach into it: only the own address closes that.
 - **CoreCAD-style MCP bridge:** The browser tab announces its JSON Schema tools
   over WebSocket (`wss://vibedit.app/BoardLab/ws` on public pages, or
   same-origin `/BoardLab/ws` on `localhost`/`127.0.0.1`) to the stateless
@@ -105,7 +117,7 @@ non-obvious facts here in the same commit as the work.
 - **Local WASM only on the hosted site (no server-side routing on `vibedit.app`):**
   Owner decision (2026-12-22): do **not** offer server-side routing on
   `vibedit.app` so routing workloads cannot saturate the small host server.
-  All routing on `https://h0bb3.github.io/boardlab/` runs 100% locally in the
+  All routing on the published pages runs 100% locally in the
   user's browser via `freerouting-rs` compiled to `wasm32-wasip1` (in-memory
   WASI Preview 1 Web Worker, offline-capable). The server-fallback UI toggle
   stays completely hidden unless connected to a self-hosted local bridge
@@ -207,9 +219,10 @@ GitHub Pages + `vibedit.app/BoardLab` relay on 2026-12-22, matching CoreCAD.)
 - **Who:** The agent that makes a change takes it all the way: tests,
   independent review (for security or major feature changes), `stamp.py`,
   commit, push straight to `main` on `h0bb3/boardlab`, and live verification
-  on `https://h0bb3.github.io/boardlab/` afterwards.
-- **The page (GitHub Pages):** Served directly from `main` at
-  `https://h0bb3.github.io/boardlab/`. After pushing, poll `src/version.js`
+  on `https://boardlab.vibedit.app/` and the mirror afterwards.
+- **The page:** `https://boardlab.vibedit.app/` follows `main` within 15
+  minutes (vibedit's `~/boardlab` checkout), `https://h0bb3.github.io/boardlab/`
+  through GitHub Pages. After pushing, poll `src/version.js` on both
   until the published stamp matches and verify desktop + mobile (390 px).
 - **The relay (`bridge/tab-relay.cjs`):** Mounted in `vibedit` at `/BoardLab`
   (`wss://vibedit.app/BoardLab/ws`, `POST https://vibedit.app/BoardLab/mcp/<code>`).

@@ -1,6 +1,6 @@
 # BoardLab
 
-**Live web app:** <https://h0bb3.github.io/boardlab/>  
+**Live web app:** <https://boardlab.vibedit.app/>  
 **MCP tab relay:** `https://vibedit.app/BoardLab` (click **Connect** in BoardLab to copy your tab's private MCP URL)
 
 Browser-based AI-assisted electronics & PCB workspace — from requirements and
@@ -46,7 +46,8 @@ and RS-274X Gerber + Excellon drill export.
     OpenAI-compatible endpoint — streaming replies, Stop/cancel button, and a
     real tool-calling loop over all 27 BoardLab commands. Keys stay strictly
     in your browser (`sessionStorage` by default; `localStorage` only on
-    explicit opt-in) and are never sent to `vibedit.app` or any server proxy.
+    explicit opt-in, and never on the GitHub Pages mirror
+    <https://h0bb3.github.io/boardlab/>, whose storage other sites share) and are never sent to `vibedit.app` or any server proxy.
     Cloud provider usage is billed directly to your own account.
 - **MCP server & browser-tab relay (`bridge/`):**
   - Public browser-tab relay (`bridge/tab-relay.cjs`, mounted on `vibedit.app`):
