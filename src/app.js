@@ -41,6 +41,7 @@ let partQuery = '';
 let partCategory = '';
 let bomLines = [];
 let renderedBom = '';
+let renderedRevisions = '';
 let renderedNets;
 let renderedSchematic;
 let renderedDrcIssues;
@@ -1307,6 +1308,21 @@ function renderAll() {
   $('dl-board-btn').textContent = pcbStale ? 'Download previous PCB (.kicad_pcb)' : 'Download board (.kicad_pcb / .ses)';
   $('dl-board-btn').disabled = !cur || s.busy;
   $('gen-fab-btn').disabled = !cur || pcbStale || isDsn || s.busy;
+
+  // The cursor marks a project step, even when its PCB is out of date.
+  $('revision-history').hidden = !s.history.length;
+  $('history-current').textContent = rev ? `Rev ${rev.revision}` : '';
+  const revisions = s.history.map(({ revision, label }, index) => {
+    const current = index === s.cursor;
+    const status = current ? 'Current' : index > s.cursor ? 'Can redo' : '';
+    return `<li${current ? ' aria-current="step"' : ''}><strong>Rev ${revision}</strong>` +
+      `<span>${escapeHtml(label)}</span>${status ? `<strong>${status}</strong>` : ''}</li>`;
+  }).reverse().join('');
+  if (revisions !== renderedRevisions) {
+    $('revision-list').innerHTML = revisions;
+    renderedRevisions = revisions;
+  }
+
   $('fab-results').hidden = !s.fabCache;
   if (s.fabCache) {
     const m = s.fabCache.manifest;

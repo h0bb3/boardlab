@@ -137,6 +137,12 @@ non-obvious facts here in the same commit as the work.
   DRC reports. Never cache discarded branches or skip validation. Compile and
   apply share the unchanged schematic but keep separate project wrappers and
   stale flags. Schematic edits must still clone before writing.
+- **Revision history in Export** shows project steps newest first. The cursor
+  marks the current step even when the downloadable PCB is from an earlier
+  step. Only entries past the cursor can be redone. A new edit after Undo
+  can reuse a revision number with a different label, as can loading another
+  project. Read only the numbers, labels and cursor. A routing preview joins
+  the list only on Apply.
 - **Canvas rendering** receives `resize` calls from the store without any
   change in size. Assigning either canvas dimension clears its bitmap even
   at the same value. Redraw on data changes and actual size or pixel ratio

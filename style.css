@@ -1173,6 +1173,63 @@ code {
   scroll-margin-bottom: 64px;
 }
 
+#revision-history {
+  padding: 0;
+}
+
+#revision-history summary {
+  padding: 12px;
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 700;
+  outline-offset: -2px;
+  border-radius: 10px;
+}
+
+#history-current {
+  float: right;
+  font-size: 12px;
+}
+
+#revision-list {
+  list-style: none;
+  margin: 0 12px 12px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+#revision-list li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 9px 10px;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+#revision-list li + li {
+  border-top: 1px solid var(--border);
+}
+
+#revision-list strong {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+#revision-list [aria-current] {
+  background: var(--soft);
+  box-shadow: inset 4px 0 var(--accent);
+}
+
+#revision-list [aria-current] strong {
+  color: var(--accent);
+}
+
 .file-row {
   display: flex;
   align-items: center;

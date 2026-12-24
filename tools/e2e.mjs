@@ -8,6 +8,7 @@
 //       -> Compile to KiCad 9 PCB (with RF keepout) -> local WASM autoroute (0 open, 0 DRC errors)
 //       -> Open nets, preview + discard, apply + undo/redo -> RS-274X Gerbers + Excellon drill
 //       -> Stale PCB after a connector swap, previous board download, undo/redo and recompile
+//       -> Read-only revision history in Export, including redo branches and pending proposals
 //   - DRC reports (0, 60, 61, 121 issues), keyboard/touch, PCB rings and preview PNGs
 //   - Live browser-tab MCP round trip via @modelcontextprotocol/sdk:
 //       Step 2 tools (project_status, search_parts, preview_board schematic & PCB PNGs)
@@ -1110,6 +1111,121 @@ async function checkStalePcb(cdp, sessionId, shotDir, mobile, profileDir) {
   console.log(`  ${device} stale USB-C PCB: blocked route and fab, preview, download, undo/redo, USB-A recompile and export passed`);
 }
 
+async function checkRevisionHistory(cdp, sessionId, shotDir, mobile) {
+  const device = mobile ? 'mobile' : 'desktop';
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (name, args) => cdp.run(sessionId, name, args);
+  const summary = "document.querySelector('#revision-history summary')";
+  const snapshot = () => js(`(() => {
+    const s = boardlab.state();
+    return {
+      cursor: s.cursor, steps: s.history.map(r => [r.revision, r.label]),
+      proposal: s.proposal?.baseRevision ?? null, files: s.fabCache?.files.map(f => f.name) ?? [],
+      controls: [...document.querySelectorAll('#undo-btn, #redo-btn, #tab-export button')]
+        .map(b => [b.id, b.textContent, b.disabled, b.checkVisibility()]),
+      notice: document.getElementById('export-notice').innerText,
+    };
+  })()`);
+  const toggle = async open => {
+    await js(`${summary}.scrollIntoView({ block: 'center' })`);
+    if (mobile) await cdp.tap(sessionId, summary);
+    else {
+      assert.equal(await js(`document.activeElement === ${summary}`), true, 'Keep keyboard focus on the disclosure');
+      if (open) await cdp.press(sessionId, 'Enter', 'Enter', 13, '\r');
+      else await cdp.press(sessionId, ' ', 'Space', 32, ' ');
+    }
+    await cdp.waitFor(sessionId, `document.getElementById('revision-history').open === ${open}`, 3000);
+  };
+  const check = async (current, total = current) => {
+    const before = await snapshot();
+    assert.equal(before.cursor, current - 1);
+    assert.equal(before.steps.length, total);
+    const rows = await js(`(() => {
+      const panel = document.getElementById('tab-export');
+      const list = document.getElementById('revision-list');
+      return {
+        visible: list.checkVisibility(),
+        overflow: [panel, list, ...list.querySelectorAll('li, span')].some(el => el.scrollWidth > el.clientWidth),
+        current: document.getElementById('history-current').textContent,
+        steps: [...list.children].map(row => [
+          row.firstElementChild.textContent, row.querySelector('span').textContent,
+          row.getAttribute('aria-current'), row.children[2]?.textContent ?? '',
+        ]),
+      };
+    })()`);
+    assert.deepEqual(rows, {
+      visible: true, overflow: false, current: 'Rev ' + current,
+      steps: before.steps.map(([n, label]) => [
+        'Rev ' + n, label, n === current ? 'step' : null, n === current ? 'Current' : n > current ? 'Can redo' : '',
+      ]).reverse(),
+    });
+    await toggle(false);
+    await toggle(true);
+    assert.deepEqual(await snapshot(), before, 'Reading history must preserve revisions, proposals and export controls');
+    return before;
+  };
+
+  await run('load_project', { usb_connector: 'USB-C' });
+  await js(`document.querySelector('[data-tab="export"]').click()`);
+  assert.equal(await js("document.getElementById('revision-history').open"), false);
+  if (!mobile) {
+    await js(`document.querySelector('[data-tab="export"]').focus()`);
+    await cdp.press(sessionId, 'Tab', 'Tab', 9);
+  }
+  const initial = await snapshot();
+  await toggle(true);
+  assert.deepEqual(await check(1), initial);
+  await run('set_requirement', { key: 'usb_connector', value: 'USB-A' });
+  await run('compile_to_pcb');
+  const compiled = await check(3);
+  await run('undo');
+  await check(2, 3);
+  await run('redo');
+  assert.deepEqual(await check(3), compiled);
+
+  const preview = await run('route_board', { engine: 'wasm', apply: false });
+  const pending = await check(3);
+  assert.equal(pending.proposal, 3);
+  assert.deepEqual(pending.steps, compiled.steps);
+  assert.match(pending.notice, /approved Revision 3/);
+  await run('apply_proposal', { base_revision: preview.base_revision });
+  await run('export_files', { kind: 'manifest' });
+  const applied = await check(4);
+  assert.ok(applied.files.length);
+  assert.match(applied.steps[3][1], /^Routed/);
+  await run('undo');
+  await run('undo');
+  await check(2, 4);
+  await run('redo');
+  const theme = await js("import('./src/theme.js').then(m => m.currentTheme())");
+  for (const mode of ['light', 'dark']) {
+    await js(`import('./src/theme.js').then(m => m.setTheme('${mode}'))`);
+    await run('set_view', { mode: 'pcb' });
+    await check(3, 4);
+    await js("document.getElementById('revision-history').scrollIntoView({ block: 'center' })");
+    if (mobile && shotDir) await sleep(250); // Let the touch highlight fade.
+    await cdp.shot(sessionId, shotDir, `${device}-history-${mode}.png`);
+  }
+  await js(`import('./src/theme.js').then(m => m.setTheme('${theme}'))`);
+
+  // The replacement reuses the routed revision number but retains the previous PCB.
+  const name = '<i>RF & USB</i> ' + 'LongName'.repeat(16);
+  await run('add_block', { name });
+  const branch = await check(4);
+  assert.equal(branch.steps[3][1], 'Added block ' + name);
+  assert.match(branch.notice, /PCB out of date/);
+  assert.match(await js("document.getElementById('dl-board-btn').innerText"), /previous PCB/i);
+  assert.equal(await js("document.getElementById('gen-fab-btn').disabled"), true);
+  if (mobile && shotDir) await sleep(250);
+  await cdp.shot(sessionId, shotDir, `${device}-history-long.png`);
+  await run('load_board', { demo: 'ecc83' });
+  assert.match((await check(1)).steps[0][1], /ecc83/);
+  await run('load_project', { usb_connector: 'USB-A' });
+  assert.match((await check(1)).steps[0][1], /USB-A/);
+  await toggle(false);
+  console.log(`  ${device} Export: read-only revisions, undo/redo, preview, apply, branch, project reset and both themes passed`);
+}
+
 async function checkErcSelection(cdp, sessionId, mobile) {
   const js = expr => cdp.evalJs(sessionId, expr);
   const el = "document.querySelector('[data-erc-id=erc-2]')";
@@ -1803,6 +1919,7 @@ async function main() {
     await cdp.waitFor(sessionId, `window.boardlab.bridge().status === 'off'`, 5_000);
     await checkDrcIssues(cdp, sessionId, shotDir, false);
     await checkStalePcb(cdp, sessionId, shotDir, false, profileDir);
+    await checkRevisionHistory(cdp, sessionId, shotDir, false);
 
     // =========================================================================
     // 3. Mobile viewport (390x844) — Blocks, Parts, Schematic+ERC, Routed PCB
@@ -1907,6 +2024,7 @@ async function main() {
     assert.equal(await checkOpenRows(cdp, mobSession, 'outdated routed PCB'), 0);
     await checkDrcIssues(cdp, mobSession, shotDir, true);
     await checkStalePcb(cdp, mobSession, shotDir, true, profileDir);
+    await checkRevisionHistory(cdp, mobSession, shotDir, true);
     await checkWorkspaceLayout(cdp, mobSession, shotDir);
 
     // =========================================================================
