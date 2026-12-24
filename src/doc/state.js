@@ -3,7 +3,7 @@
 // compiled/loaded PCB revisions, pending routing proposals, unified 1-step undo/redo,
 // selection, view mode, and designer conversation log.
 
-import { appendRevision } from './revisions.js';
+import { appendRevision, routingLabel } from './revisions.js';
 
 export function createStore() {
   const listeners = new Set();
@@ -201,7 +201,7 @@ export function createStore() {
       drc: p.drc,
     };
     const nextRev = commitRevision({
-      label: `Routed (${p.inspect.stats.total_vias} vias, ${p.inspect.stats.open_connections} open)`,
+      label: routingLabel(p.inspect.stats),
       project: nextProject,
       board: nextBoard,
       viewMode: 'pcb',

@@ -1,4 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { fmtVias } from './explain.js';
+
+export function requirementLabel({ label, value }) {
+  return value ? `${label} → ${value}` : `Updated ${label}`;
+}
+
+export function routingLabel({ total_vias, open_connections }) {
+  return `Routed (${fmtVias(total_vias)}, ${open_connections} open)`;
+}
+
 // PCB snapshots contain only JSON (inspection and DRC) and byte arrays
 // (Uint8Array in the browser, Buffer in headless MCP). Compare in place to
 // avoid building another large string or keeping a fingerprint cache.

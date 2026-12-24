@@ -8,7 +8,7 @@ import { HOME_URL } from './origin.js';
 import { createCommands, triggerDownload } from './api/commands.js';
 import { DEMO_BOARDS, TOOLS } from './api/schema.js';
 import { createDesigner } from './demo/designer.js';
-import { displayPcbText, explainDrcIssue, explainDrcSummary, fmtMm, issueSeverity } from './doc/explain.js';
+import { displayPcbText, explainDrcIssue, explainDrcSummary, fmtMm, fmtVias, issueSeverity } from './doc/explain.js';
 import { createStore } from './doc/state.js';
 import { explainErcIssue, explainErcSummary } from './eda/erc.js';
 import { estimateProjectCost, searchParts } from './eda/library.js';
@@ -1170,7 +1170,7 @@ function renderAll() {
   if (prop) {
     const d = prop.diff;
     $('proposal-title').textContent = `Proposal (${prop.engine.toUpperCase()} · ${Math.round(prop.ms)} ms)`;
-    $('proposal-meta').textContent = `Open ${d.open_before} → ${d.open_after} · ${d.vias_after} vias · ${d.length_after_mm} mm · DRC ${prop.drc.error_count} err / ${prop.drc.warning_count} warn`;
+    $('proposal-meta').textContent = `Open ${d.open_before} → ${d.open_after} · ${fmtVias(d.vias_after)} · ${d.length_after_mm} mm · DRC ${prop.drc.error_count} err / ${prop.drc.warning_count} warn`;
     $('proposal-diff-body').innerHTML =
       `<div class="kpi-strip">` +
       `<div class="kpi"><strong>${d.open_before} → ${d.open_after}</strong><span>Open</span></div>` +
@@ -1351,7 +1351,7 @@ function renderAll() {
       : s.selection
         ? `${s.selection.label} · Rev ${rev?.revision ?? 0}`
         : isPcbMode && act
-          ? `Rev ${rev?.revision ?? 0}${s.proposal ? '→Prev' : ''} · ${act.inspect.design_name} · ${act.inspect.stats.open_connections} open · ${act.inspect.stats.total_vias} vias`
+          ? `Rev ${rev?.revision ?? 0}${s.proposal ? '→Prev' : ''} · ${act.inspect.design_name} · ${act.inspect.stats.open_connections} open · ${fmtVias(act.inspect.stats.total_vias)}`
           : proj
             ? `Rev ${rev?.revision ?? 0} · ${proj.meta.name} · ${proj.requirements.usb_connector?.value || ''} · ERC ${proj.erc?.passed ? 'PASS' : `${proj.erc?.error_count} err`}`
             : 'Ready';
@@ -1899,7 +1899,7 @@ $('run-route-btn').addEventListener('click', async () => {
     server_consent: store.state.serverConsent,
   });
   if (!res.ok) showToast(res.error);
-  else showToast(`Proposal ready (${res.result.diff.open_after} open, ${res.result.diff.vias_after} vias)`);
+  else showToast(`Proposal ready (${res.result.diff.open_after} open, ${fmtVias(res.result.diff.vias_after)})`);
 });
 
 const doApply = async () => {
@@ -1950,8 +1950,9 @@ $('dl-board-btn').addEventListener('click', async () => {
 
 $('gen-fab-btn').addEventListener('click', async () => {
   const res = await commands.run('export_files', { kind: 'manifest', target: 'current' });
-  if (res.ok) showToast(`Generated ${res.result.manifest.files.length} fabrication files`);
-  else showToast(res.error);
+  if (!res.ok) return showToast(res.error);
+  $('fab-file-list').firstElementChild?.scrollIntoView({ block: 'nearest' });
+  showToast(`Generated ${res.result.manifest.files.length} fabrication files`);
 });
 
 $('dl-fab-bundle-btn').addEventListener('click', async () => {

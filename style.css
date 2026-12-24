@@ -1192,6 +1192,9 @@ code {
 }
 
 #revision-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  column-gap: 8px;
   list-style: none;
   margin: 0 12px 12px;
   padding: 0;
@@ -1203,8 +1206,8 @@ code {
 
 #revision-list li {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 8px;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   padding: 9px 10px;
   font-size: 13px;
   line-height: 1.4;
@@ -1213,6 +1216,10 @@ code {
 
 #revision-list li + li {
   border-top: 1px solid var(--border);
+}
+
+#revision-list span:last-child {
+  grid-column: span 2;
 }
 
 #revision-list strong {

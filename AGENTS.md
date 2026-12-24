@@ -142,7 +142,12 @@ non-obvious facts here in the same commit as the work.
   step. Only entries past the cursor can be redone. A new edit after Undo
   can reuse a revision number with a different label, as can loading another
   project. Read only the numbers, labels and cursor. A routing preview joins
-  the list only on Apply.
+  the list only on Apply. Keep history collapsed initially and below the
+  fabrication package. At 390 × 844 the package heading can fit while
+  the first filename is still below the panel. Reveal the first file on
+  Generate only, leaving the disclosure and background exports alone.
+  Use the resolved requirement label and value for history, Undo and
+  Redo in both command queues. Align descriptions across Rev 9 and 10.
 - **Canvas rendering** receives `resize` calls from the store without any
   change in size. Assigning either canvas dimension clears its bitmap even
   at the same value. Redraw on data changes and actual size or pixel ratio

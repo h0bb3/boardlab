@@ -1136,6 +1136,29 @@ async function checkRevisionHistory(cdp, sessionId, shotDir, mobile) {
     }
     await cdp.waitFor(sessionId, `document.getElementById('revision-history').open === ${open}`, 3000);
   };
+  const generate = async () => {
+    // Measure from the top of Export, before scrolling to read the history.
+    await js("document.getElementById('tab-export').scrollTop = 0");
+    const button = "document.getElementById('gen-fab-btn')";
+    assert.equal(await js("document.getElementById('fab-results').hidden"), true);
+    if (mobile) await cdp.tap(sessionId, button);
+    else await cdp.click(sessionId, button);
+    await cdp.waitFor(sessionId, "!document.getElementById('fab-results').hidden && !boardlab.state().busy");
+    const visible = await js(`(() => {
+      const rect = id => document.getElementById(id).getBoundingClientRect();
+      const panel = rect('tab-export'), fab = rect('fab-results');
+      const first = document.querySelector('#fab-file-list .file-row').getBoundingClientRect();
+      const bottom = Math.min(panel.bottom, innerHeight);
+      return {
+        open: document.getElementById('revision-history').open,
+        beforeHistory: fab.bottom <= rect('revision-history').top,
+        package: fab.top >= Math.max(0, panel.top) && fab.top < bottom,
+        firstFile: first.height > 0 && first.top >= fab.top && first.bottom <= bottom + 1,
+      };
+    })()`);
+    assert.deepEqual(visible, { open: true, beforeHistory: true, package: true, firstFile: true });
+    if (!mobile) await js(`${summary}.focus({ preventScroll: true })`);
+  };
   const check = async (current, total = current) => {
     const before = await snapshot();
     assert.equal(before.cursor, current - 1);
@@ -1145,6 +1168,7 @@ async function checkRevisionHistory(cdp, sessionId, shotDir, mobile) {
       const list = document.getElementById('revision-list');
       return {
         visible: list.checkVisibility(),
+        aligned: new Set([...list.querySelectorAll('span')].map(el => el.getBoundingClientRect().left)).size === 1,
         overflow: [panel, list, ...list.querySelectorAll('li, span')].some(el => el.scrollWidth > el.clientWidth),
         current: document.getElementById('history-current').textContent,
         steps: [...list.children].map(row => [
@@ -1154,7 +1178,7 @@ async function checkRevisionHistory(cdp, sessionId, shotDir, mobile) {
       };
     })()`);
     assert.deepEqual(rows, {
-      visible: true, overflow: false, current: 'Rev ' + current,
+      visible: true, aligned: true, overflow: false, current: 'Rev ' + current,
       steps: before.steps.map(([n, label]) => [
         'Rev ' + n, label, n === current ? 'step' : null, n === current ? 'Current' : n > current ? 'Can redo' : '',
       ]).reverse(),
@@ -1178,6 +1202,7 @@ async function checkRevisionHistory(cdp, sessionId, shotDir, mobile) {
   await run('set_requirement', { key: 'usb_connector', value: 'USB-A' });
   await run('compile_to_pcb');
   const compiled = await check(3);
+  assert.equal(compiled.steps[1][1], 'USB connector → USB-A');
   await run('undo');
   await check(2, 3);
   await run('redo');
@@ -1189,10 +1214,10 @@ async function checkRevisionHistory(cdp, sessionId, shotDir, mobile) {
   assert.deepEqual(pending.steps, compiled.steps);
   assert.match(pending.notice, /approved Revision 3/);
   await run('apply_proposal', { base_revision: preview.base_revision });
-  await run('export_files', { kind: 'manifest' });
+  await generate();
   const applied = await check(4);
-  assert.ok(applied.files.length);
-  assert.match(applied.steps[3][1], /^Routed/);
+  assert.ok(applied.files.includes('zigbee-dongle-F_Cu.gtl') && applied.files.includes('zigbee-dongle.drl'));
+  assert.equal(applied.steps[3][1], 'Routed (1 via, 0 open)');
   await run('undo');
   await run('undo');
   await check(2, 4);
@@ -1218,12 +1243,20 @@ async function checkRevisionHistory(cdp, sessionId, shotDir, mobile) {
   assert.equal(await js("document.getElementById('gen-fab-btn').disabled"), true);
   if (mobile && shotDir) await sleep(250);
   await cdp.shot(sessionId, shotDir, `${device}-history-long.png`);
+  // Cross Rev 9 → 10 and grow the open list beyond the desktop panel too.
+  for (let n = 5; n <= 13; n++) {
+    await run('set_requirement', { key: 'usb_connector', value: n % 2 ? 'USB-C' : 'USB-A' });
+  }
+  await run('compile_to_pcb');
+  await generate();
+  await cdp.shot(sessionId, shotDir, `${device}-history-fab.png`);
+  await check(14);
   await run('load_board', { demo: 'ecc83' });
   assert.match((await check(1)).steps[0][1], /ecc83/);
   await run('load_project', { usb_connector: 'USB-A' });
   assert.match((await check(1)).steps[0][1], /USB-A/);
   await toggle(false);
-  console.log(`  ${device} Export: read-only revisions, undo/redo, preview, apply, branch, project reset and both themes passed`);
+  console.log(`  ${device} Export: files visible with 4 and 14 revisions, undo/redo, preview, apply, branch, project reset and both themes passed`);
 }
 
 async function checkErcSelection(cdp, sessionId, mobile) {

@@ -9,8 +9,10 @@ import {
   explainDrcIssue,
   explainDrcSummary,
   explainRoutingDiff,
+  fmtVias,
   inspectDiff,
 } from '../doc/explain.js';
+import { requirementLabel } from '../doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../eda/erc.js';
 import { estimateProjectCost, searchParts } from '../eda/library.js';
 import { compileProjectToKicad } from '../eda/pcb-compiler.js';
@@ -216,7 +218,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       const proj = requireProject();
       const { project: next, impact } = setRequirement(proj, a);
       const rev = store.commitRevision({
-        label: `Requirement ${a.key} = ${impact.requirement.value}`,
+        label: requirementLabel(impact.requirement),
         project: next,
         impact,
       });
@@ -676,7 +678,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
           issues: relIssues.map(explainDrcIssue),
           explanation:
             `Net ${displayPcbText(netObj.name)} has ${netObj.pin_count} pins, ${netObj.trace_count} trace segments (${netObj.length_mm} mm), ` +
-            `${netObj.via_count} vias, and ${netObj.open_connections} open connection(s)` +
+            `${fmtVias(netObj.via_count)}, and ${netObj.open_connections} open connection(s)` +
             `${netObj.has_pour ? ' (with a copper pour zone)' : ''}.`,
         };
       }

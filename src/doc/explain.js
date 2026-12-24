@@ -21,6 +21,10 @@ export function fmtMm(v, digits = 2) {
   return `${Number(v.toFixed(digits))} mm`;
 }
 
+export function fmtVias(count) {
+  return `${count} via${count === 1 ? '' : 's'}`;
+}
+
 /**
  * Summarizes a loaded board in plain English for the AI Designer panel and MCP responses.
  * @param {object} inspect
@@ -131,7 +135,7 @@ export function explainRoutingDiff(diff, { engine, ms, applied = false } = {}) {
   const pourHint = diff.open_after > 0 ? 'Check whether a copper pour connects any remaining open nets. ' : '';
   return (
     `The ${router} finished${time}. ${explainCounts(diff)} ${pourHint}` +
-    `The result has ${diff.vias_after} via${diff.vias_after === 1 ? '' : 's'} and ${diff.length_after_mm.toFixed(1)} mm of copper traces. ` +
+    `The result has ${fmtVias(diff.vias_after)} and ${diff.length_after_mm.toFixed(1)} mm of copper traces. ` +
     (applied ? 'Routing has been applied.' : 'Review the highlighted proposal in the 2D view before applying.')
   );
 }

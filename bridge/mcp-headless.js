@@ -13,9 +13,10 @@ import {
   explainDrcIssue,
   explainDrcSummary,
   explainRoutingDiff,
+  fmtVias,
   inspectDiff,
 } from '../src/doc/explain.js';
-import { appendRevision } from '../src/doc/revisions.js';
+import { appendRevision, requirementLabel, routingLabel } from '../src/doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../src/eda/erc.js';
 import { estimateProjectCost, searchParts } from '../src/eda/library.js';
 import { compileProjectToKicad } from '../src/eda/pcb-compiler.js';
@@ -228,7 +229,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         const proj = requireProject();
         const { project: next, impact } = setRequirement(proj, a);
         const rev = commitRev({
-          label: `Requirement ${a.key} = ${impact.requirement.value}`,
+          label: requirementLabel(impact.requirement),
           project: next,
         });
         return okJson({ revision: rev.revision, impact, status: summarizeProjectStatus(next) });
@@ -461,7 +462,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
             ? { ...prevProj, stale: { ...(prevProj.stale || {}), pcb: false, drc: false, fab: false } }
             : null;
           const nextRev = commitRev({
-            label: `Routed (${res.inspect.stats.total_vias} vias, ${res.inspect.stats.open_connections} open)`,
+            label: routingLabel(res.inspect.stats),
             project: nextProj,
             board: {
               filename: cur.filename,
@@ -535,7 +536,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           : null;
         const p = proposal;
         const nextRev = commitRev({
-          label: `Routed (${p.inspect.stats.total_vias} vias, ${p.inspect.stats.open_connections} open)`,
+          label: routingLabel(p.inspect.stats),
           project: nextProj,
           board: {
             filename: p.filename,
@@ -640,7 +641,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
             issues: relIssues.map(explainDrcIssue),
             explanation:
               `Net ${displayPcbText(netObj.name)} has ${netObj.pin_count} pins, ${netObj.trace_count} trace segments (${netObj.length_mm} mm), ` +
-              `${netObj.via_count} vias, and ${netObj.open_connections} open connection(s)` +
+              `${fmtVias(netObj.via_count)}, and ${netObj.open_connections} open connection(s)` +
               `${netObj.has_pour ? ' (with a copper pour zone)' : ''}. ` +
               `${relIssues.length} DRC item(s) reference this net.`,
           });

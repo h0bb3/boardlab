@@ -153,6 +153,25 @@ test('Repeated compile and route keep every revision but only two distinct board
 });
 
 for (const makeCommands of [browserCommands, headlessCommands]) {
+  test(`${makeCommands.name}: revision labels use the requirement name and routed via count`, async () => {
+    const call = checkedCalls(makeCommands());
+    await call('load_project');
+    await call('set_requirement', { key: 'usb_connector', value: 'USBA' });
+    await call('compile_to_pcb');
+    assert.equal((await call('undo')).label, 'USB connector → USB-A');
+    await call('redo');
+    const preview = await call('route_board');
+    await call('apply_proposal', { base_revision: preview.base_revision });
+    await call('undo');
+    assert.equal((await call('redo')).label, 'Routed (1 via, 0 open)');
+
+    await call('set_requirement', { key: 'usb_connector', label: 'Host port', value: 'USB-C' });
+    assert.equal((await call('get_board_state')).label, 'Host port → USB-C');
+    await call('compile_to_pcb');
+    await call('route_board', { apply: true });
+    assert.equal((await call('get_board_state')).label, 'Routed (2 vias, 0 open)');
+  });
+
   test(`${makeCommands.name}: inspect_diff distinguishes schematic changes, proposals and committed copper`, async () => {
     const run = makeCommands();
     const call = checkedCalls(run);
