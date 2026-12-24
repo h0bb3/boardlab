@@ -225,6 +225,12 @@ non-obvious facts here in the same commit as the work.
   `check_schematic` always returns a fresh issues array, including during
   DRC review by another participant. Pointer expansion from the sticky footer must
   not skip unread rows. Keyboard activation continues at the first new row.
+  Group the full DRC report by `issueSeverity` before paging. The filter
+  belongs to Checks alone and resets to All on a different issues array.
+  Keep the PCB rings, “this” and board totals independent of the list.
+  Show an open explanation only beside its original issue, including when
+  that row returns on a later page. In the 125-row synthetic report the
+  only warning is drc-121, so the third page of Errors starts at drc-122.
 - **PCB display labels** decode KiCad `{slash}` only for display. Keep the
   exact net name for commands, comparisons, highlighting and export.
   The inspection contains keepout geometry without purpose. Only the

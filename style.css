@@ -1145,6 +1145,18 @@ code {
   overflow-wrap: anywhere;
 }
 
+#drc-filters {
+  grid-template-columns: 0.8fr 1fr 1.2fr;
+  margin-top: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+#drc-filters button {
+  min-height: 40px;
+  padding-inline: 4px;
+}
+
 .drc-list-footer {
   position: sticky;
   bottom: -12px;

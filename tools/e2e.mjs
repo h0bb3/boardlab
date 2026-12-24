@@ -10,7 +10,7 @@
 //       -> Stale PCB after a connector swap, previous board download, undo/redo and recompile
 //       -> Fabrication warnings on the approved board, including copper zones and pending proposals
 //       -> Read-only revision history in Export, including redo branches and pending proposals
-//   - DRC reports (0, 60, 61, 121 issues), keyboard/touch, PCB rings and preview PNGs
+//   - DRC reports (0, 60, 61, 121, 125 issues), severity filters, keyboard/touch, PCB rings and preview PNGs
 //   - Live browser-tab MCP round trip via @modelcontextprotocol/sdk:
 //       Step 2 tools (project_status, search_parts, preview_board schematic & PCB PNGs)
 //       + Step 1 bench boards (sonde_xilinx t720 SHA-256 verification, ecc83 UI consent gate & pour warning)
@@ -1374,8 +1374,11 @@ async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
   const checks = "document.getElementById('tab-checks')";
   const nets = "document.getElementById('open-nets')";
   const point = el => mobile ? cdp.tap(sessionId, el) : cdp.click(sessionId, el);
+  const detailBox = "document.getElementById('drc-detail-box')";
+  const caption = "document.getElementById('board-caption').innerText";
+  const numbers = total => Array.from({ length: total }, (_, i) => i + 1);
 
-  async function report(total) {
+  async function report(total, warningAt = 0) {
     await js(`(() => {
       const s = boardlab.state(), board = s.proposal || s.history[s.cursor].board;
       const b = board.inspect.bounds_mm;
@@ -1386,41 +1389,81 @@ async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
         suggestion: 'Move the trace away from the pad.',
         location_mm: i + 1 === ${total} ? [154, -107] : i === 80 ? centre : null,
       }));
-      board.drc = { ...board.drc, issues, passed: !issues.length, error_count: issues.length, warning_count: 0 };
+      const warning = issues[${warningAt} - 1];
+      if (warning) {
+        // Give the overview 80 real rings and put the lone warning outside that set.
+        issues.forEach((issue, i) => {
+          issue.location_mm = [centre[0] + (i % 10 - 5) * 2, centre[1] + (Math.floor(i / 10) - 6) * 2];
+        });
+        warning.severity = 'warning';
+        warning.nets = [board.inspect.nets[0].name];
+      }
+      const warnings = warning ? 1 : 0;
+      board.drc = { ...board.drc, issues, passed: issues.length === warnings,
+        error_count: issues.length - warnings, warning_count: warnings };
     })()`);
     await run('set_view', { fit: true, issues: true });
     await check(Math.min(60, total), total);
   }
 
-  async function check(shown, total) {
+  async function check(shown, total, filter = 'All', order = numbers(total)) {
     const result = await js(`(() => {
       const tab = document.getElementById('tab-checks');
       return {
         rows: [...tab.querySelectorAll('#drc-issue-list button')].map(b => b.dataset.issueId),
+        pressed: [...tab.querySelectorAll('[data-drc-filter][aria-pressed=true]')].map(b => b.dataset.drcFilter),
         status: document.getElementById('drc-issue-count').innerText,
         more: ${more}.checkVisibility() ? ${more}.innerText : '',
         overflow: tab.scrollWidth > tab.clientWidth,
       };
     })()`);
-    assert.deepEqual(result.rows, Array.from({ length: shown }, (_, i) => 'drc-' + (i + 1)), 'DRC order and uniqueness');
-    assert.equal(result.status, `Showing ${shown} of ${total} issues`);
+    assert.deepEqual(result.pressed, [filter]);
+    assert.deepEqual(result.rows, order.slice(0, shown).map(n => 'drc-' + n), 'DRC order and uniqueness');
+    const unit = { All: 'issue', Error: 'error', Warning: 'warning' }[filter];
+    assert.equal(result.status, !total && filter !== 'All'
+      ? `No ${unit}s in this report.` : `Showing ${shown} of ${total} ${unit}${total === 1 ? '' : 's'}`);
     assert.equal(result.more, shown < total ? 'Show more' : '');
     assert.equal(result.overflow, false);
   }
 
-  async function expand(from, total) {
+  async function filterBy(severity) {
+    const button = `document.querySelector('[data-drc-filter="${severity}"]')`;
+    const snapshot = () => js(`(() => {
+      const s = boardlab.state();
+      return {
+        revisions: s.history.map(r => r.revision), cursor: s.cursor, messages: s.messages.map(m => [m.id, m.text]),
+        selection: s.selection, view: s.view, caption: ${caption},
+        totals: ['checks-tab-badge', 'drc-summary-box', 'board-kpi-strip'].map(id => document.getElementById(id).innerText),
+      };
+    })()`);
+    const before = await snapshot();
+    const pixels = await js(`${canvas}.toDataURL()`);
+    await js(`${button}.scrollIntoView({ block: 'nearest' })`);
+    if (mobile) await point(button);
+    else {
+      await js(`${button}.focus()`);
+      await enter();
+    }
+    await run('set_view'); // The same report must retain the filter and keyboard focus.
+    if (!mobile) assert.ok(await js(`document.activeElement === ${button}`));
+    assert.deepEqual(await snapshot(), before, 'Filtering is local to the DRC list');
+    assert.ok(await js(`${canvas}.toDataURL()`) === pixels, 'The same PCB rings must still be drawn');
+  }
+
+  async function expand(from, total, filter = 'All', order = numbers(total)) {
     const before = await history();
-    await js(`${row(from)}.scrollIntoView({ block: 'center' })`);
+    const last = row(order[from - 1]);
+    await js(`${last}.scrollIntoView({ block: 'center' })`);
     if (mobile) await cdp.tap(sessionId, more);
     else {
-      await js(`${row(from)}.focus()`);
+      await js(`${last}.focus()`);
       await cdp.press(sessionId, 'Tab', 'Tab', 9);
       assert.ok(await js(`document.activeElement === ${more}`));
       await enter();
     }
     await run('set_view', { fit: true }); // Redraw the same report.
-    await check(Math.min(from + 60, total), total);
-    assert.ok(await js(`document.activeElement === ${row(from + 1)}`), 'Continue at the first new DRC row');
+    await check(Math.min(from + 60, total), total, filter, order);
+    assert.ok(await js(`document.activeElement === ${row(order[from])}`), 'Continue at the first new DRC row');
     assert.deepEqual(await history(), before, 'Show more must preserve undo and redo');
   }
 
@@ -1492,31 +1535,79 @@ async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
     assert.deepEqual(await history(), [0, [1]]);
   }
   await js(`import('./src/theme.js').then(m => m.setTheme('${theme}'))`);
-  // Replace a long report with a proposal while Checks is hidden.
+
+  // The only warning is the first issue on the third page of the full report.
+  await run('load_board', { demo: 'ecc83' });
+  await report(125, 121);
+  const labels = () => js("[...document.querySelectorAll('[data-drc-filter]')].map(b => b.innerText)");
+  assert.deepEqual(await labels(), ['All 125', 'Errors 124', 'Warnings 1']);
+  assert.match(await js(caption), /80 of 125 marked/);
+  await filterBy('Warning');
+  await check(1, 1, 'Warning', [121]);
+  await cdp.shot(sessionId, shotDir, `${device}-drc-warning.png`);
+  const beforeWarning = await messageIds();
+  if (!mobile) {
+    await cdp.press(sessionId, 'Tab', 'Tab', 9);
+    assert.ok(await js(`document.activeElement === ${row(121)}`));
+  }
+  await point(row(121));
+  assert.match(await js(`${detailBox}.innerText`), /Warning · Spacing violation at pad 121/);
+  assert.match(await js(caption), /81 of 125 marked/);
+  assert.deepEqual(await messageIds(), beforeWarning);
+  await filterBy('Error');
+  const errors = numbers(125).filter(n => n !== 121);
+  await check(60, 124, 'Error', errors);
+  assert.ok(await js(`${detailBox}.hidden`), 'Hide the filtered explanation even after a redraw');
+  assert.equal((await run('explain_issue', { issue_id: 'this', focus: false })).id, 'drc-121');
+  await tab('designer');
+  await js("document.getElementById('chat-input').value = 'Explain this'; document.getElementById('chat-form').requestSubmit()");
+  await cdp.waitFor(sessionId, "boardlab.state().messages.at(-1).trace?.result?.id === 'drc-121'", 3000);
+  assert.match(await js('boardlab.state().messages.at(-1).text'), /drc-121 · Warning/);
+  await tab('checks');
+  await expand(60, 124, 'Error', errors);
+  await expand(120, 124, 'Error', errors);
+  await filterBy('All');
+  await check(60, 125);
+  assert.ok(await js(`${detailBox}.hidden`), 'The selected row is still on page three');
+  await filterBy('Warning');
+  assert.ok(await js(`!${detailBox}.hidden && ${row(121)}.nextElementSibling === ${detailBox}`));
+
+  // Leave a long filtered list scrolled down, then replace it while Checks is hidden.
+  await filterBy('Error');
+  await js(`${row(60)}.scrollIntoView({ block: 'center' })`);
+  assert.ok(await js(`${checks}.scrollTop > 1000`));
   await tab('route');
   await run('route_board');
   await tab('checks');
   assert.equal(await js(`${checks}.scrollTop`), 0);
+  assert.equal(await js("document.querySelector('[data-drc-filter][aria-pressed=true]').dataset.drcFilter"), 'All');
+  assert.ok(await js(`${detailBox}.hidden`));
   await report(121);
   await expand(60, 121);
   await expand(120, 121);
   await openLast(121);
   assert.equal((await run('explain_issue', { issue_id: 'this', focus: false })).id, 'drc-121');
+  await filterBy('Warning');
+  await check(0, 0, 'Warning');
+  assert.deepEqual(await labels(), ['All 121', 'Errors 121', 'Warnings 0']);
+  assert.ok(await js(`${detailBox}.hidden`));
   await tab('route');
   await js("document.getElementById('banner-discard-btn').click()");
   await cdp.waitFor(sessionId, '!boardlab.state().proposal');
   await tab('checks');
   assert.equal(await js(`${checks}.scrollTop`), 0);
   assert.equal((await run('get_selection')).selection, null);
-  await check(60, 121);
+  await check(60, 125);
+  assert.deepEqual(await labels(), ['All 125', 'Errors 124', 'Warnings 1']);
+  assert.ok(await js(`${detailBox}.hidden`));
   assert.deepEqual(await history(), [0, [1]]);
   await run('route_board', { apply: true });
   await report(121);
   await expand(60, 121);
   await js("document.getElementById('undo-btn').click()");
   await cdp.waitFor(sessionId, 'boardlab.state().cursor === 0');
-  await check(60, 121);
-  await expand(60, 121);
+  await check(60, 125);
+  await expand(60, 125);
   assert.deepEqual(await history(), [0, [1, 2]]);
   await run('redo');
   await check(60, 121);
@@ -1525,8 +1616,8 @@ async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
   // A freshly loaded board can start over at revision 1 with the same issue IDs.
   await run('load_board', { demo: 'pic_programmer' });
   await check(60, 125);
+  assert.deepEqual(await labels(), ['All 125', 'Errors 86', 'Warnings 39']);
   await cdp.shot(sessionId, shotDir, `${device}-drc-pic.png`);
-  const caption = "document.getElementById('board-caption').innerText";
   assert.match(await js(caption), /80 of 125 marked/);
   const before = await messageIds();
   const priorHistory = await history();
@@ -1593,7 +1684,7 @@ async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
   await tab('route');
   assert.equal(await js(`${nets}.scrollTop`), 0);
   assert.equal(await js("document.getElementById('tab-route').scrollTop"), 0);
-  console.log(`  ${device} DRC: 0/60/61/121 and PIC 125, ${mobile ? 'touch' : 'keyboard'}, both themes, preview, discard and undo/redo passed`);
+  console.log(`  ${device} DRC: 0/60/61/121/125, severity filters and PIC 125, ${mobile ? 'touch' : 'keyboard'}, both themes, preview, discard and undo/redo passed`);
 }
 
 async function checkWorkspaceLayout(cdp, sessionId, shotDir) {

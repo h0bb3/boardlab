@@ -23,6 +23,7 @@ import { createSchematic2D, symbolSelection } from './view/schematic2d.js';
 
 const $ = (id) => document.getElementById(id);
 const quantityButtons = document.querySelectorAll('.qty-group [data-qty]');
+const drcFilters = document.querySelectorAll('[data-drc-filter]');
 const bomSearch = $('bom-search-input');
 const compileButtons = [$('compile-pcb-btn'), $('banner-recompile-btn'), $('export-recompile-btn')];
 
@@ -47,10 +48,11 @@ let renderedBom = '';
 let renderedRevisions = '';
 let renderedNets;
 let renderedSchematic;
-let renderedDrcIssues;
+let drcGroups = {};
+let drcFilter = 'All';
+let drcShown = 0;
 const pendingScrollResets = new Set();
 let pendingNetReveal = false;
-let drcShown = 0;
 const CHAT_BOTTOM_SLOP = 16;
 let chatFollow = true;
 let chatHasUnread = false;
@@ -1037,31 +1039,61 @@ function renderErcIssues(project) {
   if (!store.active()) resetPanelScroll('checks');
 }
 
+function renderDrcDetail() {
+  const box = $('drc-detail-box');
+  const detail = store.state.selectedIssueDetail;
+  box.hidden = !detail || detail.kind === 'erc' || !$('drc-issue-list').contains(box);
+}
+
 function appendDrcIssues() {
-  const rows = renderedDrcIssues.slice(drcShown, drcShown + 60).map(issue => issueRow(issue, false));
+  const matches = drcGroups[drcFilter];
+  const page = matches.slice(drcShown, drcShown + 60);
+  const rows = page.map(issue => issueRow(issue, false));
   $('drc-issue-list').append(...rows);
+  // Keep “this” on the PCB. Restore its explanation only beside the same finding.
+  const selected = page.indexOf(store.state.selection?.issue);
+  if (selected !== -1 && store.state.selectedIssueDetail) rows[selected].after($('drc-detail-box'));
+  renderDrcDetail();
   drcShown += rows.length;
-  const total = renderedDrcIssues.length;
-  $('drc-issue-count').textContent = `Showing ${drcShown} of ${total} issue${total === 1 ? '' : 's'}`;
+  const total = matches.length;
+  const noun = drcFilter === 'All' ? 'issue' : drcFilter.toLowerCase();
+  $('drc-issue-count').textContent = !total && drcFilter !== 'All'
+    ? `No ${noun}s in this report.`
+    : `Showing ${drcShown} of ${total} ${noun}${total === 1 ? '' : 's'}`;
   $('drc-show-more').hidden = drcShown >= total;
   return rows[0];
 }
 
-function renderDrcIssues(issues) {
-  // The approved board wrapper is rebuilt on every read. The report's rows are stable.
-  if (renderedDrcIssues === issues) return;
-  renderedDrcIssues = issues;
+function filterDrcIssues(filter) {
+  drcFilter = filter;
+  for (const btn of drcFilters) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.drcFilter === filter));
+  }
   drcShown = 0;
   const list = $('drc-issue-list');
   list.before($('drc-detail-box'));
   list.replaceChildren();
-  $('drc-results').hidden = !issues;
-  resetPanelScroll('checks');
-  if (!issues) return;
-  if (!issues.length) {
+  if (!drcGroups.All) return;
+  if (!drcGroups.All.length) {
     list.innerHTML = '<div class="section-card"><p class="hint" style="margin:0">Zero errors and zero warnings reported by the built-in DRC checker.</p></div>';
   }
   appendDrcIssues();
+}
+
+function renderDrcIssues(issues) {
+  // The approved board wrapper is rebuilt on every read. The report's rows are stable.
+  if (drcGroups.All === issues) return;
+  drcGroups = { All: issues, Error: [], Warning: [] };
+  $('drc-results').hidden = !issues;
+  $('drc-filters').hidden = !issues?.length;
+  if (issues) {
+    for (const issue of issues) drcGroups[issueSeverity(issue)].push(issue);
+    for (const btn of drcFilters) {
+      btn.querySelector('span').textContent = drcGroups[btn.dataset.drcFilter].length;
+    }
+  }
+  filterDrcIssues('All');
+  resetPanelScroll('checks');
 }
 
 function renderAll() {
@@ -1250,7 +1282,7 @@ function renderAll() {
     sumBox.className = `status-box ${act.drc.error_count > 0 ? 'err' : act.drc.warning_count > 0 ? 'warn' : ''}`;
     sumBox.textContent = explainDrcSummary(act.drc);
 
-    $('drc-detail-box').hidden = !s.selectedIssueDetail || s.selectedIssueDetail.kind === 'erc';
+    renderDrcDetail();
 
     $('drc-unsupported-list').innerHTML = (act.drc.unsupported_rules || [])
       .map((u) => `<li>${escapeHtml(u)}</li>`)
@@ -1935,8 +1967,14 @@ $('rerun-drc-btn').addEventListener('click', async () => {
   else showToast(res.error);
 });
 
+for (const btn of drcFilters) {
+  btn.addEventListener('click', () => {
+    if (btn.dataset.drcFilter !== drcFilter) filterDrcIssues(btn.dataset.drcFilter);
+  });
+}
+
 $('drc-show-more').addEventListener('click', (e) => {
-  if (!renderedDrcIssues || drcShown >= renderedDrcIssues.length) return;
+  if (!drcGroups.All || drcShown >= drcGroups[drcFilter].length) return;
   const last = $('drc-issue-list').querySelector('.issue-row:last-of-type').getBoundingClientRect();
   const atEnd = last.top < e.currentTarget.parentElement.getBoundingClientRect().top &&
     last.bottom > $('tab-checks').getBoundingClientRect().top;
@@ -1949,7 +1987,7 @@ $('drc-show-more').addEventListener('click', (e) => {
 
 $('drc-issue-list').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-issue-id]');
-  if (btn) openIssue(btn, renderedDrcIssues.find(i => i.id === btn.dataset.issueId), false);
+  if (btn) openIssue(btn, drcGroups.All.find(i => i.id === btn.dataset.issueId), false);
 });
 
 $('dl-board-btn').addEventListener('click', async () => {

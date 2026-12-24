@@ -293,6 +293,11 @@
             <div id="drc-summary-box" class="status-box"></div>
           </div>
           <div id="drc-results" hidden>
+            <div id="drc-filters" class="segmented" role="group" aria-label="Filter PCB issues by severity">
+              <button type="button" data-drc-filter="All" aria-pressed="true" aria-controls="drc-issue-list">All <span></span></button>
+              <button type="button" data-drc-filter="Error" aria-pressed="false" aria-controls="drc-issue-list">Errors <span></span></button>
+              <button type="button" data-drc-filter="Warning" aria-pressed="false" aria-controls="drc-issue-list">Warnings <span></span></button>
+            </div>
             <div id="drc-detail-box" class="section-card" role="status" hidden></div>
             <div id="drc-issue-list" class="issue-list"></div>
             <div class="drc-list-footer">
