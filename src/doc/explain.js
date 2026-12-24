@@ -25,6 +25,18 @@ export function fmtVias(count) {
   return `${count} via${count === 1 ? '' : 's'}`;
 }
 
+export function fmtOpenConnections(count) {
+  return `${count} open connection${count === 1 ? '' : 's'}`;
+}
+
+export function fabricationWarning(count, hasCopperZones) {
+  if (!count) return '';
+  const action = hasCopperZones
+    ? 'Refill copper zones in KiCad, route any remaining connections and regenerate the files before ordering.'
+    : 'Finish routing and check the board before ordering.';
+  return `${fmtOpenConnections(count)}. ${action}`;
+}
+
 /**
  * Summarizes a loaded board in plain English for the AI Designer panel and MCP responses.
  * @param {object} inspect
@@ -40,7 +52,7 @@ export function explainBoardSummary(inspect) {
   const openText =
     s.open_connections === 0
       ? 'All connections are currently routed.'
-      : `${s.open_connections} open connections remain to be routed across ${s.total_nets} nets.`;
+      : `${fmtOpenConnections(s.open_connections)} across ${s.total_nets} net${s.total_nets === 1 ? '' : 's'}.`;
   const pourText =
     s.pour_zones > 0
       ? ` The board includes ${s.pour_zones} copper pour zone${s.pour_zones === 1 ? '' : 's'}.`

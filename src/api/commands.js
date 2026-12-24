@@ -803,20 +803,21 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       }
       const entry = store.active(target);
       if (!entry) throw new Error(target === 'proposal' ? 'No pending routing proposal.' : 'No board is loaded.');
+      const { open_connections } = entry.inspect.stats;
       if (a.kind === 'board') {
         const outName = entry.routedOutputName || entry.filename;
         const bytes = entry.routedOutputBytes || entry.boardBytes;
         const sha256 = await sha256Hex(bytes);
         if (a.download === true) {
           triggerDownload(outName, bytes, 'text/plain; charset=utf-8');
-          return { kind: 'board', filename: outName, bytes: bytes.length, sha256, downloaded: true };
+          return { kind: 'board', open_connections, filename: outName, bytes: bytes.length, sha256, downloaded: true };
         }
         if (bytes.length > INLINE_LIMIT_BYTES) {
           throw new Error(
             `The inline export limit is 64 KiB (${outName} is ${bytes.length} bytes). Pass download: true.`
           );
         }
-        return { kind: 'board', filename: outName, bytes: bytes.length, sha256, text: dec.decode(bytes) };
+        return { kind: 'board', open_connections, filename: outName, bytes: bytes.length, sha256, text: dec.decode(bytes) };
       }
 
       requireCurrentPcb(store.currentProject());
@@ -837,7 +838,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         // The Export tab offers individual downloads for the approved PCB.
         if (target === 'current') store.setFabCache(fab);
         if (a.kind === 'manifest') {
-          return { kind: 'manifest', manifest: fab.manifest, ms: Math.round(fab.ms) };
+          return { kind: 'manifest', open_connections, manifest: fab.manifest, ms: Math.round(fab.ms) };
         }
         const bundleText = JSON.stringify({ manifest: fab.manifest, files: fab.files });
         const bytes = enc.encode(bundleText);
@@ -845,14 +846,14 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         const outName = `${entry.inspect.design_name.replace(/\.(kicad_pcb|dsn)$/i, '')}-fab.json`;
         if (a.download === true) {
           triggerDownload(outName, bytes, 'application/json');
-          return { kind: 'fab', filename: outName, bytes: bytes.length, sha256, downloaded: true, manifest: fab.manifest };
+          return { kind: 'fab', open_connections, filename: outName, bytes: bytes.length, sha256, downloaded: true, manifest: fab.manifest };
         }
         if (bytes.length > INLINE_LIMIT_BYTES) {
           throw new Error(
             `The inline export limit is 64 KiB (fab package is ${bytes.length} bytes across ${fab.files.length} files). Pass download: true or kind: "manifest".`
           );
         }
-        return { kind: 'fab', filename: outName, bytes: bytes.length, sha256, manifest: fab.manifest, files: fab.files };
+        return { kind: 'fab', open_connections, filename: outName, bytes: bytes.length, sha256, manifest: fab.manifest, files: fab.files };
       } finally {
         store.setBusy(false);
       }

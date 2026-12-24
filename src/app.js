@@ -8,7 +8,10 @@ import { HOME_URL } from './origin.js';
 import { createCommands, triggerDownload } from './api/commands.js';
 import { DEMO_BOARDS, TOOLS } from './api/schema.js';
 import { createDesigner } from './demo/designer.js';
-import { displayPcbText, explainDrcIssue, explainDrcSummary, fmtMm, fmtVias, issueSeverity } from './doc/explain.js';
+import {
+  displayPcbText, explainDrcIssue, explainDrcSummary, fabricationWarning,
+  fmtMm, fmtOpenConnections, fmtVias, issueSeverity,
+} from './doc/explain.js';
 import { createStore } from './doc/state.js';
 import { explainErcIssue, explainErcSummary } from './eda/erc.js';
 import { estimateProjectCost, searchParts } from './eda/library.js';
@@ -960,7 +963,7 @@ function renderOpenNets(inspect, s, stale, canCompile) {
       button.type = 'button';
       button.dataset.openNet = name;
       const displayName = displayPcbText(name);
-      button.setAttribute('aria-label', `${displayName}, ${open} open connection${open === 1 ? '' : 's'}`);
+      button.setAttribute('aria-label', `${displayName}, ${fmtOpenConnections(open)}`);
       const label = document.createElement('span');
       label.className = 'mono';
       label.textContent = displayName;
@@ -1284,13 +1287,16 @@ function renderAll() {
   $('run-route-btn').disabled =
     s.busy || !cur || pcbStale || (s.enginePref === 'server' && (!s.serverConsent || !s.serverAvailable));
 
-  // Export tab
+  // Export and its cached files always use the approved PCB, even during a preview.
   const exportNotice = $('export-notice');
   const isDsn = cur?.format === 'dsn';
-  $('export-hint').hidden = pcbStale;
+  const canExportFab = !!cur && !pcbStale && !isDsn;
+  const stats = cur?.inspect.stats;
+  const warning = canExportFab ? fabricationWarning(stats.open_connections, stats.pour_zones > 0) : '';
+  $('export-hint').hidden = pcbStale || !!warning;
   $('export-recompile-btn').hidden = !pcbStale;
-  exportNotice.className = pcbStale ? 'status-box warn' : 'hint';
-  let notice = '';
+  exportNotice.className = pcbStale || warning ? 'status-box warn' : 'hint';
+  let notice = warning;
   if (pcbStale) {
     notice = canCompile
       ? 'PCB out of date. Recompile before generating Gerbers and drill files.'
@@ -1301,13 +1307,14 @@ function renderAll() {
     notice =
       'Specctra .dsn routing produces a .ses session file. Import the .ses into KiCad (.kicad_pcb) before exporting Gerbers and drill files.';
   } else if (prop) {
-    notice = `Export uses approved Revision ${rev.revision}. Apply your pending routing proposal first to export the routed copper.`;
+    const count = warning ? ` with ${fmtOpenConnections(stats.open_connections)}` : '';
+    notice = `Export uses approved Revision ${rev.revision}${count}. Apply the pending proposal to include its routing.`;
   }
   exportNotice.hidden = !notice;
   if (exportNotice.textContent !== notice) exportNotice.textContent = notice;
   $('dl-board-btn').textContent = pcbStale ? 'Download previous PCB (.kicad_pcb)' : 'Download board (.kicad_pcb / .ses)';
   $('dl-board-btn').disabled = !cur || s.busy;
-  $('gen-fab-btn').disabled = !cur || pcbStale || isDsn || s.busy;
+  $('gen-fab-btn').disabled = !canExportFab || s.busy;
 
   // The cursor marks a project step, even when its PCB is out of date.
   $('revision-history').hidden = !s.history.length;
@@ -1324,9 +1331,12 @@ function renderAll() {
   }
 
   $('fab-results').hidden = !s.fabCache;
+  $('fab-warning').hidden = !s.fabCache || !warning;
+  $('fab-warning').textContent = s.fabCache ? warning : '';
   if (s.fabCache) {
     const m = s.fabCache.manifest;
-    $('fab-summary').textContent = `${m.design_name}: ${fmtMm(m.width_mm, 1)} × ${fmtMm(
+    const source = prop ? `Approved Revision ${rev.revision} · ${m.design_name}` : m.design_name;
+    $('fab-summary').textContent = `${source}: ${fmtMm(m.width_mm, 1)} × ${fmtMm(
       m.height_mm,
       1
     )} · ${m.layer_count} layers · ${m.total_holes} drill holes (${Math.round(s.fabCache.ms)} ms in WASM)`;
@@ -1948,16 +1958,21 @@ $('dl-board-btn').addEventListener('click', async () => {
   else showToast(res.error);
 });
 
+function showFabToast(message, open) {
+  showToast(open ? `${message} · ${fmtOpenConnections(open)}` : message);
+}
+
 $('gen-fab-btn').addEventListener('click', async () => {
   const res = await commands.run('export_files', { kind: 'manifest', target: 'current' });
   if (!res.ok) return showToast(res.error);
   $('fab-file-list').firstElementChild?.scrollIntoView({ block: 'nearest' });
-  showToast(`Generated ${res.result.manifest.files.length} fabrication files`);
+  const { manifest, open_connections } = res.result;
+  showFabToast(`Generated ${manifest.files.length} fabrication files`, open_connections);
 });
 
 $('dl-fab-bundle-btn').addEventListener('click', async () => {
   const res = await commands.run('export_files', { kind: 'fab', target: 'current', download: true });
-  if (res.ok) showToast(`Downloaded ${res.result.filename}`);
+  if (res.ok) showFabToast(`Downloaded ${res.result.filename}`, res.result.open_connections);
   else showToast(res.error);
 });
 

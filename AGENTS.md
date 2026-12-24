@@ -126,6 +126,13 @@ non-obvious facts here in the same commit as the work.
   populate the Export tab's individual downloads (`fabCache`). A request
   for a proposal's files returns them directly. Check and copper IDs are local
   to an inspection and may be reused after a revision or preview change.
+- **Open connections in Export** come from the approved PCB's inspection.
+  A preview with zero open connections can sit above a package with 30.
+  Keep the approved revision visible with the files when the first notice
+  scrolls away. Warn before and after generation without blocking it.
+  Copper zones may complete connections when refilled in KiCad.
+  Both queues return `open_connections` for the requested export target
+  as response metadata, leaving the router manifest and file bytes unchanged.
 - **PCB comparisons** use net names across both inspections. A USB-C to
   USB-A recompile removes CC1 and CC2 and reduces GND's pin count. The drop
   from 30 to 26 open connections requires no copper. Keep revision summaries

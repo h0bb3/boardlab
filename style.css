@@ -1173,6 +1173,11 @@ code {
   scroll-margin-bottom: 64px;
 }
 
+#tab-export .status-box {
+  margin-bottom: 8px;
+  line-height: 1.4;
+}
+
 #revision-history {
   padding: 0;
 }

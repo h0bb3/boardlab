@@ -3,7 +3,7 @@
 // Runs REAL commands through commands.run() — zero faked numbers or canned results.
 
 import { DEMO_BOARDS } from '../api/schema.js';
-import { displayPcbText, explainDrcSummary } from '../doc/explain.js';
+import { displayPcbText, explainDrcSummary, fabricationWarning } from '../doc/explain.js';
 
 export function createDesigner({ store, commands }) {
   function demoTitle(id) {
@@ -412,17 +412,16 @@ export function createDesigner({ store, commands }) {
       store.addMessage({ role: 'designer', text: `Fabrication export failed: ${res.error}`, tool: 'export_files' });
       return res;
     }
-    const m = res.result.manifest;
+    const { manifest: m, open_connections } = res.result;
     const names = m.files.map((f) => f.name).join(', ');
-    const zoneNote = m.has_unfilled_zones
-      ? ' Because this board has copper pours, refill zones in KiCad before sending to production.'
-      : '';
+    const warning = fabricationWarning(open_connections, m.has_unfilled_zones) ||
+      (m.has_unfilled_zones ? 'Refill copper zones in KiCad before sending to production.' : '');
     store.addMessage({
       role: 'designer',
       tool: 'export_files',
       badge: `${m.files.length} files · ${m.total_holes} holes`,
-      text: `Generated ${m.files.length} fabrication files (${names}) for ${m.width_mm} × ${m.height_mm} mm (${m.layer_count} layers, ${m.total_holes} drilled holes).${zoneNote} Open the Export tab to inspect or download each layer.`,
-      trace: { call: 'export_files', args: { kind: 'manifest' }, manifest: m },
+      text: `${warning ? warning + ' ' : ''}Generated ${m.files.length} fabrication files (${names}) for ${m.width_mm} × ${m.height_mm} mm (${m.layer_count} layers, ${m.total_holes} drilled holes). Open the Export tab to inspect or download each layer.`,
+      trace: { call: 'export_files', args: { kind: 'manifest' }, open_connections, manifest: m },
     });
     return res;
   }

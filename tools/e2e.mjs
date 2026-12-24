@@ -8,6 +8,7 @@
 //       -> Compile to KiCad 9 PCB (with RF keepout) -> local WASM autoroute (0 open, 0 DRC errors)
 //       -> Open nets, preview + discard, apply + undo/redo -> RS-274X Gerbers + Excellon drill
 //       -> Stale PCB after a connector swap, previous board download, undo/redo and recompile
+//       -> Fabrication warnings on the approved board, including copper zones and pending proposals
 //       -> Read-only revision history in Export, including redo branches and pending proposals
 //   - DRC reports (0, 60, 61, 121 issues), keyboard/touch, PCB rings and preview PNGs
 //   - Live browser-tab MCP round trip via @modelcontextprotocol/sdk:
@@ -1035,6 +1036,7 @@ async function checkStalePcb(cdp, sessionId, shotDir, mobile, profileDir) {
   await tab('export');
   await controls(true);
   assert.match(await js("document.getElementById('export-notice').innerText"), /recompile.*Gerber/i);
+  assert.doesNotMatch(await js("document.getElementById('export-notice').innerText"), /open connection/i);
   assert.match(await js("document.getElementById('dl-board-btn').innerText"), /previous PCB/i);
   await cdp.shot(sessionId, shotDir, `${device}-stale-export.png`);
   await click('gen-fab-btn');
@@ -1111,6 +1113,100 @@ async function checkStalePcb(cdp, sessionId, shotDir, mobile, profileDir) {
   console.log(`  ${device} stale USB-C PCB: blocked route and fab, preview, download, undo/redo, USB-A recompile and export passed`);
 }
 
+async function generateFab(cdp, sessionId, mobile, historyOpen = false) {
+  const js = expr => cdp.evalJs(sessionId, expr);
+  // Measure from the top of Export, before scrolling to read the history.
+  await js("document.getElementById('tab-export').scrollTop = 0");
+  const button = "document.getElementById('gen-fab-btn')";
+  assert.equal(await js("document.getElementById('fab-results').hidden"), true);
+  if (mobile) await cdp.tap(sessionId, button);
+  else await cdp.click(sessionId, button);
+  await cdp.waitFor(sessionId, "!document.getElementById('fab-results').hidden && !boardlab.state().busy");
+  const visible = await js(`(() => {
+    const rect = id => document.getElementById(id).getBoundingClientRect();
+    const panel = rect('tab-export'), fab = rect('fab-results');
+    const tab = document.getElementById('tab-export');
+    const first = document.querySelector('#fab-file-list .file-row').getBoundingClientRect();
+    const bottom = Math.min(panel.bottom, innerHeight);
+    return {
+      open: document.getElementById('revision-history').open,
+      overflow: tab.scrollWidth > tab.clientWidth,
+      beforeHistory: fab.bottom <= rect('revision-history').top,
+      package: fab.top >= Math.max(0, panel.top) && fab.top < bottom,
+      firstFile: first.height > 0 && first.top >= fab.top && first.bottom <= bottom + 1,
+    };
+  })()`);
+  assert.deepEqual(visible, { open: historyOpen, overflow: false, beforeHistory: true, package: true, firstFile: true });
+}
+
+async function checkExportWarnings(cdp, sessionId, shotDir, mobile) {
+  const device = mobile ? 'mobile' : 'desktop';
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (name, args) => cdp.run(sessionId, name, args);
+  const theme = await js("import('./src/theme.js').then(m => m.currentTheme())");
+  const warning = id => js(`document.querySelector('#${id}.warn:not([hidden])')?.textContent ?? ''`);
+  const generate = async (label, count) => {
+    const notice = await warning('export-notice');
+    const expected = count === 1 ? '1 open connection' : count + ' open connections';
+    if (count) assert.ok(notice.includes(expected + '.'), notice);
+    else assert.equal(notice, '');
+    assert.equal(await js("document.getElementById('gen-fab-btn').disabled"), false);
+    await generateFab(cdp, sessionId, mobile);
+    const message = await warning('fab-warning');
+    const toast = await js("document.getElementById('toast').textContent");
+    if (count) {
+      assert.ok(message.includes(expected + '.'), message);
+      assert.match(message, /before ordering/);
+      assert.ok(toast.includes(expected), toast);
+    } else {
+      assert.equal(message, '');
+      assert.doesNotMatch(toast, /open connection/);
+    }
+    await cdp.shot(sessionId, shotDir, `${device}-export-${label}.png`);
+    return { notice, message };
+  };
+  await js(`document.querySelector('[data-tab="export"]').click()`);
+  for (const mode of ['light', 'dark']) {
+    await js(`import('./src/theme.js').then(m => m.setTheme('${mode}'))`);
+    await run('load_project');
+    for (const value of ['USB-A', 'USB-C']) {
+      await run('set_requirement', { key: 'usb_connector', value });
+      await run('compile_to_pcb');
+    }
+    await generate(`unrouted-${mode}`, 30);
+    const preview = await run('route_board', { engine: 'wasm', apply: false });
+    assert.equal(preview.diff.open_after, 0);
+    const pending = await generate(`proposal-${mode}`, 30);
+    assert.match(pending.notice, /approved Revision 5/);
+    assert.match(await js("document.getElementById('fab-summary').innerText"), /Approved Revision 5/);
+    assert.equal((await run('export_files', { kind: 'manifest', target: 'proposal' })).open_connections, 0);
+    assert.equal(await warning('fab-warning'), pending.message);
+    await run('apply_proposal', { base_revision: preview.base_revision });
+    await generate(`routed-${mode}`, 0);
+
+    await run('load_board', {
+      filename: 'pair.kicad_pcb',
+      content: `(kicad_pcb (version 20241229)
+        (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+        (net 1 "SIG")
+        (footprint "Test:J1" (layer "F.Cu") (at 5 5) (property "Reference" "J1")
+          (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "SIG"))
+          (pad "2" smd rect (at 5 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "SIG")))
+        (gr_rect (start 0 0) (end 15 10) (layer "Edge.Cuts")))`,
+    });
+    await generate(`single-${mode}`, 1);
+    await run('load_board', { demo: 'sonde_xilinx' });
+    const copper = await generate(`zones-${mode}`, 66);
+    for (const note of [copper.notice, copper.message]) assert.match(note, /refill.*zones.*KiCad/i);
+  }
+  await run('load_board', { demo: 'sonde_xilinx-dsn' });
+  assert.equal(await warning('export-notice'), '');
+  assert.match(await js("document.getElementById('export-notice').innerText"), /Specctra/);
+  assert.equal(await js("document.getElementById('gen-fab-btn').disabled"), true);
+  await js(`import('./src/theme.js').then(m => m.setTheme('${theme}'))`);
+  console.log(`  ${device} Export: 0, 1, 30 and 66 open, proposal, copper zones, DSN and both themes passed`);
+}
+
 async function checkRevisionHistory(cdp, sessionId, shotDir, mobile) {
   const device = mobile ? 'mobile' : 'desktop';
   const js = expr => cdp.evalJs(sessionId, expr);
@@ -1137,26 +1233,7 @@ async function checkRevisionHistory(cdp, sessionId, shotDir, mobile) {
     await cdp.waitFor(sessionId, `document.getElementById('revision-history').open === ${open}`, 3000);
   };
   const generate = async () => {
-    // Measure from the top of Export, before scrolling to read the history.
-    await js("document.getElementById('tab-export').scrollTop = 0");
-    const button = "document.getElementById('gen-fab-btn')";
-    assert.equal(await js("document.getElementById('fab-results').hidden"), true);
-    if (mobile) await cdp.tap(sessionId, button);
-    else await cdp.click(sessionId, button);
-    await cdp.waitFor(sessionId, "!document.getElementById('fab-results').hidden && !boardlab.state().busy");
-    const visible = await js(`(() => {
-      const rect = id => document.getElementById(id).getBoundingClientRect();
-      const panel = rect('tab-export'), fab = rect('fab-results');
-      const first = document.querySelector('#fab-file-list .file-row').getBoundingClientRect();
-      const bottom = Math.min(panel.bottom, innerHeight);
-      return {
-        open: document.getElementById('revision-history').open,
-        beforeHistory: fab.bottom <= rect('revision-history').top,
-        package: fab.top >= Math.max(0, panel.top) && fab.top < bottom,
-        firstFile: first.height > 0 && first.top >= fab.top && first.bottom <= bottom + 1,
-      };
-    })()`);
-    assert.deepEqual(visible, { open: true, beforeHistory: true, package: true, firstFile: true });
+    await generateFab(cdp, sessionId, mobile, true);
     if (!mobile) await js(`${summary}.focus({ preventScroll: true })`);
   };
   const check = async (current, total = current) => {
@@ -1953,6 +2030,7 @@ async function main() {
     await checkDrcIssues(cdp, sessionId, shotDir, false);
     await checkStalePcb(cdp, sessionId, shotDir, false, profileDir);
     await checkRevisionHistory(cdp, sessionId, shotDir, false);
+    await checkExportWarnings(cdp, sessionId, shotDir, false);
 
     // =========================================================================
     // 3. Mobile viewport (390x844) — Blocks, Parts, Schematic+ERC, Routed PCB
@@ -2058,6 +2136,7 @@ async function main() {
     await checkDrcIssues(cdp, mobSession, shotDir, true);
     await checkStalePcb(cdp, mobSession, shotDir, true, profileDir);
     await checkRevisionHistory(cdp, mobSession, shotDir, true);
+    await checkExportWarnings(cdp, mobSession, shotDir, true);
     await checkWorkspaceLayout(cdp, mobSession, shotDir);
 
     // =========================================================================

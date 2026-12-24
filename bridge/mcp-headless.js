@@ -768,6 +768,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         }
         const entry = activeState(target);
         const kind = a.kind;
+        const { open_connections } = entry.inspect.stats;
         if (kind === 'board') {
           const outName = safeDownloadFilename(entry.routedOutputName || entry.filename);
           const bytes = entry.routedOutputBytes || entry.boardBytes;
@@ -776,6 +777,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
             const stored = downloads.put(outName, bytes, 'text/plain; charset=utf-8');
             return okJson({
               kind: 'board',
+              open_connections,
               filename: stored.filename,
               bytes: bytes.length,
               sha256,
@@ -791,6 +793,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           }
           return okJson({
             kind: 'board',
+            open_connections,
             filename: outName,
             bytes: bytes.length,
             sha256,
@@ -811,7 +814,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           routerBin,
         });
         if (kind === 'manifest') {
-          return okJson({ kind: 'manifest', manifest: fab.manifest, ms: Math.round(fab.ms) });
+          return okJson({ kind: 'manifest', open_connections, manifest: fab.manifest, ms: Math.round(fab.ms) });
         }
         const bundleJson = Buffer.from(
           JSON.stringify({ manifest: fab.manifest, files: fab.files }),
@@ -825,6 +828,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           const stored = downloads.put(bundleName, bundleJson, 'application/json');
           return okJson({
             kind: 'fab',
+            open_connections,
             filename: stored.filename,
             downloaded: true,
             fileId: stored.fileId,
@@ -841,6 +845,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         }
         return okJson({
           kind: 'fab',
+          open_connections,
           filename: bundleName,
           bytes: bundleJson.length,
           sha256,

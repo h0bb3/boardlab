@@ -378,7 +378,7 @@ export const TOOLS = [
   ),
   tool(
     'export_files',
-    'Exports a board snapshot (.kicad_pcb or .ses) or a fabrication package (RS-274X Gerbers for copper, solder mask, board outline + Excellon .drl drill file + manifest). If pcb_stale is true, recompile before requesting fab or manifest. Inline text stops at 64 KiB. Pass download: true for larger exports.',
+    'Exports a board snapshot (.kicad_pcb or .ses) or a fabrication package (RS-274X Gerbers for copper, solder mask, board outline + Excellon .drl drill file + manifest). Reports open_connections for the exported target. Warn the user if nonzero. Copper zones may need refilling in KiCad. If pcb_stale is true, recompile before requesting fab or manifest. Inline text stops at 64 KiB. Pass download: true for larger exports.',
     {
       kind: str('What to export: "board" (routed .kicad_pcb or .ses), "fab" (RS-274X Gerbers + Excellon drill + manifest), or "manifest" (fab summary only).', {
         enum: ['board', 'fab', 'manifest'],

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createCommands } from '../../src/api/commands.js';
+import { createDesigner } from '../../src/demo/designer.js';
 import { createStore } from '../../src/doc/state.js';
 import { addBlock, addSymbol, bindPart, connectPins, createZigbeeProject, setNoConnect, setRequirement } from '../../src/eda/project.js';
 import { exportFabWasm, inspectBoardWasm, routeBoardWasm } from '../../src/router/wasi.js';
@@ -80,6 +81,22 @@ test('Requesting a preview manifest never replaces the approved files in the Exp
   assert.deepEqual(store.state.fabCache.manifest.files, preview.result.manifest.files);
 });
 
+test('Demo export warns about the approved board until the routed proposal is applied', async () => {
+  const store = createStore();
+  const run = browserCommands(store);
+  const designer = createDesigner({ store, commands: { run } });
+  const call = checkedCalls(run);
+  await call('load_project');
+  await call('compile_to_pcb');
+  const preview = await call('route_board');
+  await designer.stepFab();
+  assert.match(store.state.messages.at(-1).text, /30 open connections.*before ordering/);
+  await call('apply_proposal', { base_revision: preview.base_revision });
+  await designer.stepFab();
+  assert.doesNotMatch(store.state.messages.at(-1).text, /open connection/);
+  assert.equal(store.state.messages.at(-1).trace.open_connections, 0);
+});
+
 function headlessCommands() {
   const session = createHeadlessSession();
   return async (name, args) => {
@@ -153,6 +170,21 @@ test('Repeated compile and route keep every revision but only two distinct board
 });
 
 for (const makeCommands of [browserCommands, headlessCommands]) {
+  test(`${makeCommands.name}: exports count open connections on the requested PCB`, async () => {
+    const call = checkedCalls(makeCommands());
+    await call('load_project');
+    await call('compile_to_pcb');
+    const preview = await call('route_board');
+    for (const kind of ['manifest', 'fab', 'board']) {
+      assert.equal((await call('export_files', { kind })).open_connections, 30, kind);
+      assert.equal((await call('export_files', { kind, target: 'proposal' })).open_connections, 0, kind);
+    }
+    await call('apply_proposal', { base_revision: preview.base_revision });
+    assert.equal((await call('export_files', { kind: 'manifest' })).open_connections, 0);
+    await call('undo');
+    assert.equal((await call('export_files', { kind: 'manifest' })).open_connections, 30);
+  });
+
   test(`${makeCommands.name}: revision labels use the requirement name and routed via count`, async () => {
     const call = checkedCalls(makeCommands());
     await call('load_project');

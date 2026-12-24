@@ -113,6 +113,7 @@ test('headless MCP server end-to-end: load -> route proposal -> diff -> DRC -> p
     assert.ok(!dl.isError);
     const dlJson = JSON.parse(dl.content[0].text);
     assert.equal(dlJson.downloaded, true);
+    assert.equal(dlJson.open_connections, 0);
     assert.ok(dlJson.fileId);
 
     // Missing header rejected (403), matching header serves real fab bundle
