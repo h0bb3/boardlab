@@ -47,25 +47,36 @@ export function computeBoardDiff(baseInspect, nextInspect) {
   const b = baseInspect?.stats || {};
   const n = nextInspect?.stats || {};
   const baseNets = new Map((baseInspect?.nets || []).map((x) => [x.name, x]));
+  const nextNets = new Map((nextInspect?.nets || []).map((x) => [x.name, x]));
   const changedNets = [];
-  for (const net of nextInspect?.nets || []) {
-    const prev = baseNets.get(net.name);
+  // Preserve the new board's order, then report nets that disappeared.
+  for (const name of new Set([...nextNets.keys(), ...baseNets.keys()])) {
+    const prev = baseNets.get(name);
+    const net = nextNets.get(name);
     if (
-      !prev ||
+      !prev || !net ||
+      prev.pin_count !== net.pin_count ||
       prev.open_connections !== net.open_connections ||
       prev.trace_count !== net.trace_count ||
       prev.via_count !== net.via_count ||
+      prev.has_pour !== net.has_pour ||
       Math.abs((prev.length_mm || 0) - (net.length_mm || 0)) > 0.01
     ) {
       changedNets.push({
-        name: net.name,
+        name,
+        change: !prev ? 'added' : !net ? 'removed' : 'modified',
+        pins_before: prev?.pin_count ?? 0,
+        pins_after: net?.pin_count ?? 0,
         open_before: prev?.open_connections ?? 0,
-        open_after: net.open_connections ?? 0,
+        open_after: net?.open_connections ?? 0,
+        traces_before: prev?.trace_count ?? 0,
+        traces_after: net?.trace_count ?? 0,
         vias_before: prev?.via_count ?? 0,
-        vias_after: net.via_count ?? 0,
+        vias_after: net?.via_count ?? 0,
         length_before_mm: prev?.length_mm ?? 0,
-        length_after_mm: net.length_mm ?? 0,
-        has_pour: !!net.has_pour,
+        length_after_mm: net?.length_mm ?? 0,
+        has_pour_before: !!prev?.has_pour,
+        has_pour: !!net?.has_pour,
       });
     }
   }
@@ -92,27 +103,53 @@ export function computeBoardDiff(baseInspect, nextInspect) {
   };
 }
 
-/**
- * Plain-English explanation of a routing result and diff.
- * @param {object} diff
- * @param {object} [meta]
- */
-export function explainRoutingDiff(diff, meta = {}) {
-  const engineLabel =
-    meta.engine === 'server'
-      ? 'native multi-threaded server router'
-      : 'local in-browser WebAssembly router';
-  const timeText = typeof meta.ms === 'number' ? ` in ${(meta.ms / 1000).toFixed(2)} s` : '';
-  const solved = diff.open_before - diff.open_after;
-  const completion =
-    diff.open_after === 0
-      ? `All ${diff.open_before} connections are now routed cleanly`
-      : `Routed ${solved} of ${diff.open_before} connections (${diff.open_after} still open — check if a copper pour carries a remaining net)`;
+function explainCounts(diff) {
+  const count = diff.changed_net_count;
+  const open = diff.open_delta === 0
+    ? `Open connections stayed at ${diff.open_after}`
+    : `Open connections went from ${diff.open_before} to ${diff.open_after}`;
+  if (!count) return `${open}. No net statistics changed.`;
+  const added = diff.changed_nets.filter(n => n.change === 'added').length;
+  const removed = diff.changed_nets.filter(n => n.change === 'removed').length;
+  const details = added || removed ? ` (${added} added, ${removed} removed)` : '';
+  return `${open}. ${count} net${count === 1 ? '' : 's'} changed${details}.`;
+}
+
+export function explainRoutingDiff(diff, { engine, ms, applied = false } = {}) {
+  const router = engine === 'server' ? 'native server router' : 'local WebAssembly router';
+  const time = typeof ms === 'number' ? ` in ${(ms / 1000).toFixed(2)} s` : '';
+  const pourHint = diff.open_after > 0 ? 'Check whether a copper pour connects any remaining open nets. ' : '';
   return (
-    `${completion} using the ${engineLabel}${timeText}. ` +
-    `Result: ${diff.vias_after} vias, ${diff.length_after_mm.toFixed(1)} mm total copper length across ${diff.changed_net_count} changed nets. ` +
-    `Review the highlighted proposal in the 2D view before applying.`
+    `The ${router} finished${time}. ${explainCounts(diff)} ${pourHint}` +
+    `The result has ${diff.vias_after} via${diff.vias_after === 1 ? '' : 's'} and ${diff.length_after_mm.toFixed(1)} mm of copper traces. ` +
+    (applied ? 'Routing has been applied.' : 'Review the highlighted proposal in the 2D view before applying.')
   );
+}
+
+// Revision deltas can come from a different schematic, even with no copper at all.
+// Only a pending proposal has known engine and timing metadata here.
+export function inspectDiff(previous, current, proposal, limit = 40) {
+  if (!current?.board) throw new Error('No board is loaded.');
+  if (!proposal && !previous?.board) {
+    return { comparing: 'none', message: 'No pending proposal or prior board revision to compare.' };
+  }
+  const base = proposal ? current.revision : previous.revision;
+  const target = proposal ? 'pending proposal' : `revision ${current.revision}`;
+  const diff = proposal ? proposal.diff : computeBoardDiff(previous.board.inspect, current.board.inspect);
+  const requested = Math.round(limit ?? 40);
+  const maxNets = Number.isNaN(requested) ? 40 : Math.max(1, Math.min(200, requested));
+  const explanation = proposal
+    ? explainRoutingDiff(diff, proposal)
+    : `${explainCounts(diff)} ` +
+      `PCB revisions ${base} → ${current.revision} · trace segments ${diff.traces_before} → ${diff.traces_after}, vias ${diff.vias_before} → ${diff.vias_after}, ` +
+      `trace length ${diff.length_before_mm} → ${diff.length_after_mm} mm.` +
+      (current.project?.stale?.pcb ? ' The PCB is out of date. Recompile to include schematic changes.' : '');
+  return {
+    comparing: `revision ${base} -> ${target}`,
+    base_revision: base,
+    diff: { ...diff, changed_nets: diff.changed_nets.slice(0, maxNets) },
+    explanation,
+  };
 }
 
 /**

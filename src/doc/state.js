@@ -3,7 +3,7 @@
 // compiled/loaded PCB revisions, pending routing proposals, unified 1-step undo/redo,
 // selection, view mode, and designer conversation log.
 
-import { cloneProject } from '../eda/project.js';
+import { appendRevision } from './revisions.js';
 
 export function createStore() {
   const listeners = new Set();
@@ -145,18 +145,10 @@ export function createStore() {
   /**
    * Commits a new unified revision (updating project and/or board while preserving the other).
    */
-  function commitRevision({ label, project, board, keepBoard = true, keepProject = true, impact = null, viewMode = null }) {
-    const prev = currentRev();
-    const nextNum = prev ? prev.revision + 1 : 1;
-    const nextEntry = {
-      revision: nextNum,
-      label: label || `Revision ${nextNum}`,
-      project: project !== undefined ? project : keepProject ? prev?.project ?? null : null,
-      board: board !== undefined ? board : keepBoard ? prev?.board ?? null : null,
-    };
-    state.history = state.history.slice(0, state.cursor + 1);
-    state.history.push(nextEntry);
+  function commitRevision({ impact = null, viewMode = null, ...changes }) {
+    state.history = appendRevision(state.history, state.cursor, changes);
     state.cursor = state.history.length - 1;
+    const nextEntry = currentRev();
     state.proposal = null;
     state.fabCache = null;
     clearInspectionSelection();
@@ -193,7 +185,7 @@ export function createStore() {
     const p = state.proposal;
     const nextProject = rev.project
       ? {
-          ...cloneProject(rev.project),
+          ...rev.project,
           stale: { ...(rev.project.stale || {}), pcb: false, drc: false, fab: false },
         }
       : null;

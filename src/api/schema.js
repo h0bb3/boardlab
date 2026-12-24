@@ -303,7 +303,7 @@ export const TOOLS = [
   ),
   tool(
     'inspect_diff',
-    'Compares the pending routing proposal (or the latest revision against its previous revision) net by net: open connections, vias, trace count, and copper length deltas.',
+    'Compares a pending routing proposal with its base PCB, or the current and previous PCB revisions. Reports added, removed and modified nets, open connections, pins, vias, trace counts and lengths. A recompile can change open connections without routing.',
     {
       limit: int('Maximum number of changed nets to list (default 40, max 200).', { minimum: 1, maximum: 200 }),
     }

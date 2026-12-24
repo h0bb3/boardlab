@@ -97,7 +97,143 @@ function checkedCalls(run) {
   };
 }
 
+test('Only identical PCB files, rules, routed sessions and reports can share a snapshot', () => {
+  const store = createStore();
+  const board = {
+    filename: 'test.dsn', format: 'dsn', boardBytes: new Uint8Array(1024 * 1024),
+    proBytes: Uint8Array.of(1), druBytes: Uint8Array.of(2),
+    routedOutputName: 'test.ses', routedOutputBytes: Uint8Array.of(3),
+    inspect: { nets: [{ name: 'GND' }] }, drc: { issues: [] },
+  };
+  store.loadInitial(board);
+  const original = store.currentRev().board;
+  const commit = next => store.commitRevision({ board: next }).board;
+  for (const change of [
+    b => b.boardBytes[b.boardBytes.length - 1]++,
+    b => b.proBytes[0]++,
+    b => b.druBytes[0]++,
+    b => b.routedOutputBytes[0]++,
+    b => { b.routedOutputName = 'other.ses'; },
+    b => { b.inspect.nets[0].name = 'VBUS'; },
+    b => b.drc.issues.push({ id: 'drc-1' }),
+  ]) {
+    const different = structuredClone(board);
+    change(different);
+    assert.ok(commit(different) === different);
+  }
+  assert.ok(commit(structuredClone(board)) === original);
+});
+
+test('Repeated compile and route keep every revision but only two distinct boards', async () => {
+  const store = createStore();
+  const call = checkedCalls(browserCommands(store));
+  await call('load_project');
+  await call('compile_to_pcb');
+  const compiled = store.currentRev().board;
+  const preview = await call('route_board');
+  await call('apply_proposal', { base_revision: preview.base_revision });
+  const routed = store.currentRev().board;
+  assert.ok(routed !== compiled);
+  await call('compile_to_pcb');
+  assert.ok(store.currentRev().board === compiled);
+  await call('route_board', { apply: true });
+  assert.ok(store.currentRev().board === routed);
+  for (const revision of [4, 3, 2, 1]) assert.equal((await call('undo')).revision, revision);
+  for (const revision of [2, 3, 4, 5]) assert.equal((await call('redo')).revision, revision);
+
+  // The result of an abandoned redo branch must not act as a cache.
+  for (let i = 0; i < 4; i++) await call('undo');
+  await call('compile_to_pcb');
+  assert.ok(store.currentRev().board !== compiled);
+  assert.equal(store.state.history.length, 2);
+  const second = store.currentRev().board;
+  await call('load_project');
+  await call('compile_to_pcb');
+  assert.ok(store.currentRev().board !== second);
+});
+
 for (const makeCommands of [browserCommands, headlessCommands]) {
+  test(`${makeCommands.name}: inspect_diff distinguishes schematic changes, proposals and committed copper`, async () => {
+    const run = makeCommands();
+    const call = checkedCalls(run);
+    await call('load_project');
+    await call('compile_to_pcb');
+    assert.equal((await call('inspect_diff')).comparing, 'none');
+
+    for (const [value, change, before, after] of [['USB-A', 'removed', 30, 26], ['USB-C', 'added', 26, 30]]) {
+      const { revision } = await call('set_requirement', { key: 'usb_connector', value });
+      const stale = await call('inspect_diff');
+      assert.equal(stale.diff.changed_net_count, 0);
+      assert.match(stale.explanation, /out of date/i);
+      await call('compile_to_pcb');
+      const comparison = await call('inspect_diff');
+      const { diff, explanation } = comparison;
+      assert.equal(comparison.comparing, `revision ${revision} -> revision ${revision + 1}`);
+      assert.equal(comparison.base_revision, revision);
+      assert.deepEqual([diff.open_before, diff.open_after, diff.open_delta], [before, after, after - before]);
+      assert.equal(diff.traces_before + diff.traces_after, 0);
+      assert.equal(diff.changed_net_count, 3);
+      assert.deepEqual(diff.changed_nets.map(n => [n.name, n.change]), [
+        ['GND', 'modified'], ['CC1', change], ['CC2', change],
+      ]);
+      for (const n of diff.changed_nets.slice(1)) {
+        assert.deepEqual([n.open_before, n.open_after], change === 'removed' ? [1, 0] : [0, 1]);
+      }
+      assert.ok(explanation.includes(`${before} to ${after}`));
+      assert.doesNotMatch(explanation, /rout|proposal|apply|WebAssembly|server/i);
+      const short = await call('inspect_diff', { limit: 1 });
+      assert.equal(short.diff.changed_nets.length, 1);
+      assert.equal(short.diff.changed_net_count, 3);
+      assert.equal(short.explanation, explanation);
+      assert.deepEqual(await call('inspect_diff', { limit: 'invalid' }), comparison);
+      await call('undo');
+      assert.deepEqual(await call('inspect_diff'), stale);
+      await call('redo');
+      assert.deepEqual(await call('inspect_diff'), comparison);
+    }
+
+    const beforeRoute = await call('inspect_diff');
+    const preview = await call('route_board');
+    const pending = await call('inspect_diff');
+    assert.match(pending.comparing, /pending proposal/);
+    assert.match(pending.explanation, /review.*proposal/i);
+    assert.deepEqual(pending.diff, preview.diff);
+    assert.equal((await run('apply_proposal', { base_revision: 1 })).ok, false);
+    assert.deepEqual(await call('inspect_diff'), pending);
+    await call('apply_proposal', { base_revision: preview.base_revision });
+    const applied = await call('inspect_diff');
+    assert.deepEqual(applied.diff, pending.diff);
+    assert.equal(applied.diff.open_after, 0);
+    assert.ok(applied.diff.traces_after > 0);
+    assert.doesNotMatch(applied.explanation, /proposal|apply|router/i);
+    await call('undo');
+    assert.deepEqual(await call('inspect_diff'), beforeRoute);
+    await call('redo');
+    assert.deepEqual(await call('inspect_diff'), applied);
+    await call('compile_to_pcb');
+    const immediate = await call('route_board', { apply: true });
+    assert.doesNotMatch(immediate.explanation, /review|proposal/i);
+    assert.deepEqual((await call('inspect_diff')).diff, applied.diff);
+  });
+
+  test(`${makeCommands.name}: rejected commands preserve the redo branch and project reload resets history`, async () => {
+    const run = makeCommands();
+    const call = checkedCalls(run);
+    await call('load_project', { inject_uart_conflict: true });
+    await call('compile_to_pcb', { allow_erc_errors: true });
+    await call('compile_to_pcb', { allow_erc_errors: true });
+    await call('undo');
+    const before = await call('get_board_state');
+    assert.equal(before.redo_depth, 1);
+    assert.match((await run('compile_to_pcb')).error, /ERC failed/);
+    assert.deepEqual(await call('get_board_state'), before);
+    assert.equal((await call('redo')).revision, 3);
+    await call('load_project');
+    const fresh = await call('get_board_state');
+    assert.equal(fresh.loaded, false);
+    assert.equal(fresh.undo_depth + fresh.redo_depth, 0);
+  });
+
   test(`${makeCommands.name}: only existing pins can be marked no-connect, rejected edits preserve redo`, async () => {
     const run = makeCommands();
     const call = checkedCalls(run);

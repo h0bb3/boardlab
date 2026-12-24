@@ -12,7 +12,9 @@ import {
   explainDrcIssue,
   explainDrcSummary,
   explainRoutingDiff,
+  inspectDiff,
 } from '../src/doc/explain.js';
+import { appendRevision } from '../src/doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../src/eda/erc.js';
 import { estimateProjectCost, searchParts } from '../src/eda/library.js';
 import { compileProjectToKicad } from '../src/eda/pcb-compiler.js';
@@ -20,7 +22,6 @@ import {
   addBlock,
   addSymbol,
   bindPart,
-  cloneProject,
   connectPins,
   createZigbeeProject,
   requireCurrentPcb,
@@ -97,22 +98,13 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
     return proj;
   }
 
-  function commitRev({ label, project, board, nextMode = null }) {
-    const prev = currentRev();
-    const nextNum = prev ? prev.revision + 1 : 1;
-    const next = {
-      revision: nextNum,
-      label: label || `Revision ${nextNum}`,
-      project: project !== undefined ? project : prev?.project ?? null,
-      board: board !== undefined ? board : prev?.board ?? null,
-    };
-    history = history.slice(0, cursor + 1);
-    history.push(next);
+  function commitRev({ nextMode = null, ...changes }) {
+    history = appendRevision(history, cursor, changes);
     cursor = history.length - 1;
     proposal = null;
     view.focus_issue = '';
     if (nextMode) viewMode = nextMode;
-    return next;
+    return currentRev();
   }
 
   function summaryOf(entry) {
@@ -332,7 +324,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           routerBin,
         });
         const nextProj = {
-          ...JSON.parse(JSON.stringify(proj)),
+          ...proj,
           stale: { erc: false, pcb: false, drc: false, fab: true },
         };
         const rev = commitRev({
@@ -498,7 +490,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
               warning_count: res.drc.warning_count,
               unconnected_count: res.drc.unconnected_count,
             },
-            explanation: explainRoutingDiff(diff, { engine: 'server', ms: res.ms }),
+            explanation: explainRoutingDiff(diff, { engine: 'server', ms: res.ms, applied: true }),
           });
         }
         proposal = candidate;
@@ -524,29 +516,9 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         });
       }
       if (name === 'inspect_diff') {
-        const cur = current();
-        if (!cur) return errText('No board is loaded.');
-        const limit = Math.max(1, Math.min(200, Math.round(a.limit ?? 40)));
-        if (proposal) {
-          return okJson({
-            comparing: `revision ${cur.revision} -> pending proposal`,
-            base_revision: cur.revision,
-            diff: { ...proposal.diff, changed_nets: proposal.diff.changed_nets.slice(0, limit) },
-            explanation: explainRoutingDiff(proposal.diff, { engine: proposal.engine, ms: proposal.ms }),
-          });
-        }
-        if (cursor > 0 && history[cursor - 1]?.board) {
-          const prev = history[cursor - 1];
-          const diff = computeBoardDiff(prev.board.inspect, cur.inspect);
-          return okJson({
-            comparing: `revision ${prev.revision} -> revision ${cur.revision}`,
-            base_revision: prev.revision,
-            diff: { ...diff, changed_nets: diff.changed_nets.slice(0, limit) },
-            explanation: explainRoutingDiff(diff, { engine: 'server' }),
-          });
-        }
-        return okJson({ comparing: 'none', message: 'No pending proposal or prior revision to diff against.' });
+        return okJson(inspectDiff(history[cursor - 1], currentRev(), proposal, a.limit));
       }
+
       if (name === 'apply_proposal') {
         const cur = current();
         if (!cur) return errText('No board is loaded.');
@@ -558,7 +530,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         }
         const prevProj = currentProject();
         const nextProj = prevProj
-          ? { ...cloneProject(prevProj), stale: { ...(prevProj.stale || {}), pcb: false, drc: false, fab: false } }
+          ? { ...prevProj, stale: { ...(prevProj.stale || {}), pcb: false, drc: false, fab: false } }
           : null;
         const p = proposal;
         const nextRev = commitRev({

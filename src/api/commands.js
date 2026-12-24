@@ -8,6 +8,7 @@ import {
   explainDrcIssue,
   explainDrcSummary,
   explainRoutingDiff,
+  inspectDiff,
 } from '../doc/explain.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../eda/erc.js';
 import { estimateProjectCost, searchParts } from '../eda/library.js';
@@ -361,7 +362,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
           druBytes: null,
         });
         const nextProj = {
-          ...JSON.parse(JSON.stringify(proj)),
+          ...proj,
           stale: { erc: false, pcb: false, drc: false, fab: true },
         };
         const rev = store.commitRevision({
@@ -537,7 +538,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
               warning_count: res.drc.warning_count,
               unconnected_count: res.drc.unconnected_count,
             },
-            explanation: explainRoutingDiff(diff, { engine: res.engine, ms: res.ms }),
+            explanation: explainRoutingDiff(diff, { engine: res.engine, ms: res.ms, applied: true }),
           };
         }
         syncCanvases();
@@ -565,31 +566,8 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
     }
 
     if (name === 'inspect_diff') {
-      const cur = store.current();
-      if (!cur) throw new Error('No board is loaded.');
-      const limit = Math.max(1, Math.min(200, Math.round(a.limit ?? 40)));
-      if (store.state.proposal) {
-        const p = store.state.proposal;
-        return {
-          comparing: `revision ${cur.revision} -> pending proposal`,
-          base_revision: cur.revision,
-          diff: { ...p.diff, changed_nets: p.diff.changed_nets.slice(0, limit) },
-          explanation: explainRoutingDiff(p.diff, { engine: p.engine, ms: p.ms }),
-        };
-      }
-      if (store.state.cursor > 0) {
-        const prev = store.state.history[store.state.cursor - 1];
-        if (prev?.board) {
-          const diff = computeBoardDiff(prev.board.inspect, cur.inspect);
-          return {
-            comparing: `revision ${prev.revision} -> revision ${cur.revision}`,
-            base_revision: prev.revision,
-            diff: { ...diff, changed_nets: diff.changed_nets.slice(0, limit) },
-            explanation: explainRoutingDiff(diff, { engine: 'wasm' }),
-          };
-        }
-      }
-      return { comparing: 'none', message: 'No pending proposal or prior board revision to compare.' };
+      const { history, cursor, proposal } = store.state;
+      return inspectDiff(history[cursor - 1], store.currentRev(), proposal, a.limit);
     }
 
     if (name === 'apply_proposal') {

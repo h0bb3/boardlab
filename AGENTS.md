@@ -115,6 +115,17 @@ non-obvious facts here in the same commit as the work.
   populate the Export tab's individual downloads (`fabCache`). A request
   for a proposal's files returns them directly. Check and copper IDs are local
   to an inspection and may be reused after a revision or preview change.
+- **PCB comparisons** use net names across both inspections. A USB-C to
+  USB-A recompile removes CC1 and CC2 and reduces GND's pin count. The drop
+  from 30 to 26 open connections requires no copper. Keep revision summaries
+  neutral and reserve engine details and review prompts in `inspect_diff`
+  for pending proposals. Count all changed nets before applying the list limit.
+- **PCB history** in both command queues shares immutable board snapshots
+  only within the retained history of one project. Compare all file bytes
+  (including project rules, custom rules and DSN sessions), inspections and
+  DRC reports. Never cache discarded branches or skip validation. Compile and
+  apply share the unchanged schematic but keep separate project wrappers and
+  stale flags. Schematic edits must still clone before writing.
 - **Canvas rendering** receives `resize` calls from the store without any
   change in size. Assigning either canvas dimension clears its bitmap even
   at the same value. Redraw on data changes and actual size or pixel ratio
@@ -257,6 +268,12 @@ so the normal suite can reject every error without filtering expected text.
 The suite overwrites the tracked router WASM even on frontend-only changes.
 Match the Rust version in the binary's `producers` section to reproduce it
 byte for byte (`rustc 1.100.1` for the current binary).
+The WASM release link in `tools/build-router.sh` omits function names and
+keeps `producers` and `target_features`. This saved about 22 kB with either
+gzip or zstd. Raw WASM stacks keep function indices and offsets. For named
+frames, build the same source with the same toolchain using plain
+`cargo build --release --target wasm32-wasip1` in `router/`. Keep that
+debugging copy under `target/` and publish only the scripted build.
 
 ## Publishing
 

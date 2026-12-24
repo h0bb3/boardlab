@@ -74,6 +74,10 @@ test('WASM and native deterministic routing are byte-identical and match referen
   const wasmPath = path.join(REPO_ROOT, 'assets', 'router', 'freerouting-rs.wasm');
   assert.ok(fs.existsSync(wasmPath), 'WASM binary must exist; run ./tools/build-router.sh');
   const mod = await WebAssembly.compile(fs.readFileSync(wasmPath));
+  assert.equal(WebAssembly.Module.customSections(mod, 'name').length, 0);
+  const [producers] = WebAssembly.Module.customSections(mod, 'producers');
+  assert.match(new TextDecoder().decode(producers), /rustc/);
+  assert.equal(WebAssembly.Module.customSections(mod, 'target_features').length, 1);
 
   for (const [id, expected] of Object.entries(EXPECTED_ROUTING_HASHES)) {
     const demo = loadDemoFiles(id);
