@@ -141,9 +141,13 @@ non-obvious facts here in the same commit as the work.
   re-attaches when scrolling downward toward the end. When scrolled up,
   anchor on the first visible surviving `data-msg-id` and its top offset
   (including across 120-message ring-buffer eviction and tab switches), disable
-  browser `overflow-anchor` on `#chat-log`, and show the floating
-  `Jump to latest` pill (`#chat-jump-btn`, hidden on short chats or at bottom)
-  only when new or updated replies arrive below the viewport.
+  browser `overflow-anchor` on `#chat-log`, and show `Jump to latest` only
+  when new or updated replies arrive below the viewport. Keep it beside
+  the mobile input so it cannot cover text. Opening a trace can push the
+  end out of view without a scroll event. Keep the actual details node and
+  observe its `open` attribute before the next delta. Only submitting the
+  local form resumes follow automatically, including in Demo mode. An
+  external MCP event must preserve the reader's place.
 - **Open connections in Route** belong to the PCB being viewed. Read
   `store.active('active').inspect.nets` even during a preview. The board in
   `get_board_state` is the approved revision. Hiding Airwires or copper
@@ -182,7 +186,23 @@ non-obvious facts here in the same commit as the work.
   redraws, starting with 60 rows when the report changes. The PCB canvas and
   `preview_board` show the first 80 rings plus the focused issue, drawn last.
   Hit-test only the rings drawn on the canvas. The PIC Programmer demo has
-  125 findings before routing and exercises both limits.
+  125 findings before routing and exercises both limits. Both PNG renderers
+  and the live caption share the ring selection in `src/view/issues.js`.
+  Opening an ERC or DRC row selects the same “this” as its ring and shows
+  the explanation inline. Reading all 125 must leave the 120-message chat
+  buffer and revision history intact. Defer scroll resets for hidden
+  Checks and Route panels until they have a scroll box. Keep the reader's
+  place on the same report. Key ERC rows by immutable schematic since
+  `check_schematic` always returns a fresh issues array, including during
+  DRC review by another participant. Pointer expansion from the sticky footer must
+  not skip unread rows. Keyboard activation continues at the first new row.
+- **PCB display labels** decode KiCad `{slash}` only for display. Keep the
+  exact net name for commands, comparisons, highlighting and export.
+  The inspection contains keepout geometry without purpose. Only the
+  compiler can identify the built-in antenna zones. Carry that label into
+  routing proposals and use “Keepout” on imports. Live dimensions belong
+  outside the drawing so the toolbar can wrap above either banner.
+  PNG previews still need their own caption.
 - **Step 2 schematic, parts, and ERC (`src/eda/`):**
   - Requirements explicitly separate `confirmed`, `assumed` (defaults), and
     `open` (unanswered) entries. Requirement swaps (such as `USB-C` ↔ `USB-A`)

@@ -2,6 +2,8 @@
 // Interactive high-DPI 2D PCB Canvas renderer with pan/zoom, touch pinch, hit-testing ("this"),
 // layer toggles, ratsnest, DRC callout rings, and PNG screenshot export for MCP preview_board.
 
+import { displayPcbText } from '../doc/explain.js';
+import { boardCaption, drcSelection, issueRings } from './issues.js';
 import { canvasPalette } from '../theme.js';
 import { bindCanvasPointers } from './canvas-pointers.js';
 
@@ -30,19 +32,6 @@ function outside(pts, left, right, bottom, top) {
 
 function tracesByLayer(inspect) {
   return [...(inspect?.traces || [])].sort((a, b) => b.layer - a.layer);
-}
-
-// Bound the overview, but always draw the focused issue on top, even beyond row 80.
-function issueRings(drc, focusId) {
-  const issues = drc?.issues || [];
-  const rings = issues.slice(0, 80);
-  const focus = focusId && issues.find(i => i.id === focusId);
-  if (focus) {
-    const index = rings.indexOf(focus);
-    if (index !== -1) rings.splice(index, 1);
-    rings.push(focus);
-  }
-  return { rings, focus };
 }
 
 export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} } = {}) {
@@ -147,7 +136,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     drc = nextDrc;
     if (nextView) view = { ...view, ...nextView };
     selection = nextSelection ?? null;
-    markers = issueRings(drc, view.focus_issue || (selection?.kind === 'issue' && selection.id));
+    markers = issueRings(drc, view, selection);
     if (refit || (inspect && inspect.design_name !== prevName)) {
       fit();
     } else {
@@ -265,7 +254,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
           g.font = '700 10.5px "DM Sans", system-ui, sans-serif';
           g.textAlign = 'center';
           g.textBaseline = 'middle';
-          g.fillText('RF Keepout', (minSx + maxSx) * 0.5, (minSy + maxSy) * 0.5);
+          g.fillText(useInspect.keepoutLabel || 'Keepout', (minSx + maxSx) * 0.5, (minSy + maxSy) * 0.5);
         }
       }
     }
@@ -468,7 +457,6 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     if (useView.issues !== false && rings.length) {
       g.save();
       for (const iss of rings) {
-        if (!Array.isArray(iss.location_mm)) continue;
         const [ix, iy] = proj(iss.location_mm[0], iss.location_mm[1]);
         const isFocused = iss === focus;
         g.globalAlpha = netSelected && !isFocused && !iss.nets?.includes(selection.net) ? 0.25 : 1;
@@ -491,14 +479,13 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
       g.restore();
     }
 
-    // 11. Board size badge (drawn clearly inside board bottom-right or clear of overlays)
-    if (useInspect.bounds_mm) {
-      const dimText = `${Number(useInspect.bounds_mm.width).toFixed(1)} × ${Number(useInspect.bounds_mm.height).toFixed(1)} mm`;
+    // The live caption is in the viewer toolbar. PNGs have no DOM overlays.
+    if (opts.caption) {
       g.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
       g.textAlign = 'right';
       g.textBaseline = 'top';
       g.fillStyle = pal.dim;
-      g.fillText(dimText, w - 12, w > 700 ? 50 : 8);
+      g.fillText(opts.caption, w - 12, 8);
     }
 
     g.restore();
@@ -519,20 +506,10 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     if (view.issues !== false && markers.rings.length) {
       let best = null;
       for (const iss of markers.rings) {
-        if (!Array.isArray(iss.location_mm)) continue;
         const d = Math.hypot(iss.location_mm[0] - bx, iss.location_mm[1] - by);
         if (d <= tolMm * 1.4 && (!best || d < best.d || (d === best.d && iss === markers.focus))) best = { d, iss };
       }
-      if (best) {
-        return {
-          kind: 'issue',
-          id: best.iss.id,
-          label: `${best.iss.id} · ${best.iss.title}`,
-          net: best.iss.nets?.[0] || '',
-          point_mm: best.iss.location_mm,
-          issue: best.iss,
-        };
-      }
+      if (best) return drcSelection(best.iss);
     }
 
     // Priority 2: Vias
@@ -543,7 +520,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
         return {
           kind: 'via',
           id: v.id,
-          label: `Via #${v.id} (${net || 'no net'})`,
+          label: `Via #${v.id} (${displayPcbText(net) || 'no net'})`,
           net,
           point_mm: [v.x_mm, v.y_mm],
         };
@@ -567,7 +544,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
         component: p.comp_ref,
         pin: p.pin_name,
         net,
-        label: `${p.comp_ref || 'Pad'} pin ${p.pin_name || p.id}${net ? ` · ${net}` : ''}`,
+        label: `${p.comp_ref || 'Pad'} pin ${p.pin_name || p.id}${net ? ` · ${displayPcbText(net)}` : ''}`,
         point_mm: [p.x_mm, p.y_mm],
       };
     }
@@ -593,7 +570,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
             id: tr.id,
             net,
             layer: lname,
-            label: `Trace #${tr.id} (${lname}${net ? ` · ${net}` : ''})`,
+            label: `Trace #${tr.id} (${lname}${net ? ` · ${displayPcbText(net)}` : ''})`,
             point_mm: [Number(bx.toFixed(2)), Number(by.toFixed(2))],
           };
         }
@@ -646,7 +623,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     const useInspect = targetInspect || inspect;
     const useDrc = targetDrc ?? drc;
     const useView = viewOverride ? { ...view, ...viewOverride } : view;
-    const preview = issueRings(useDrc, useView.focus_issue);
+    const preview = issueRings(useDrc, useView);
     let useCam = { ...cam };
     if (useInspect?.bounds_mm) {
       const b = useInspect.bounds_mm;
@@ -661,6 +638,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     renderToContext(octx, width, height, {
       inspect: useInspect,
       markers: preview,
+      caption: boardCaption(useInspect, useDrc, useView),
       view: useView,
       cam: useCam,
     });

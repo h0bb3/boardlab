@@ -260,12 +260,31 @@ code {
 }
 
 .top-bar {
-  top: 10px;
+  position: relative;
+  left: auto;
+  right: auto;
+  margin: 10px;
   flex-wrap: wrap;
 }
 
 .bottom-bar {
   bottom: 10px;
+}
+
+#board-caption {
+  flex: none;
+  margin-left: auto;
+  max-width: 100%;
+  pointer-events: none;
+}
+
+/* Let the toolbar wrap in normal flow, with the banners directly below. */
+@media (min-width: 861px) {
+  #board-canvas,
+  #schematic-canvas {
+    position: absolute;
+    inset: 0;
+  }
 }
 
 .chip-group {
@@ -352,10 +371,8 @@ code {
 }
 
 .stale-banner {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  top: 68px; /* Leave the board dimensions below the toolbar visible. */
+  position: relative;
+  margin: 0 12px;
   z-index: 3;
   display: flex;
   align-items: center;
@@ -371,10 +388,8 @@ code {
 }
 
 .proposal-banner {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  top: 52px;
+  position: relative;
+  margin: 0 12px;
   z-index: 3;
   display: flex;
   align-items: center;
@@ -524,6 +539,17 @@ code {
   overflow: hidden;
   padding: 10px 12px;
   gap: 8px;
+}
+
+.designer-summary {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+}
+
+#chat-mode-toggle {
+  display: none;
 }
 
 .chat-mode-bar {
@@ -735,7 +761,7 @@ code {
 .chat-jump-btn {
   position: absolute;
   left: 50%;
-  bottom: 8px;
+  bottom: calc(100% + 16px);
   transform: translateX(-50%);
   z-index: 2;
   display: inline-flex;
@@ -826,6 +852,7 @@ code {
 }
 
 .designer-footer {
+  position: relative;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -1093,6 +1120,7 @@ code {
   color: var(--muted);
 }
 
+#erc-section,
 #drc-results {
   overflow-wrap: anywhere;
 }
@@ -1122,7 +1150,7 @@ code {
 }
 
 #drc-issue-list > * {
-  scroll-margin-bottom: 56px;
+  scroll-margin-bottom: 64px;
 }
 
 .file-row {
@@ -1540,7 +1568,8 @@ code {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: 40px;
+  bottom: 84px;
+  pointer-events: none;
   transform: translateX(-50%);
   z-index: 30;
   padding: 8px 14px;
@@ -1552,15 +1581,8 @@ code {
   box-shadow: 0 8px 24px var(--shadow);
 }
 
-/* Allow two rows of viewer controls above the previous PCB on narrow desktops. */
-@media (861px <= width <= 1110px) {
-  .stale-banner {
-    top: 90px;
-  }
-}
-
 /* Mobile-first responsive layout (tested at 390x844) */
-@media (max-width: 860px) {
+@media (max-width: 860px), (max-height: 500px) and (orientation: landscape) {
   .appbar {
     flex-wrap: wrap;
     padding: 5px 8px;
@@ -1615,6 +1637,7 @@ code {
 
   #board-canvas,
   #schematic-canvas {
+    position: static;
     flex: 1;
     min-height: 0;
   }
@@ -1637,10 +1660,19 @@ code {
     max-height: clamp(150px, 18dvh, 220px);
   }
 
-  /* Keep routing and check notifications clear of the DRC count and Show more. */
-  body:has(#tab-checks:not([hidden]) #drc-results:not([hidden])) .toast {
-    bottom: 50dvh;
-    pointer-events: none;
+  /* Keep notifications clear of the proposal, sticky list footer and chat form. */
+  .toast {
+    top: 6px;
+    bottom: auto;
+    width: max-content;
+    max-width: calc(100vw - 20px);
+  }
+
+  .view-overlay.top-bar,
+  .stale-banner,
+  .proposal-banner {
+    margin: 0;
+    flex: none;
   }
 
   .view-overlay.top-bar {
@@ -1688,6 +1720,13 @@ code {
   }
 
   .view-overlay.bottom-bar {
+    bottom: auto;
+    top: 45px;
+    right: 6px;
+  }
+
+  #selection-pill,
+  #coords-pill {
     display: none;
   }
 
@@ -1729,14 +1768,48 @@ code {
     gap: 5px;
   }
 
+  .designer-summary {
+    max-height: 50%;
+    overflow-y: auto;
+  }
+
+  #chat-mode-toggle {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 5px;
+    margin-left: auto;
+  }
+
+  #chat-mode-toggle::after {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: translateY(-2px) rotate(45deg);
+  }
+
+  #chat-mode-toggle[aria-expanded='true']::after {
+    transform: translateY(2px) rotate(225deg);
+  }
+
+  .designer-summary:has([aria-expanded='false']) :is(.chat-mode-note, #board-kpi-strip, .ai .chat-mode-actions),
+  .chat-jump-btn .jump-label {
+    display: none;
+  }
+
   .chat-jump-btn {
-    left: auto;
-    right: 6px;
-    bottom: 4px;
+    position: static;
+    justify-content: center;
     transform: none;
-    min-height: 30px;
-    padding: 3px 10px;
-    font-size: 11.5px;
+    flex: 0 0 36px;
+    padding: 0;
+    font-size: 19px;
+  }
+
+  .guided-btn {
+    font-size: 13px;
   }
 
   .chat-mode-bar {
@@ -1761,5 +1834,56 @@ code {
 
   #engine-badge {
     display: none;
+  }
+}
+
+/* Low landscape viewports need both panes and the status bar at once. */
+@media (min-width: 540px) and (max-height: 500px) and (orientation: landscape) {
+  .appbar {
+    flex-wrap: nowrap;
+  }
+
+  .demo-select {
+    order: 0;
+    flex: 0 1 300px;
+  }
+
+  .workspace {
+    grid-template-columns: minmax(0, 1fr) clamp(330px, 45vw, 410px);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .inspector-pane {
+    border-left: 1px solid var(--border);
+    border-top: 0;
+  }
+
+  .panel-tabs {
+    grid-template-columns: 1.15fr 0.8fr 1.25fr 0.85fr 0.95fr;
+    padding-top: 0;
+  }
+
+  .statusbar {
+    height: 22px;
+  }
+
+  .designer-summary:has([aria-expanded='false']) .chat-mode-actions {
+    display: none;
+  }
+
+  .designer-summary .chat-mode-head {
+    position: sticky;
+    top: 0;
+    background: inherit;
+  }
+
+  .chat-mode-bar {
+    padding: 3px 6px;
+  }
+
+  .guided-btn {
+    padding: 3px 5px;
+    font-size: 12px;
+    min-height: 30px;
   }
 }

@@ -6,6 +6,7 @@
 import { pinSchematicPosition } from '../eda/erc.js';
 import { getPart, getSymbol } from '../eda/library.js';
 import { isDark } from '../theme.js';
+import { ercSelection } from './issues.js';
 import { bindCanvasPointers } from './canvas-pointers.js';
 
 const POWER_NET_RE = /^(VBUS|3V3|5V|GND|VDD)$/i;
@@ -683,13 +684,7 @@ export function createSchematic2D(canvas, { onSelect = () => {}, onHover = () =>
         if (!Array.isArray(iss.location)) continue;
         const [ix, iy] = toScreen(iss.location[0], iss.location[1]);
         if (Math.hypot(sx - ix, sy - iy) <= 22) {
-          return {
-            kind: 'erc_issue',
-            id: iss.id,
-            net: iss.net || '',
-            label: `${iss.id}: ${iss.title}`,
-            location: iss.location,
-          };
+          return ercSelection(iss);
         }
       }
     }

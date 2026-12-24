@@ -3,7 +3,7 @@
 // Runs REAL commands through commands.run() — zero faked numbers or canned results.
 
 import { DEMO_BOARDS } from '../api/schema.js';
-import { explainDrcSummary } from '../doc/explain.js';
+import { displayPcbText, explainDrcSummary } from '../doc/explain.js';
 
 export function createDesigner({ store, commands }) {
   function demoTitle(id) {
@@ -548,8 +548,14 @@ export function createDesigner({ store, commands }) {
         });
         return;
       }
+      // Accept the displayed KiCad spelling, but always call the tool with the real name.
+      let net = netMatch?.[1];
+      if (net && store.state.viewMode === 'pcb') {
+        const nets = store.active()?.inspect.nets || [];
+        if (!nets.some(n => n.name === net)) net = nets.find(n => displayPcbText(n.name) === net)?.name ?? net;
+      }
       const args = netMatch
-        ? { net: netMatch[1], focus: true }
+        ? { net, focus: true }
         : sel?.kind === 'issue' || sel?.kind === 'erc_issue'
           ? { issue_id: sel.id, focus: true }
           : sel?.net
@@ -559,7 +565,7 @@ export function createDesigner({ store, commands }) {
       store.addMessage({
         role: 'designer',
         tool: 'explain_issue',
-        text: res.ok ? res.result.explanation : res.error,
+        text: res.ok ? `${res.result.id ? res.result.id + ' · ' : ''}${res.result.explanation}` : res.error,
         trace: res.ok ? { call: 'explain_issue', args, result: res.result } : undefined,
       });
       return;

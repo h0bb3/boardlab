@@ -4,6 +4,7 @@
 // symbol-to-footprint & part-to-symbol pin-map integrity, voltage domain compatibility
 // (both over-voltage and power-to-GND shorts), multi-net pin shorts, and unconnected pins.
 
+import { issueSeverity } from '../doc/explain.js';
 import { getFootprint, getPart, getSymbol } from './library.js';
 
 export const UNSUPPORTED_ERC_RULES = Object.freeze([
@@ -528,7 +529,7 @@ export function explainErcIssue(issue) {
     refs: issue.refs,
     pins: issue.pins,
     location: issue.location,
-    explanation: issue.message,
+    explanation: `${issueSeverity(issue)} · ${issue.message}`,
     recommended_action: issue.suggestion,
   };
 }

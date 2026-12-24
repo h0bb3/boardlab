@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Plain-English AI Designer explanations for BoardLab board states, diffs, DRC issues, and fab packages.
 
+// KiCad escapes literal slashes inside net names. Only decode display text,
+// keeping the original identifiers for selections, tool arguments and exports.
+export function displayPcbText(text) {
+  return String(text ?? '').replaceAll('{slash}', '/');
+}
+
+export function issueSeverity(issue) {
+  return issue.severity === 'warning' ? 'Warning' : 'Error';
+}
+
 /**
  * Formats a millimetre value cleanly for display.
  * @param {number | null | undefined} v
@@ -196,15 +206,17 @@ export function explainDrcIssue(issue) {
     severity: issue.severity,
     code: issue.code,
     rule: issue.rule,
-    title: issue.title,
+    title: displayPcbText(issue.title),
     location_mm: issue.location_mm,
     layer: issue.layer,
     nets: issue.nets,
     items: issue.items,
     measured_mm: issue.measured_mm,
     limit_mm: issue.limit_mm,
-    explanation: `${plainWhy}${measure}`,
-    recommended_action: issue.suggestion,
+    explanation: displayPcbText(`${issueSeverity(issue)} · ${plainWhy}${measure}`),
+    recommended_action: issue.code === 'unconnected_items'
+      ? 'Try more autorouting passes or add a trace or via in KiCad to bridge the gap.'
+      : displayPcbText(issue.suggestion),
   };
 }
 

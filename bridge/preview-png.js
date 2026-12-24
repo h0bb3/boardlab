@@ -2,6 +2,7 @@
 // Zero-dependency pure-Node 2D PCB PNG renderer for headless MCP preview_board calls.
 
 import zlib from 'node:zlib';
+import { issueRings } from '../src/view/issues.js';
 
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
@@ -229,14 +230,10 @@ export function renderBoardPng(inspect, { drc = null, view = {}, width = 960, he
   let cyMm = (b.min_y + b.max_y) * 0.5;
 
   // Optional zoom onto a focused DRC issue
-  let focusIssueObj = null;
-  if (view.focus_issue && drc?.issues) {
-    focusIssueObj = drc.issues.find((i) => i.id === view.focus_issue) || null;
-    if (focusIssueObj && Array.isArray(focusIssueObj.location_mm)) {
-      cxMm = focusIssueObj.location_mm[0];
-      cyMm = focusIssueObj.location_mm[1];
-      scale *= 2.4;
-    }
+  const { rings, focus } = issueRings(drc, view);
+  if (Array.isArray(focus?.location_mm)) {
+    [cxMm, cyMm] = focus.location_mm;
+    scale *= 2.4;
   }
 
   // Board coordinates are math Y-up; screen canvas is Y-down.
@@ -366,11 +363,10 @@ export function renderBoardPng(inspect, { drc = null, view = {}, width = 960, he
   }
 
   // 9. DRC issue callout rings
-  if (show.issues && drc?.issues?.length) {
-    for (const iss of drc.issues.slice(0, 60)) {
-      if (!Array.isArray(iss.location_mm)) continue;
+  if (show.issues) {
+    for (const iss of rings) {
       const [ix, iy] = toScreen(iss.location_mm[0], iss.location_mm[1]);
-      const isFocused = focusIssueObj && focusIssueObj.id === iss.id;
+      const isFocused = iss === focus;
       const col = iss.severity === 'error' ? [242, 92, 84, 0.95] : [245, 184, 68, 0.92];
       c.strokeCircle(ix, iy, isFocused ? 18 : 11, isFocused ? 3.5 : 2.2, col);
       if (isFocused) c.strokeCircle(ix, iy, 26, 1.5, [255, 236, 150, 0.85]);

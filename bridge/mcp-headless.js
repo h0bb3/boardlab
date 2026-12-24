@@ -8,6 +8,7 @@ import path from 'node:path';
 import { DEMO_BOARDS, INSTRUCTIONS, TOOLS } from '../src/api/schema.js';
 import {
   computeBoardDiff,
+  displayPcbText,
   explainBoardSummary,
   explainDrcIssue,
   explainDrcSummary,
@@ -638,7 +639,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
             net: netObj,
             issues: relIssues.map(explainDrcIssue),
             explanation:
-              `Net ${netObj.name} has ${netObj.pin_count} pins, ${netObj.trace_count} trace segments (${netObj.length_mm} mm), ` +
+              `Net ${displayPcbText(netObj.name)} has ${netObj.pin_count} pins, ${netObj.trace_count} trace segments (${netObj.length_mm} mm), ` +
               `${netObj.via_count} vias, and ${netObj.open_connections} open connection(s)` +
               `${netObj.has_pour ? ' (with a copper pour zone)' : ''}. ` +
               `${relIssues.length} DRC item(s) reference this net.`,

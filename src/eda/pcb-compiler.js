@@ -344,6 +344,9 @@ export function compileProjectToKicad(project, { allowErcErrors = false } = {}) 
   return {
     filename: `${slug}.kicad_pcb`,
     proFilename: `${slug}.kicad_pro`,
+    // Inspection reports geometry only. Reserve the RF label for known antenna zones.
+    keepoutLabel: keepoutBoxes.length && keepoutBoxes.every(k => /\b(antenna|RF)\b/i.test(k.label))
+      ? 'RF Keepout' : 'Keepout',
     kicadPcbText,
     kicadProText: JSON.stringify(kicadPro, null, 2) + '\n',
     summary: {

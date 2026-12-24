@@ -305,11 +305,22 @@ class CdpSession {
     await this.send('Input.dispatchKeyEvent', { type: 'keyUp', ...params }, sessionId);
   }
 
-  async tap(sessionId, element) {
-    const point = await this.evalJs(sessionId, `(() => {
+  async centre(sessionId, element) {
+    return this.evalJs(sessionId, `(() => {
       const r = ${element}.getBoundingClientRect();
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     })()`);
+  }
+
+  async click(sessionId, element) {
+    const point = await this.centre(sessionId, element);
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await this.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 }, sessionId);
+    }
+  }
+
+  async tap(sessionId, element) {
+    const point = await this.centre(sessionId, element);
     await this.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] }, sessionId);
     await this.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, sessionId);
   }
@@ -1023,6 +1034,29 @@ async function checkStalePcb(cdp, sessionId, shotDir, mobile, profileDir) {
   console.log(`  ${device} stale USB-C PCB: blocked route and fab, preview, download, undo/redo, USB-A recompile and export passed`);
 }
 
+async function checkErcSelection(cdp, sessionId, mobile) {
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const el = "document.querySelector('[data-erc-id=erc-2]')";
+  const before = await js('boardlab.state().messages.map(m => m.id)');
+  await js(`${el}.scrollIntoView({block:'center'})`);
+  if (mobile) await cdp.tap(sessionId, el);
+  else {
+    await js(`${el}.focus()`);
+    await cdp.press(sessionId, 'Enter', 'Enter', 13, '\r');
+    assert.ok(await js(`document.activeElement === ${el}`));
+  }
+  const { selection, view } = await cdp.run(sessionId, 'get_selection');
+  assert.equal(selection.kind, 'erc_issue');
+  assert.equal(selection.id, 'erc-2');
+  assert.equal(view.focus_issue, selection.id);
+  assert.equal(selection.net, view.highlight_net);
+  assert.ok(await js(`${el}.innerText.includes('Error') && document.getElementById('erc-detail-box').innerText.includes('Error')`));
+  assert.equal((await cdp.run(sessionId, 'explain_issue', { issue_id: 'this' })).id, selection.id);
+  await cdp.run(sessionId, 'check_schematic');
+  assert.ok(await js(`${el}.nextElementSibling?.id === 'erc-detail-box'`), 'An identical ERC run must keep the explanation beside its row');
+  assert.deepEqual(await js('boardlab.state().messages.map(m => m.id)'), before);
+}
+
 /** Use real board, proposal and history transitions. Replace only the reports. */
 async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
   const js = expr => cdp.evalJs(sessionId, expr);
@@ -1033,6 +1067,11 @@ async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
   const row = n => `document.querySelector('[data-issue-id="drc-${n}"]')`;
   const enter = () => cdp.press(sessionId, 'Enter', 'Enter', 13, '\r');
   const history = () => js('(() => { const s = boardlab.state(); return [s.cursor, s.history.map(r => r.revision)]; })()');
+  const messageIds = () => js('boardlab.state().messages.map(m => m.id)');
+  const tab = name => js(`document.querySelector('[data-tab="${name}"]').click()`);
+  const checks = "document.getElementById('tab-checks')";
+  const nets = "document.getElementById('open-nets')";
+  const point = el => mobile ? cdp.tap(sessionId, el) : cdp.click(sessionId, el);
 
   async function report(total) {
     await js(`(() => {
@@ -1084,6 +1123,7 @@ async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
   }
 
   async function openLast(n) {
+    const before = await messageIds();
     if (mobile) await cdp.tap(sessionId, row(n));
     else await enter();
     const id = 'drc-' + n;
@@ -1106,7 +1146,7 @@ async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
       const ctx = new OffscreenCanvas(img.width, img.height).getContext('2d');
       ctx.drawImage(img, 0, 0);
       return {
-        mode: s.viewMode, focus: s.view.focus_issue, tool: s.messages.at(-1).tool,
+        mode: s.viewMode, focus: s.view.focus_issue, selection: s.selection,
         detail: document.getElementById('drc-detail-box').innerText,
         centre: document.getElementById('coords-pill').textContent,
         rings: [ring(el.getContext('2d'), devicePixelRatio), ring(ctx, 1)],
@@ -1115,7 +1155,11 @@ async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
     })()`);
     assert.equal(actual.mode, 'pcb');
     assert.equal(actual.focus, id);
-    assert.equal(actual.tool, 'explain_issue · ' + id);
+    assert.equal(actual.selection.kind, 'issue');
+    assert.equal(actual.selection.id, id);
+    assert.deepEqual(actual.selection.point_mm, [154, -107]);
+    assert.deepEqual(await messageIds(), before, 'Checks must not evict chat history');
+    assert.match(actual.detail, /Error/);
     assert.ok(actual.detail.includes(id + ' · Copper clearance ' + n));
     assert.ok(actual.detail.includes('Spacing violation at pad ' + n + '.'));
     assert.equal(actual.centre, '154.00, -107.00 mm');
@@ -1146,11 +1190,22 @@ async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
     assert.deepEqual(await history(), [0, [1]]);
   }
   await js(`import('./src/theme.js').then(m => m.setTheme('${theme}'))`);
+  // Replace a long report with a proposal while Checks is hidden.
+  await tab('route');
   await run('route_board');
+  await tab('checks');
+  assert.equal(await js(`${checks}.scrollTop`), 0);
   await report(121);
   await expand(60, 121);
+  await expand(120, 121);
+  await openLast(121);
+  assert.equal((await run('explain_issue', { issue_id: 'this', focus: false })).id, 'drc-121');
+  await tab('route');
   await js("document.getElementById('banner-discard-btn').click()");
   await cdp.waitFor(sessionId, '!boardlab.state().proposal');
+  await tab('checks');
+  assert.equal(await js(`${checks}.scrollTop`), 0);
+  assert.equal((await run('get_selection')).selection, null);
   await check(60, 121);
   assert.deepEqual(await history(), [0, [1]]);
   await run('route_board', { apply: true });
@@ -1169,8 +1224,38 @@ async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
   await run('load_board', { demo: 'pic_programmer' });
   await check(60, 125);
   await cdp.shot(sessionId, shotDir, `${device}-drc-pic.png`);
-  await expand(60, 125);
-  await expand(120, 125);
+  const caption = "document.getElementById('board-caption').innerText";
+  assert.match(await js(caption), /80 of 125 marked/);
+  const before = await messageIds();
+  const priorHistory = await history();
+  for (const shown of [120, 125]) {
+    await point(more);
+    await check(shown, 125);
+    assert.equal(await js(`${checks}.scrollTop`), 0, 'Pointer expansion from the top must not skip rows');
+  }
+  for (const n of [3, 100, 100]) {
+    await js(`${row(n)}.scrollIntoView({ block: 'center' })`);
+    await point(row(n));
+    const { selection, view } = await run('get_selection');
+    const issue = await js(`boardlab.state().history[0].board.drc.issues[${n - 1}]`);
+    assert.equal(selection.id, issue.id);
+    assert.equal(selection.net, issue.nets[0]);
+    assert.deepEqual(selection.point_mm, issue.location_mm);
+    assert.equal(view.focus_issue, issue.id);
+    assert.equal(view.highlight_net, selection.net);
+    const severity = n === 3 ? 'Warning' : 'Error';
+    assert.ok(await js(`${row(n)}.innerText.includes('${severity}') && document.getElementById('drc-detail-box').innerText.includes('${severity}')`));
+    await point(canvas);
+    assert.deepEqual((await run('get_selection')).selection, selection, 'A centred ring and its row select the same issue');
+  }
+  assert.match(await js(caption), /81 of 125 marked/);
+  assert.deepEqual(await messageIds(), before);
+  assert.deepEqual(await history(), priorHistory);
+  await tab('designer');
+  await js("document.getElementById('chat-input').value = 'Explain this'; document.getElementById('chat-form').requestSubmit()");
+  await cdp.waitFor(sessionId, "boardlab.state().messages.at(-1).trace?.result?.id === 'drc-100'", 3000);
+  assert.equal((await run('get_selection')).view.focus_issue, 'drc-100');
+  await tab('checks');
   await js(`${row(125)}.scrollIntoView({ block: 'center' })`);
   if (mobile) await cdp.tap(sessionId, row(125));
   else {
@@ -1178,9 +1263,108 @@ async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
     await enter();
   }
   await cdp.waitFor(sessionId, `boardlab.state().view.focus_issue === 'drc-125'`, 3000);
-  assert.match(await js("document.getElementById('drc-detail-box').innerText"), /disconnected islands/);
+  const detail = await js("document.getElementById('drc-detail-box').innerText");
+  assert.match(detail, /disconnected islands/);
+  assert.ok(detail.includes('/VPP/MCLR') && !detail.includes('server fallback'));
+  assert.equal((await run('get_selection')).selection.net, '/VPP{slash}MCLR');
   await cdp.shot(sessionId, shotDir, `${device}-drc-pic-last.png`);
+
+  // Same report retains its place. Replacing it while hidden resets both panels,
+  // including the nested scrolling list in Route.
+  const atBottom = await js(`${checks}.scrollTop = ${checks}.scrollHeight; ${checks}.scrollTop`);
+  assert.ok(atBottom > 1000);
+  await tab('route');
+  const slash = `document.querySelector('[data-open-net="/VPP{slash}MCLR"]')`;
+  assert.equal(await js(`${slash}.firstElementChild.innerText`), '/VPP/MCLR');
+  await js(`${nets}.scrollTop = ${nets}.scrollHeight; document.getElementById('tab-route').scrollTop = 500`);
+  const netTop = await js(`${nets}.scrollTop`);
+  assert.ok(netTop > 100);
+  await tab('checks');
+  assert.equal(await js(`${checks}.scrollTop`), atBottom);
+  await tab('route');
+  assert.equal(await js(`${nets}.scrollTop`), netTop);
+  await tab('designer');
+  await run('load_board', { demo: 'sonde_xilinx' });
+  await tab('checks');
+  assert.equal(await js(`${checks}.scrollTop`), 0);
+  await check(60, 66);
+  await tab('route');
+  assert.equal(await js(`${nets}.scrollTop`), 0);
+  assert.equal(await js("document.getElementById('tab-route').scrollTop"), 0);
   console.log(`  ${device} DRC: 0/60/61/121 and PIC 125, ${mobile ? 'touch' : 'keyboard'}, both themes, preview, discard and undo/redo passed`);
+}
+
+async function checkWorkspaceLayout(cdp, sessionId, shotDir) {
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (name, args) => cdp.run(sessionId, name, args);
+  const resize = async (width, height) => {
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width, height, mobile: width <= 860, deviceScaleFactor: 1,
+    }, sessionId);
+    await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))');
+  };
+  await run('load_project', { inject_uart_conflict: true });
+  for (const height of [390, 320]) {
+    await resize(844, height);
+    for (const tab of ['designer', 'parts', 'checks', 'route', 'export']) {
+      const layout = await js(`(() => {
+        document.querySelector('[data-tab="${tab}"]').click();
+        const panel = document.getElementById('tab-${tab}');
+        const list = panel.querySelector('#chat-log') || panel;
+        list.scrollTop = list.scrollHeight;
+        return {
+          scrollable: list.scrollTop > 0,
+          height: list.clientHeight,
+          overflow: panel.scrollWidth > panel.clientWidth || document.querySelector('.statusbar').getBoundingClientRect().bottom > innerHeight,
+        };
+      })()`);
+      assert.ok(layout.height >= 80 && layout.scrollable && !layout.overflow, `${tab} at 844×${height}: ${JSON.stringify(layout)}`);
+    }
+  }
+
+  await run('load_project');
+  await run('compile_to_pcb');
+  const checkCaption = async (stage) => {
+    for (const [w, h] of [[1440, 900], [1024, 800], [390, 844]]) {
+      await resize(w, h);
+      const layout = await js(`(() => {
+        const el = document.getElementById('board-caption');
+        const rect = el.getBoundingClientRect();
+        const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        const boxes = [...document.querySelectorAll('.top-bar, #stale-banner, #proposal-banner, #toast, .drc-list-footer')]
+          .filter(e => e.checkVisibility()).map(e => e.getBoundingClientRect());
+        return {
+          label: el.innerText,
+          clear: rect.width && rect.right <= innerWidth && el.scrollWidth <= el.clientWidth &&
+            boxes.every((box, i) => !overlaps(box, rect) && !boxes.slice(i + 1).some(other => overlaps(box, other))),
+        };
+      })()`);
+      assert.equal(layout.label, '52.0 × 24.0 mm');
+      assert.ok(layout.clear, `${stage} labels or controls overlapped at ${w}px`);
+      if (w === 1024) await cdp.shot(sessionId, shotDir, `narrow-${stage}.png`);
+    }
+  };
+  await js("document.querySelector('[data-tab=checks]').click(); document.querySelector('[data-issue-id=drc-20]').click()");
+  for (const [w, h] of [[1440, 900], [390, 844]]) {
+    await resize(w, h);
+    const top = "document.getElementById('tab-checks').scrollTop";
+    await js("document.querySelector('[data-issue-id=drc-20]').scrollIntoView({ block: 'center' })");
+    const pos = await js(top);
+    assert.ok(pos > 0);
+    await run('check_schematic');
+    assert.equal(await js(top), pos, 'Re-running ERC must not move DRC readers');
+  }
+  await run('set_view', { fit: true });
+  await checkCaption('compiled');
+  await run('set_requirement', { key: 'usb_connector', value: 'USB-A' });
+  await run('set_view', { mode: 'pcb' });
+  await checkCaption('stale');
+  await run('undo');
+  await js("document.querySelector('[data-tab=route]').click(); document.getElementById('run-route-btn').click()");
+  await cdp.waitFor(sessionId, "boardlab.state().proposal && document.getElementById('toast').textContent.includes('Proposal ready')");
+  await js("document.querySelector('[data-tab=checks]').click()");
+  await checkCaption('proposal');
+  console.log('  Landscape tabs and status bar, PCB dimensions, banners and proposal toast passed');
 }
 
 /** On *.github.io nothing secret is stored, and what an earlier version saved goes. */
@@ -1318,6 +1502,7 @@ async function main() {
     assert.ok(ercBadInfo.codes.includes('input_undriven'));
     assert.equal(ercBadInfo.fixVisible, true);
     await cdp.shot(sessionId, shotDir, 'desktop-03-schematic-erc-conflict.png');
+    await checkErcSelection(cdp, sessionId, false);
 
     // Click 1-step Fix UART TX<->TX crossover -> verify 0 errors -> verify Undo restores 2 errors -> Redo restores 0!
     await cdp.evalJs(sessionId, `document.getElementById('fix-uart-btn').click()`);
@@ -1426,7 +1611,17 @@ async function main() {
       assert.equal(stJson.mode, 'tab-relay');
       assert.ok(stJson.tools >= 25, 'Live browser tab should advertise all Step 1 + Step 2 MCP tools');
 
+      // An incoming MCP event is not a local send. Keep the reader at the top.
+      const log = "document.getElementById('chat-log')";
+      const jump = "document.getElementById('chat-jump-btn')";
+      const bottom = `${log}.scrollHeight - ${log}.clientHeight - ${log}.scrollTop`;
+      await cdp.evalJs(sessionId, `${log}.scrollTop = 0`);
+      assert.ok(await cdp.evalJs(sessionId, bottom) > 250);
       const ps = await client.callTool({ name: 'project_status', arguments: {} });
+      await cdp.waitFor(sessionId, `!${jump}.hidden`, 3000);
+      assert.equal(await cdp.evalJs(sessionId, `${log}.scrollTop`), 0);
+      await cdp.evalJs(sessionId, "document.getElementById('chat-input').value = 'Explain this'; document.getElementById('chat-form').requestSubmit()");
+      await cdp.waitFor(sessionId, `${jump}.hidden && ${bottom} <= 1`, 3000);
       assert.ok(!ps.isError);
       const psJson = JSON.parse(ps.content[0].text);
       assert.equal(psJson.active, true);
@@ -1570,6 +1765,7 @@ async function main() {
     const mobSchOverflow = await cdp.evalJs(mobSession, `document.documentElement.scrollWidth > window.innerWidth`);
     assert.equal(mobSchOverflow, false, 'Mobile Schematic + Checks must have zero horizontal overflow');
     await cdp.shot(mobSession, shotDir, 'mobile-03-schematic-erc.png');
+    await checkErcSelection(cdp, mobSession, true);
 
     // Fix UART, compile, route in WASM, and screenshot Mobile Routed Zigbee PCB
     await cdp.evalJs(mobSession, `document.getElementById('fix-uart-btn').click()`);
@@ -1614,6 +1810,7 @@ async function main() {
     assert.equal(await checkOpenRows(cdp, mobSession, 'outdated routed PCB'), 0);
     await checkDrcIssues(cdp, mobSession, shotDir, true);
     await checkStalePcb(cdp, mobSession, shotDir, true, profileDir);
+    await checkWorkspaceLayout(cdp, mobSession, shotDir);
 
     // =========================================================================
     // 4. Browser AI (BYOK / Local OpenAI-compatible mock) in real Chrome
@@ -1747,6 +1944,7 @@ async function main() {
 
       // Controlled local streaming: preserve reading position, open .msg-trace, and keyboard focus
       mockAi.setControlled(true);
+      await cdp.evalJs(aiSession, "document.getElementById('chat-log').scrollTop = 0");
       const stream1Promise = mockAi.waitForStream();
       await cdp.evalJs(
         aiSession,
@@ -1762,6 +1960,28 @@ async function main() {
         `window.boardlab.ai().running && document.getElementById('chat-log').textContent.includes('Inspecting schematic nets...')`,
         8_000
       );
+
+      // A local AI prompt resumes follow. A real click opening a visible trace
+      // while following must suspend it before the very next text delta.
+      const trace = "[...document.querySelectorAll('#chat-log .msg-trace summary')].at(-1)";
+      const position = () => cdp.evalJs(aiSession, `(() => {
+        const log = document.getElementById('chat-log');
+        const summary = ${trace};
+        return {
+          offset: summary.getBoundingClientRect().top - log.getBoundingClientRect().top,
+          open: summary.parentElement.open,
+          distance: log.scrollHeight - log.clientHeight - log.scrollTop,
+        };
+      })()`);
+      const following = await position();
+      assert.ok(following.distance <= 1 && following.offset > 0, 'Own send should show the new prompt');
+      await cdp.click(aiSession, trace);
+      const opened = await position();
+      assert.ok(opened.open && opened.distance > 16);
+      stream1.push('Trace opened during streaming.\n');
+      await cdp.waitFor(aiSession, "document.getElementById('chat-log').textContent.includes('Trace opened during streaming.')", 3000);
+      assert.ok(Math.abs((await position()).offset - opened.offset) < 1, 'Opening a trace must stop auto-follow');
+      await cdp.click(aiSession, trace);
 
       // Open an older command's trace, focus its summary, and scroll up to read it
       const beforeScroll = await cdp.evalJs(
@@ -2012,14 +2232,27 @@ async function main() {
           return {
             overflowX: document.documentElement.scrollWidth > window.innerWidth + 1 || paneR.right > window.innerWidth + 1,
             jumpHidden: jump.hidden,
-            insideLog: jumpR.left >= logR.left - 1 && jumpR.right <= logR.right + 1 && jumpR.bottom <= logR.bottom + 1,
+            besideInput: jumpR.top >= logR.bottom && jumpR.width <= 40 && jumpR.right <= paneR.right,
+            height: log.clientHeight,
+            label: jump.getAttribute('aria-label'),
           };
         })()`
       );
       assert.equal(mobJump.overflowX, false, 'Mobile Jump to latest must not overflow horizontally');
       assert.equal(mobJump.jumpHidden, false, 'Jump to latest should stay visible on mobile while scrolled up');
-      assert.equal(mobJump.insideLog, true, 'Jump to latest pill should sit cleanly inside chat viewport on mobile');
+      assert.equal(mobJump.besideInput, true, 'Mobile jump button must leave the entire conversation unobstructed');
+      assert.equal(mobJump.label, 'Jump to latest');
+      assert.ok(mobJump.height >= 160, `Expected more than three lines of chat, got ${mobJump.height}px`);
+      console.log(`  Mobile Browser AI: ${mobJump.height}px chat, jump beside input`);
       await cdp.shot(aiSession, shotDir, 'mobile-08-chat-jump-to-latest.png');
+      const visibleButtons = button => cdp.evalJs(aiSession, `['guided-next-btn', '${button}'].every(id => {
+        const rect = document.getElementById(id).getBoundingClientRect();
+        return rect.width && rect.height && rect.right <= innerWidth && rect.bottom <= innerHeight;
+      })`);
+      assert.equal(await visibleButtons('chat-send-btn'), true);
+      await cdp.tap(aiSession, "document.getElementById('chat-mode-toggle')");
+      assert.ok(await cdp.evalJs(aiSession, "document.getElementById('mode-ai-btn').checkVisibility() && document.getElementById('board-kpi-strip').checkVisibility()"));
+      await cdp.tap(aiSession, "document.getElementById('chat-mode-toggle')");
 
       await cdp.evalJs(aiSession, `document.getElementById('chat-jump-btn').click()`);
       await sleep(80);
@@ -2039,6 +2272,7 @@ async function main() {
       );
       const streamTouch = await streamTouchPromise;
       await cdp.waitFor(aiSession, `window.boardlab.ai().running`, 8_000);
+      assert.equal(await visibleButtons('chat-stop-btn'), true);
       let touchTick = 0;
       const touchTimer = setInterval(() => {
         touchTick += 1;

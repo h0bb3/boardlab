@@ -282,6 +282,7 @@ export function createStore() {
   function setSelection(sel, viewPatch = {}) {
     clearSelection();
     state.selection = sel;
+    if (state.selectedIssueDetail?.id !== sel?.id) state.selectedIssueDetail = null;
     setView(viewPatch);
   }
 

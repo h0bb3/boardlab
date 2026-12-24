@@ -162,6 +162,24 @@ test('headless PNG preview renders valid PNG with non-background copper pixels',
   assert.ok(png.length > 4000, 'PNG should contain non-trivial board imagery');
 });
 
+test('headless preview marks the first 80 DRC issues and draws a late focus last', async () => {
+  const { inspect, drc } = await inspectNative(loadDemoFiles('pic_programmer'));
+  const render = (issues, focus_issue = '') => renderBoardPng(inspect, {
+    drc: { issues }, view: { focus_issue }, width: 480, height: 320,
+  });
+  const first = drc.issues.slice(0, 80);
+  const last = drc.issues.at(-1);
+  assert.equal(last.id, 'drc-125');
+  assert.deepEqual(render(drc.issues), render(first));
+  assert.notDeepEqual(render(first), render(first.slice(0, 79)));
+  // Put the late issue on top of a warning at exactly the same point.
+  const warning = { ...last, id: 'drc-1', severity: 'warning' };
+  const full = [warning, ...Array(79).fill({ location_mm: null }), last];
+  const focused = render(full, last.id);
+  assert.deepEqual(focused, render([last, warning], last.id));
+  assert.notDeepEqual(focused, render(full, warning.id));
+});
+
 test('native router rejects invalid filenames cleanly without leaking host paths', async () => {
   await assert.rejects(
     () =>

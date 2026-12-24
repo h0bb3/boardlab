@@ -94,6 +94,7 @@
 
         <div class="view-overlay bottom-bar">
           <span id="selection-pill" class="meta-pill">Tap any block, symbol, pad, trace, or issue ring</span>
+          <span id="board-caption" class="meta-pill mono" hidden></span>
           <span id="coords-pill" class="meta-pill mono">0.00, 0.00</span>
         </div>
 
@@ -119,27 +120,27 @@
 
         <!-- Tab 1: Chat / Designer -->
         <section id="tab-designer" class="tab-body" role="tabpanel">
-          <div id="chat-mode-bar" class="chat-mode-bar demo">
-            <div class="chat-mode-head">
-              <span id="chat-mode-title" class="chat-mode-title"><i></i><span>Demo · local commands</span></span>
-              <span id="chat-mode-extra" class="chat-mode-pill" hidden></span>
+          <div class="designer-summary">
+            <div id="chat-mode-bar" class="chat-mode-bar demo">
+              <div class="chat-mode-head">
+                <span id="chat-mode-title" class="chat-mode-title"><i></i><span>Demo · local commands</span></span>
+                <span id="chat-mode-extra" class="chat-mode-pill" hidden></span>
+                <button type="button" class="mini-btn" id="chat-mode-toggle" aria-expanded="false" aria-controls="chat-mode-note chat-mode-actions board-kpi-strip">Details</button>
+              </div>
+              <p id="chat-mode-note" class="chat-mode-note">
+                No AI model connected — runs local keyword shortcuts and guided demo steps.
+              </p>
+              <div class="chat-mode-actions" id="chat-mode-actions">
+                <button type="button" id="mode-mcp-btn" class="mini-btn btn-primary">Connect AI (MCP)</button>
+                <button type="button" id="mode-ai-btn" class="mini-btn btn-secondary">Browser AI (BYOK)</button>
+                <button type="button" id="mode-ai-clear-btn" class="mini-btn btn-ghost" hidden>Clear chat</button>
+                <button type="button" id="mode-ai-off-btn" class="mini-btn btn-ghost" hidden>Turn off</button>
+              </div>
             </div>
-            <p id="chat-mode-note" class="chat-mode-note">
-              No AI model connected — runs local keyword shortcuts and guided demo steps.
-            </p>
-            <div class="chat-mode-actions">
-              <button type="button" id="mode-mcp-btn" class="mini-btn btn-primary">Connect AI (MCP)</button>
-              <button type="button" id="mode-ai-btn" class="mini-btn btn-secondary">Browser AI (BYOK)</button>
-              <button type="button" id="mode-ai-clear-btn" class="mini-btn btn-ghost" hidden>Clear chat</button>
-              <button type="button" id="mode-ai-off-btn" class="mini-btn btn-ghost" hidden>Turn off</button>
-            </div>
+            <div id="board-kpi-strip" class="kpi-strip"></div>
           </div>
-          <div id="board-kpi-strip" class="kpi-strip"></div>
           <div class="chat-log-wrap">
             <div id="chat-log" class="chat-log" aria-live="polite" tabindex="-1"></div>
-            <button type="button" id="chat-jump-btn" class="chat-jump-btn" hidden>
-              <span aria-hidden="true">↓</span> Jump to latest
-            </button>
           </div>
           <div class="designer-footer">
             <div class="guided-row">
@@ -152,6 +153,9 @@
                 placeholder='Local command ("switch to USB-A", "check ERC", "fix UART", "compile", "route")…'
                 autocomplete="off"
               />
+              <button type="button" id="chat-jump-btn" class="chat-jump-btn" aria-label="Jump to latest" title="Jump to latest" hidden>
+                <span aria-hidden="true">↓</span><span class="jump-label">Jump to latest</span>
+              </button>
               <button type="submit" id="chat-send-btn" class="btn-secondary">Send</button>
               <button type="button" id="chat-stop-btn" class="btn-danger" hidden>Stop</button>
             </form>
@@ -257,7 +261,7 @@
                 Fix UART TX↔TX crossover (1-step undoable)
               </button>
             </div>
-            <div id="erc-detail-box" class="section-card" hidden></div>
+            <div id="erc-detail-box" class="section-card" role="status" hidden></div>
             <div id="erc-issue-list" class="issue-list"></div>
             <details class="section-card">
               <summary>Rules not checked by built-in ERC</summary>

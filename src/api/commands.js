@@ -4,6 +4,7 @@
 
 import {
   computeBoardDiff,
+  displayPcbText,
   explainBoardSummary,
   explainDrcIssue,
   explainDrcSummary,
@@ -376,7 +377,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
             druBytes: null,
             routedOutputName: null,
             routedOutputBytes: null,
-            inspect: res.inspect,
+            inspect: { ...res.inspect, keepoutLabel: compiled.keepoutLabel },
             drc: res.drc,
           },
           viewMode: 'pcb',
@@ -512,7 +513,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
           druBytes: cur.druBytes,
           routedOutputName: res.outputName,
           routedOutputBytes: res.routedBytes,
-          inspect: res.inspect,
+          inspect: cur.inspect.keepoutLabel ? { ...res.inspect, keepoutLabel: cur.inspect.keepoutLabel } : res.inspect,
           drc: res.drc,
           sha256: res.sha256,
           ms: res.ms,
@@ -674,7 +675,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
           net: netObj,
           issues: relIssues.map(explainDrcIssue),
           explanation:
-            `Net ${netObj.name} has ${netObj.pin_count} pins, ${netObj.trace_count} trace segments (${netObj.length_mm} mm), ` +
+            `Net ${displayPcbText(netObj.name)} has ${netObj.pin_count} pins, ${netObj.trace_count} trace segments (${netObj.length_mm} mm), ` +
             `${netObj.via_count} vias, and ${netObj.open_connections} open connection(s)` +
             `${netObj.has_pour ? ' (with a copper pour zone)' : ''}.`,
         };

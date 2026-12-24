@@ -8,12 +8,13 @@ import { HOME_URL } from './origin.js';
 import { createCommands, triggerDownload } from './api/commands.js';
 import { DEMO_BOARDS, TOOLS } from './api/schema.js';
 import { createDesigner } from './demo/designer.js';
-import { explainDrcSummary, fmtMm } from './doc/explain.js';
+import { displayPcbText, explainDrcIssue, explainDrcSummary, fmtMm, issueSeverity } from './doc/explain.js';
 import { createStore } from './doc/state.js';
-import { explainErcSummary } from './eda/erc.js';
+import { explainErcIssue, explainErcSummary } from './eda/erc.js';
 import { estimateProjectCost, searchParts } from './eda/library.js';
 import { createRouterClient } from './router/client.js';
 import { toggleTheme } from './theme.js';
+import { boardCaption, drcSelection, ercSelection } from './view/issues.js';
 import { createBoard2D } from './view/board2d.js';
 import { createSchematic2D, symbolSelection } from './view/schematic2d.js';
 
@@ -39,7 +40,10 @@ let partQuery = '';
 let partCategory = '';
 let renderedBom = '';
 let renderedNets;
+let renderedSchematic;
 let renderedDrcIssues;
+const pendingScrollResets = new Set();
+let pendingNetReveal = false;
 let drcShown = 0;
 const CHAT_BOTTOM_SLOP = 16;
 let chatFollow = true;
@@ -68,16 +72,12 @@ const board2d = createBoard2D($('board-canvas'), {
     }
   },
   onSelect(hit) {
-    store.setSelection(hit);
+    store.setSelection(hit, {
+      highlight_net: hit?.net || '',
+      highlight_component: '',
+      focus_issue: hit?.kind === 'issue' ? hit.id : '',
+    });
     const entry = store.active('active');
-    if (hit?.net) {
-      store.setView({
-        highlight_net: hit.net,
-        focus_issue: hit.kind === 'issue' ? hit.id : '',
-      });
-    } else if (!hit) {
-      store.setView({ highlight_net: '', highlight_component: '', focus_issue: '' });
-    }
     if (entry) board2d.setData(entry.inspect, entry.drc, store.state.view, hit);
   },
 });
@@ -89,14 +89,10 @@ const schematic2d = createSchematic2D($('schematic-canvas'), {
     }
   },
   onSelect(hit) {
-    store.setSelection(hit);
-    if (hit?.kind === 'erc_issue') {
-      store.setView({ focus_issue: hit.id, highlight_net: hit.net || '' });
-    } else if (hit?.kind === 'symbol') {
-      store.setView({ highlight_component: hit.ref, focus_issue: '' });
-    } else if (!hit) {
-      store.setView({ highlight_net: '', highlight_component: '', focus_issue: '' });
-    }
+    // A symbol tap can coexist with the net highlighted by the UART fix.
+    store.setSelection(hit, hit?.kind === 'symbol'
+      ? { highlight_component: hit.ref, focus_issue: '' }
+      : { highlight_net: hit?.net || '', highlight_component: '', focus_issue: hit?.kind === 'erc_issue' ? hit.id : '' });
     schematic2d.setData(store.currentProject(), store.state.viewMode, store.state.view, hit);
   },
 });
@@ -242,7 +238,7 @@ function createMessageArticle(id) {
   return article;
 }
 
-function syncMessageArticle(article, m, prevSnap, openTraceIds) {
+function syncMessageArticle(article, m, prevSnap) {
   const src = m.source || (m.role === 'user' ? 'user' : 'demo');
   let roleLabel;
   if (m.role === 'user') {
@@ -312,7 +308,6 @@ function syncMessageArticle(article, m, prevSnap, openTraceIds) {
       traceEl.append(summary, pre);
       article.append(traceEl);
     }
-    if (openTraceIds.has(article.dataset.msgId)) traceEl.open = true;
     const summary = traceEl.querySelector(':scope > summary');
     if (summary.textContent !== traceSummary) summary.textContent = traceSummary;
     const pre = traceEl.querySelector(':scope > pre');
@@ -345,11 +340,6 @@ function renderChatLog(messages) {
   const visible = logEl.clientHeight > 0;
   const nextIds = new Set(messages.map((m) => String(m.id)));
   const anchor = !chatFollow && visible ? captureChatAnchor(logEl, nextIds) : null;
-  const openTraceIds = new Set();
-  for (const d of logEl.querySelectorAll('article[data-msg-id] > details.msg-trace[open]')) {
-    const id = d.parentElement?.dataset.msgId;
-    if (id) openTraceIds.add(id);
-  }
   const activeEl = document.activeElement;
   const focusedSummaryMsgId =
     activeEl && logEl.contains(activeEl) && activeEl.matches('.msg-trace > summary')
@@ -381,7 +371,7 @@ function renderChatLog(messages) {
       cursor = cursor.nextElementSibling;
     }
     const prevSnap = chatMsgSnapshots.get(id);
-    const nextSnap = syncMessageArticle(article, m, prevSnap, openTraceIds);
+    const nextSnap = syncMessageArticle(article, m, prevSnap);
     if (nextSnap !== prevSnap) {
       chatMsgSnapshots.set(id, nextSnap);
       changedIds.add(id);
@@ -599,6 +589,17 @@ for (const d of DEMO_BOARDS) {
 }
 demoSelect.value = store.state.demoId;
 
+// Hidden panels have no scroll box. Apply each reset once, after showing the panel.
+function resetPanelScroll(tab) {
+  if (tab !== activeTab) {
+    pendingScrollResets.add(tab);
+    return;
+  }
+  pendingScrollResets.delete(tab);
+  $(`tab-${tab}`).scrollTop = 0;
+  if (tab === 'route') $('open-nets').scrollTop = 0;
+}
+
 function switchTab(tab) {
   if (activeTab === 'designer' && tab !== 'designer') {
     const logEl = $('chat-log');
@@ -614,7 +615,8 @@ function switchTab(tab) {
   for (const name of ['designer', 'parts', 'checks', 'route', 'export']) {
     $(`tab-${name}`).hidden = name !== tab;
   }
-  if (tab === 'route') revealHighlightedNet();
+  if (pendingScrollResets.has(tab)) resetPanelScroll(tab);
+  if (tab === 'route' && pendingNetReveal) revealHighlightedNet();
   if (tab === 'designer') {
     const logEl = $('chat-log');
     if (logEl && logEl.clientHeight > 0) {
@@ -902,6 +904,8 @@ function renderPartsTab(proj, s, cost) {
 // A pad tap or an ERC fix can highlight a net before Route is visible.
 // Scroll only the list, without moving focus or the rest of the inspector.
 function revealHighlightedNet() {
+  pendingNetReveal = activeTab !== 'route';
+  if (pendingNetReveal) return;
   const list = $('open-nets');
   const row = list.querySelector('[aria-pressed="true"]');
   if (!row || !list.clientHeight) return;
@@ -930,10 +934,11 @@ function renderOpenNets(inspect, s, stale, canCompile) {
       const button = document.createElement('button');
       button.type = 'button';
       button.dataset.openNet = name;
-      button.setAttribute('aria-label', `${name}, ${open} open connection${open === 1 ? '' : 's'}`);
+      const displayName = displayPcbText(name);
+      button.setAttribute('aria-label', `${displayName}, ${open} open connection${open === 1 ? '' : 's'}`);
       const label = document.createElement('span');
       label.className = 'mono';
-      label.textContent = name;
+      label.textContent = displayName;
       const number = document.createElement('strong');
       number.textContent = open;
       button.append(label, number);
@@ -941,8 +946,7 @@ function renderOpenNets(inspect, s, stale, canCompile) {
       return item;
     }));
     list.hidden = !nets.length;
-    list.scrollTop = 0;
-    $('tab-route').scrollTop = 0;
+    resetPanelScroll('route');
   }
   const highlight = s.viewMode === 'pcb' ? s.view.highlight_net : '';
   const previous = list.querySelector('[aria-pressed="true"]')?.dataset.openNet;
@@ -967,29 +971,46 @@ function renderOpenNets(inspect, s, stale, canCompile) {
 }
 
 function highlightOpenNet(name) {
-  const selection = name ? { kind: 'net', net: name, label: `Net ${name}` } : null;
+  const selection = name ? { kind: 'net', net: name, label: `Net ${displayPcbText(name)}` } : null;
   store.setSelection(selection, { mode: 'pcb', highlight_net: name, highlight_component: '', focus_issue: '' });
   commands.syncCanvases();
   if (name) board2d.fit();
 }
 
+function issueRow(issue, erc) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = `issue-row ${issue.severity}`;
+  button.dataset[erc ? 'ercId' : 'issueId'] = issue.id;
+  const title = document.createElement('strong');
+  title.textContent = `${issueSeverity(issue)} · ${issue.id} · ${erc ? issue.title : displayPcbText(issue.title)}`;
+  const rule = document.createElement('small');
+  rule.textContent = issue.rule;
+  if (erc && issue.net) rule.textContent += ` · net ${issue.net}`;
+  if (Array.isArray(issue.location_mm)) {
+    const [x, y] = issue.location_mm;
+    rule.textContent += ` (${x.toFixed(1)}, ${y.toFixed(1)}) mm`;
+  }
+  button.append(title, rule);
+  return button;
+}
+
+function renderErcIssues(project) {
+  // check_schematic recreates the report even when its sole input is unchanged.
+  if (renderedSchematic === project?.schematic) return;
+  renderedSchematic = project?.schematic;
+  const issues = project?.erc?.issues;
+  const list = $('erc-issue-list');
+  list.before($('erc-detail-box'));
+  list.replaceChildren(...(issues || []).map(issue => issueRow(issue, true)));
+  if (issues && !issues.length) {
+    list.innerHTML = '<div class="section-card"><p class="hint" style="margin:0">Zero errors and zero warnings reported by schematic ERC.</p></div>';
+  }
+  if (!store.active()) resetPanelScroll('checks');
+}
+
 function appendDrcIssues() {
-  const rows = renderedDrcIssues.slice(drcShown, drcShown + 60).map(iss => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = `issue-row ${iss.severity}`;
-    button.dataset.issueId = iss.id;
-    const title = document.createElement('strong');
-    title.textContent = `${iss.id} · ${iss.title}`;
-    const rule = document.createElement('small');
-    rule.textContent = iss.rule;
-    if (Array.isArray(iss.location_mm)) {
-      const [x, y] = iss.location_mm;
-      rule.textContent += ` (${x.toFixed(1)}, ${y.toFixed(1)}) mm`;
-    }
-    button.append(title, rule);
-    return button;
-  });
+  const rows = renderedDrcIssues.slice(drcShown, drcShown + 60).map(issue => issueRow(issue, false));
   $('drc-issue-list').append(...rows);
   drcShown += rows.length;
   const total = renderedDrcIssues.length;
@@ -1007,7 +1028,7 @@ function renderDrcIssues(issues) {
   list.before($('drc-detail-box'));
   list.replaceChildren();
   $('drc-results').hidden = !issues;
-  $('tab-checks').scrollTop = 0;
+  resetPanelScroll('checks');
   if (!issues) return;
   if (!issues.length) {
     list.innerHTML = '<div class="section-card"><p class="hint" style="margin:0">Zero errors and zero warnings reported by the built-in DRC checker.</p></div>';
@@ -1098,6 +1119,10 @@ function renderAll() {
   }
   for (const button of compileButtons) button.disabled = s.busy || !canCompile;
 
+  const caption = $('board-caption');
+  caption.hidden = !isPcbMode || !act;
+  caption.textContent = caption.hidden ? '' : boardCaption(act.inspect, act.drc, s.view, s.selection);
+
   // Selection pill
   $('selection-pill').textContent = s.selection
     ? `${s.selection.label} ("this")`
@@ -1170,6 +1195,8 @@ function renderAll() {
   checksBadge.classList.toggle('err', ercErrs + drcErrs > 0);
 
   $('erc-section').hidden = !proj;
+  renderErcIssues(proj);
+  $('erc-detail-box').hidden = s.selectedIssueDetail?.kind !== 'erc';
   if (proj && erc) {
     const ercSum = $('erc-summary-box');
     ercSum.className = `status-box ${erc.error_count > 0 ? 'err' : erc.warning_count > 0 ? 'warn' : ''}`;
@@ -1177,31 +1204,6 @@ function renderAll() {
     const hasUartConflict = erc.issues.some((i) => i.code === 'output_conflict' && /UART/i.test(i.net || ''));
     $('fix-uart-btn').hidden = !hasUartConflict;
     $('fix-uart-btn').disabled = s.busy;
-
-    $('erc-issue-list').innerHTML = erc.issues.length
-      ? erc.issues
-          .map(
-            (iss) =>
-              `<button type="button" class="issue-row ${iss.severity}" data-erc-id="${escapeHtml(
-                iss.id
-              )}"><strong>${escapeHtml(iss.id)} · ${escapeHtml(iss.title)}</strong><small>${escapeHtml(
-                iss.rule
-              )}${iss.net ? ` · net ${escapeHtml(iss.net)}` : ''}</small></button>`
-          )
-          .join('')
-      : `<div class="section-card"><p class="hint" style="margin:0">Zero errors and zero warnings reported by schematic ERC.</p></div>`;
-
-    const ercDetailBox = $('erc-detail-box');
-    if (s.selectedIssueDetail?.kind === 'erc') {
-      const d = s.selectedIssueDetail;
-      ercDetailBox.hidden = false;
-      ercDetailBox.innerHTML =
-        `<h3>${escapeHtml(d.id)} · ${escapeHtml(d.title)}</h3>` +
-        `<p class="hint" style="margin-bottom:6px">${escapeHtml(d.explanation)}</p>` +
-        `<p class="hint" style="margin:0"><strong>Next:</strong> ${escapeHtml(d.recommended_action)}</p>`;
-    } else {
-      ercDetailBox.hidden = true;
-    }
 
     $('erc-unsupported-list').innerHTML = (erc.unsupported_rules || [])
       .map((u) => `<li>${escapeHtml(u)}</li>`)
@@ -1546,6 +1548,18 @@ $('chat-stop-btn').addEventListener('click', () => {
   aiAgent.abort();
   showToast('Stopping AI response…');
 });
+// The renderer reuses the actual details nodes and never writes their open state.
+// Watch expansion before the next streaming update, even if no scroll event fires.
+new MutationObserver(records => {
+  const log = $('chat-log');
+  if (!log.clientHeight || !records.some(({ target }) => target.matches('.msg-trace'))) return;
+  if (log.scrollHeight - log.clientHeight - log.scrollTop <= 1) scrollChatToLatest();
+  else {
+    detachChatFollow(log);
+    chatAnchor = captureChatAnchor(log);
+  }
+}).observe($('chat-log'), { subtree: true, attributeFilter: ['open'] });
+
 $('chat-log').addEventListener(
   'scroll',
   () => {
@@ -1624,7 +1638,11 @@ $('chat-log').addEventListener(
 $('chat-jump-btn').addEventListener('click', () => {
   scrollChatToLatest({ restoreFocus: true });
 });
-window.addEventListener('resize', () => {
+$('chat-mode-toggle').addEventListener('click', (e) => {
+  const button = e.currentTarget;
+  button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
+});
+new ResizeObserver(() => {
   const logEl = $('chat-log');
   if (!logEl || logEl.clientHeight <= 0) return;
   if (logEl.scrollHeight <= logEl.clientHeight + 2) {
@@ -1640,7 +1658,7 @@ window.addEventListener('resize', () => {
     chatLastScrollTop = logEl.scrollTop;
   }
   updateJumpLatestBtn();
-});
+}).observe($('chat-log'));
 
 $('theme-btn').addEventListener('click', () => {
   const next = toggleTheme();
@@ -1698,6 +1716,7 @@ $('chat-form').addEventListener('submit', (e) => {
   const val = inp.value.trim();
   if (!val) return;
   inp.value = '';
+  scrollChatToLatest();
   if (aiConfig.publicState().active) {
     aiAgent.send(val);
   } else {
@@ -1754,16 +1773,33 @@ $('rerun-erc-btn').addEventListener('click', async () => {
   if (res.ok) showToast(`ERC: ${res.result.error_count} errors, ${res.result.warning_count} warnings`);
 });
 $('fix-uart-btn').addEventListener('click', () => designer.stepFixUart());
-$('erc-issue-list').addEventListener('click', async (e) => {
+// Reading a finding is local navigation. Use the same selection as a canvas tap,
+// without adding a chat message or a revision, even when revisiting a row.
+function openIssue(btn, issue, erc) {
+  const hit = erc ? ercSelection(issue) : drcSelection(issue);
+  const exp = erc ? explainErcIssue(issue) : explainDrcIssue(issue);
+  const detail = $(erc ? 'erc-detail-box' : 'drc-detail-box');
+  btn.after(detail);
+  detail.innerHTML =
+    `<h3>${escapeHtml(exp.id)} · ${escapeHtml(exp.title)}</h3>` +
+    `<p class="hint" style="margin-bottom:6px">${escapeHtml(exp.explanation)}</p>` +
+    `<p class="hint" style="margin:0"><strong>Next:</strong> ${escapeHtml(exp.recommended_action)}</p>`;
+  store.state.selectedIssueDetail = exp;
+  store.setSelection(hit, {
+    mode: erc ? 'schematic' : 'pcb',
+    highlight_net: hit.net,
+    highlight_component: '',
+    focus_issue: hit.id,
+  });
+  commands.syncCanvases();
+  if (hit.location) schematic2d.focusPoint(...hit.location, 1.22);
+  if (hit.point_mm) board2d.focusPoint(...hit.point_mm, 2.3);
+  detail.scrollIntoView({ block: 'nearest' });
+}
+
+$('erc-issue-list').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-erc-id]');
-  if (!btn) return;
-  const res = await commands.run('explain_issue', { issue_id: btn.dataset.ercId, focus: true });
-  if (res.ok) {
-    const exp = res.result;
-    store.state.selectedIssueDetail = exp;
-    store.notify();
-    showToast(`Focused ${exp.id}`);
-  }
+  if (btn) openIssue(btn, store.currentProject().erc.issues.find(i => i.id === btn.dataset.ercId), true);
 });
 
 $('open-nets').addEventListener('click', (e) => {
@@ -1837,36 +1873,21 @@ $('rerun-drc-btn').addEventListener('click', async () => {
   else showToast(res.error);
 });
 
-$('drc-show-more').addEventListener('click', () => {
+$('drc-show-more').addEventListener('click', (e) => {
   if (!renderedDrcIssues || drcShown >= renderedDrcIssues.length) return;
+  const last = $('drc-issue-list').querySelector('.issue-row:last-of-type').getBoundingClientRect();
+  const atEnd = last.top < e.currentTarget.parentElement.getBoundingClientRect().top &&
+    last.bottom > $('tab-checks').getBoundingClientRect().top;
   const first = appendDrcIssues();
-  first.focus({ preventScroll: true });
-  first.scrollIntoView({ block: 'center' });
+  if (e.detail === 0 || atEnd) {
+    first.focus({ preventScroll: true });
+    first.scrollIntoView({ block: 'center' });
+  }
 });
 
-$('drc-issue-list').addEventListener('click', async (e) => {
+$('drc-issue-list').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-issue-id]');
-  if (!btn) return;
-  const res = await commands.run('explain_issue', { issue_id: btn.dataset.issueId, focus: true });
-  if (res.ok && btn.isConnected) {
-    const exp = res.result;
-    const detail = $('drc-detail-box');
-    // Keep the explanation next to the row without jumping back to the report header.
-    btn.after(detail);
-    detail.innerHTML =
-      `<h3>${escapeHtml(exp.id)} · ${escapeHtml(exp.title)}</h3>` +
-      `<p class="hint" style="margin-bottom:6px">${escapeHtml(exp.explanation)}</p>` +
-      `<p class="hint" style="margin:0"><strong>Next:</strong> ${escapeHtml(exp.recommended_action)}</p>`;
-    store.state.selectedIssueDetail = exp;
-    store.addMessage({
-      role: 'designer',
-      tool: `explain_issue · ${exp.id}`,
-      badge: exp.severity.toUpperCase(),
-      text: `${exp.title}: ${exp.explanation} Next: ${exp.recommended_action}`,
-      trace: exp,
-    });
-    detail.scrollIntoView({ block: 'nearest' });
-  }
+  if (btn) openIssue(btn, renderedDrcIssues.find(i => i.id === btn.dataset.issueId), false);
 });
 
 $('dl-board-btn').addEventListener('click', async () => {
