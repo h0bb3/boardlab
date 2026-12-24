@@ -64,6 +64,11 @@ non-obvious facts here in the same commit as the work.
   changes and Undo. Switching to USB-A removes that row and Undo brings
   it back under the same filter. Typing and Clear must leave catalog
   results, board totals and revision history alone.
+  An exact reference takes priority over substring matches. `C2` also
+  matches three LCSC numbers. Show the shared C1/C2 row first and keep
+  the other rows in estimate order. Short lists can clamp the Parts
+  panel's scroll position as you type. Preserve up to one panel of
+  results space, with the pricing disclaimer directly below the matches.
 - **Honest chat modes & optional browser-direct AI (`src/ai/`):**
   - When neither an external MCP agent nor Browser AI is active, the Designer
     panel clearly identifies itself as **`Demo · local commands`** (regex
@@ -208,7 +213,11 @@ non-obvious facts here in the same commit as the work.
   compiler can identify the built-in antenna zones. Carry that label into
   routing proposals and use “Keepout” on imports. Live dimensions belong
   outside the drawing so the toolbar can wrap above either banner.
-  PNG previews still need their own caption.
+  The 540 × 320 landscape layout leaves just 210 px for the PCB. Let
+  the live caption wrap between the DRC count and the dimensions. PNG
+  previews keep the same information on one line. At 861 px the viewer
+  has 451 px. Keep “this” and coordinates together below the caption
+  and notifications clear of both the caption and the Checks footer.
 - **Step 2 schematic, parts, and ERC (`src/eda/`):**
   - Requirements explicitly separate `confirmed`, `assumed` (defaults), and
     `open` (unanswered) entries. Requirement swaps (such as `USB-C` ↔ `USB-A`)

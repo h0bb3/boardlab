@@ -492,7 +492,7 @@ async function checkCanvasGestures(cdp, sessionId, mode, mobile) {
 
 async function searchBom(cdp, sessionId, mobile, text) {
   const input = "document.getElementById('bom-search-input')";
-  await cdp.evalJs(sessionId, `${input}.scrollIntoView({block: 'center'}); ${input}.focus(); ${input}.select()`);
+  await cdp.evalJs(sessionId, `${input}.scrollIntoView({block: 'nearest'}); ${input}.focus(); ${input}.select()`);
   if (text) {
     await cdp.send('Input.insertText', { text }, sessionId);
   } else if (mobile) {
@@ -710,11 +710,21 @@ async function checkCosts(cdp, sessionId, shotDir, mobile) {
   await cdp.send('Input.insertText', { text: 'Zigbee' }, sessionId);
   const catalogResults = "document.getElementById('catalog-list').innerText";
   const original = await js(catalogResults);
-  for (const [query, refs] of [[' w8f ', ['R1', 'R3']], ['c165948', ['J1']], ['no-match', []]]) {
+  // Start with the field near the top. A shrinking list used to clamp scrollTop on every key.
+  await js("document.querySelector('.bom-search').scrollIntoView()");
+  const fieldTop = () => js("document.getElementById('bom-search-input').getBoundingClientRect().top");
+  const initialTop = await fieldTop();
+  for (const [query, refs] of [
+    ['r', ['R1', 'U2', 'R3']], ['r2', ['R2']],
+    ['C1', ['C1', 'J1', 'C3']], [' c2 ', ['C2', 'R1', 'U3', 'R3']],
+    ['C2318', ['R1']], [' w8f ', ['R1', 'R3']], ['c165948', ['J1']], ['no-match', []], [''],
+  ]) {
     await search(query);
+    assert.equal(await fieldTop(), initialTop, `${device} BOM search moved on ${query || 'Clear'}`);
     await check('USB-C', 3, 0, [1], { query, refs });
+    if (query === ' c2 ') await cdp.shot(sessionId, shotDir, `${device}-bom-c2.png`);
+    if (query === 'no-match') await cdp.shot(sessionId, shotDir, `${device}-bom-empty.png`);
   }
-  await cdp.shot(sessionId, shotDir, `${device}-bom-empty.png`);
   await search('r2');
   assert.equal(await js(`${catalog}.value`), 'Zigbee');
   assert.equal(await js(catalogResults), original);
@@ -1391,23 +1401,41 @@ async function checkWorkspaceLayout(cdp, sessionId, shotDir) {
   await run('load_project');
   await run('compile_to_pcb');
   const checkCaption = async (stage) => {
-    for (const [w, h] of [[1440, 900], [1024, 800], [390, 844]]) {
+    for (const [w, h] of [[1440, 900], [1024, 800], [861, 750], [540, 320], [568, 320], [390, 844]]) {
       await resize(w, h);
+      if (stage === 'pic') {
+        await js(`document.querySelector('[data-issue-id=drc-${w === 540 ? 9 : 125}]').click()`);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 200, y: 200 }, sessionId);
+      }
       const layout = await js(`(() => {
         const el = document.getElementById('board-caption');
         const rect = el.getBoundingClientRect();
         const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
-        const boxes = [...document.querySelectorAll('.top-bar, #stale-banner, #proposal-banner, #toast, .drc-list-footer')]
+        const boxes = [...document.querySelectorAll('.top-bar, #stale-banner, #proposal-banner, #toast, .drc-list-footer, #coords-pill, #selection-pill')]
           .filter(e => e.checkVisibility()).map(e => e.getBoundingClientRect());
+        const fits = e => e.checkVisibility() && e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight;
         return {
           label: el.innerText,
-          clear: rect.width && rect.right <= innerWidth && el.scrollWidth <= el.clientWidth &&
+          selection: document.getElementById('selection-pill').innerText,
+          coords: document.getElementById('coords-pill').innerText,
+          readable: ['selection-label', 'selection-this', 'coords-pill'].every(id => fits(document.getElementById(id))),
+          clear: fits(el) && rect.right <= document.querySelector('.viewport-pane').getBoundingClientRect().right &&
             boxes.every((box, i) => !overlaps(box, rect) && !boxes.slice(i + 1).some(other => overlaps(box, other))),
         };
       })()`);
-      assert.equal(layout.label, '52.0 × 24.0 mm');
+      if (stage === 'pic') {
+        assert.ok(layout.label.includes(`${w === 540 ? 80 : 81} of 125 marked`) && layout.label.includes('160.0 × 99.1 mm'));
+        if (w > 860) {
+          assert.match(layout.selection, /drc-125.*\s+\("this"\)/);
+          assert.match(layout.coords, /\d+\.\d{2}, -\d+\.\d{2} mm/);
+          assert.ok(layout.readable, `Clipped selection or coordinates at ${w}px`);
+        }
+        await cdp.shot(sessionId, shotDir, `pic-${w}.png`);
+      } else {
+        assert.equal(layout.label, '52.0 × 24.0 mm');
+      }
       assert.ok(layout.clear, `${stage} labels or controls overlapped at ${w}px`);
-      if (w === 1024) await cdp.shot(sessionId, shotDir, `narrow-${stage}.png`);
+      if (stage !== 'pic' && w === 1024) await cdp.shot(sessionId, shotDir, `narrow-${stage}.png`);
     }
   };
   await js("document.querySelector('[data-tab=checks]').click(); document.querySelector('[data-issue-id=drc-20]').click()");
@@ -1430,7 +1458,10 @@ async function checkWorkspaceLayout(cdp, sessionId, shotDir) {
   await cdp.waitFor(sessionId, "boardlab.state().proposal && document.getElementById('toast').textContent.includes('Proposal ready')");
   await js("document.querySelector('[data-tab=checks]').click()");
   await checkCaption('proposal');
-  console.log('  Landscape tabs and status bar, PCB dimensions, banners and proposal toast passed');
+  await run('load_board', { demo: 'pic_programmer' });
+  await js("document.getElementById('drc-show-more').click(); document.getElementById('drc-show-more').click()");
+  await checkCaption('pic');
+  console.log('  Landscape tabs and status bar, PIC selection, PCB dimensions, banners and proposal toast passed');
 }
 
 /** On *.github.io nothing secret is stored, and what an earlier version saved goes. */

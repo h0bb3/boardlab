@@ -5,6 +5,7 @@
   color-scheme: light dark;
   font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
   font-size: 14px;
+  --inspector-width: 410px;
   --paper: light-dark(#eaf1f0, #162121);
   --surface: light-dark(#fbfdfc, #1c2828);
   --surface-alt: light-dark(#f1f6f5, #213030);
@@ -222,7 +223,7 @@ code {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 410px;
+  grid-template-columns: minmax(0, 1fr) var(--inspector-width);
 }
 
 .viewport-pane {
@@ -272,10 +273,29 @@ code {
 }
 
 #board-caption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px 2ch;
   flex: none;
   margin-left: auto;
   max-width: 100%;
   pointer-events: none;
+}
+
+#selection-pill {
+  display: flex;
+  gap: 0.3em;
+}
+
+#selection-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#coords-pill {
+  flex: none;
+  max-width: 100%;
 }
 
 /* Let the toolbar wrap in normal flow, with the banners directly below. */
@@ -1599,6 +1619,34 @@ code {
   font-size: 13px;
   font-weight: 600;
   box-shadow: 0 8px 24px var(--shadow);
+}
+
+/* Give the PCB caption its own row above the selection and coordinates. */
+@media (min-width: 861px) and (max-width: 1200px) and (height > 500px) {
+  .bottom-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  #board-caption {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+
+  #selection-pill {
+    max-width: 100%;
+    justify-self: start;
+  }
+
+  .agent-banner {
+    bottom: 78px;
+  }
+
+  .toast {
+    left: calc((100% - var(--inspector-width)) / 2);
+    max-width: calc(100% - var(--inspector-width) - 20px);
+    bottom: 114px;
+  }
 }
 
 /* Mobile-first responsive layout (tested at 390x844) */

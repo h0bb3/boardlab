@@ -3,7 +3,7 @@
 // layer toggles, ratsnest, DRC callout rings, and PNG screenshot export for MCP preview_board.
 
 import { displayPcbText } from '../doc/explain.js';
-import { boardCaption, drcSelection, issueRings } from './issues.js';
+import { boardCaptionParts, drcSelection, issueRings } from './issues.js';
 import { canvasPalette } from '../theme.js';
 import { bindCanvasPointers } from './canvas-pointers.js';
 
@@ -638,7 +638,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     renderToContext(octx, width, height, {
       inspect: useInspect,
       markers: preview,
-      caption: boardCaption(useInspect, useDrc, useView),
+      caption: boardCaptionParts(useInspect, useDrc, useView).join(' · '),
       view: useView,
       cam: useCam,
     });

@@ -93,7 +93,10 @@
         </button>
 
         <div class="view-overlay bottom-bar">
-          <span id="selection-pill" class="meta-pill">Tap any block, symbol, pad, trace, or issue ring</span>
+          <span id="selection-pill" class="meta-pill">
+            <span id="selection-label">Tap any block, symbol, pad, trace, or issue ring</span>
+            <span id="selection-this" hidden>("this")</span>
+          </span>
           <span id="board-caption" class="meta-pill mono" hidden></span>
           <span id="coords-pill" class="meta-pill mono">0.00, 0.00</span>
         </div>
@@ -253,8 +256,10 @@
                   <button type="button" id="bom-clear-btn" class="btn-secondary" aria-label="Clear BOM search" disabled>Clear</button>
                 </div>
               </div>
-              <div id="bom-list" class="bom-list"></div>
-              <p id="cost-disclaimer" class="hint" style="margin-top:8px;margin-bottom:0"></p>
+              <div id="bom-results">
+                <div id="bom-list" class="bom-list"></div>
+                <p id="cost-disclaimer" class="hint" style="margin-top:8px;margin-bottom:0"></p>
+              </div>
             </div>
           </div>
         </section>

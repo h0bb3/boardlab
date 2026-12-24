@@ -38,12 +38,13 @@ export function issueRings(drc, view, selection) {
   return { rings: rings.filter(issue => Array.isArray(issue.location_mm)), focus };
 }
 
-export function boardCaption(inspect, drc, view, selection) {
+// The live viewer can wrap between these parts. PNG previews have one line.
+export function boardCaptionParts(inspect, drc, view, selection) {
   const b = inspect?.bounds_mm;
-  if (!b) return '';
+  if (!b) return [];
   const size = `${b.width.toFixed(1)} × ${b.height.toFixed(1)} mm`;
   const total = drc?.issues?.length || 0;
-  if (!total || view.issues === false) return size;
+  if (!total || view.issues === false) return [size];
   const marked = issueRings(drc, view, selection).rings.length;
-  return marked < total ? `DRC · ${marked} of ${total} marked · ${size}` : size;
+  return marked < total ? [`DRC · ${marked} of ${total} marked`, size] : [size];
 }

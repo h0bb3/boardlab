@@ -14,7 +14,7 @@ import { explainErcIssue, explainErcSummary } from './eda/erc.js';
 import { estimateProjectCost, searchParts } from './eda/library.js';
 import { createRouterClient } from './router/client.js';
 import { toggleTheme } from './theme.js';
-import { boardCaption, drcSelection, ercSelection } from './view/issues.js';
+import { boardCaptionParts, drcSelection, ercSelection } from './view/issues.js';
 import { createBoard2D } from './view/board2d.js';
 import { createSchematic2D, symbolSelection } from './view/schematic2d.js';
 
@@ -751,9 +751,23 @@ function renderBridgeState(b = bridge.state()) {
 
 function renderBom() {
   const query = bomSearch.value.trim().toLowerCase();
-  const matches = query ? bomLines.filter(({ refs, mpn, lcsc }) =>
-    [mpn, lcsc, ...refs].some(value => value.toLowerCase().includes(query))
-  ) : bomLines;
+  const matches = [];
+  for (const line of bomLines) {
+    // A reference like C2 also matches LCSC numbers. Keep the whole group first.
+    if (query && line.refs.some(ref => ref.toLowerCase() === query)) {
+      matches.unshift(line);
+    } else if (!query || [line.mpn, line.lcsc, ...line.refs].some(value => value.toLowerCase().includes(query))) {
+      matches.push(line);
+    }
+  }
+  // Keep the panel's scroll range below the search field, even with no matches.
+  // Reserve at most one panel and leave the disclaimer next to the results.
+  const results = $('bom-results');
+  if (!query || !bomLines.length) {
+    results.style.minHeight = '';
+  } else if (!results.style.minHeight && results.clientHeight) {
+    results.style.minHeight = `${Math.min(results.getBoundingClientRect().height, $('tab-parts').clientHeight)}px`;
+  }
   const count = `${matches.length} of ${bomLines.length} ${bomLines.length === 1 ? 'row' : 'rows'}`;
   if ($('bom-count').textContent !== count) $('bom-count').textContent = count;
   $('bom-clear-btn').disabled = !bomSearch.value;
@@ -1131,11 +1145,17 @@ function renderAll() {
 
   const caption = $('board-caption');
   caption.hidden = !isPcbMode || !act;
-  caption.textContent = caption.hidden ? '' : boardCaption(act.inspect, act.drc, s.view, s.selection);
+  const parts = caption.hidden ? [] : boardCaptionParts(act.inspect, act.drc, s.view, s.selection);
+  caption.replaceChildren(...parts.map(text => {
+    const span = document.createElement('span');
+    span.textContent = text;
+    return span;
+  }));
 
   // Selection pill
-  $('selection-pill').textContent = s.selection
-    ? `${s.selection.label} ("this")`
+  $('selection-this').hidden = !s.selection;
+  $('selection-label').textContent = s.selection
+    ? s.selection.label
     : isPcbMode && act
       ? `${act.inspect.design_name} · tap any pad, trace, via, or DRC ring`
       : proj
