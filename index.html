@@ -242,6 +242,17 @@
                 </tbody>
               </table>
               <div id="cost-summary-strip" class="kpi-strip"></div>
+              <div class="bom-search">
+                <div class="card-head">
+                  <label for="bom-search-input">Search BOM</label>
+                  <span id="bom-count" role="status"></span>
+                </div>
+                <div class="search-row">
+                  <input id="bom-search-input" type="text" role="searchbox" aria-controls="bom-list"
+                    placeholder="Ref (R2), MPN or LCSC" autocomplete="off" spellcheck="false" />
+                  <button type="button" id="bom-clear-btn" class="btn-secondary" aria-label="Clear BOM search" disabled>Clear</button>
+                </div>
+              </div>
               <div id="bom-list" class="bom-list"></div>
               <p id="cost-disclaimer" class="hint" style="margin-top:8px;margin-bottom:0"></p>
             </div>

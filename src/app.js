@@ -20,6 +20,7 @@ import { createSchematic2D, symbolSelection } from './view/schematic2d.js';
 
 const $ = (id) => document.getElementById(id);
 const quantityButtons = document.querySelectorAll('.qty-group [data-qty]');
+const bomSearch = $('bom-search-input');
 const compileButtons = [$('compile-pcb-btn'), $('banner-recompile-btn'), $('export-recompile-btn')];
 
 function escapeHtml(s) {
@@ -38,6 +39,7 @@ const routerClient = createRouterClient();
 let activeTab = 'designer';
 let partQuery = '';
 let partCategory = '';
+let bomLines = [];
 let renderedBom = '';
 let renderedNets;
 let renderedSchematic;
@@ -747,9 +749,17 @@ function renderBridgeState(b = bridge.state()) {
   }
 }
 
-function renderBom(lines, selection) {
+function renderBom() {
+  const query = bomSearch.value.trim().toLowerCase();
+  const matches = query ? bomLines.filter(({ refs, mpn, lcsc }) =>
+    [mpn, lcsc, ...refs].some(value => value.toLowerCase().includes(query))
+  ) : bomLines;
+  const count = `${matches.length} of ${bomLines.length} ${bomLines.length === 1 ? 'row' : 'rows'}`;
+  if ($('bom-count').textContent !== count) $('bom-count').textContent = count;
+  $('bom-clear-btn').disabled = !bomSearch.value;
+
   const list = $('bom-list');
-  const html = lines.map((line) => {
+  const html = matches.map((line) => {
     const buttons = line.refs.map((ref) => {
       const name = escapeHtml(ref);
       return `<button type="button" class="mono" data-bom-ref="${name}" aria-label="Locate ${name}" title="Locate ${name}">${name}</button>`;
@@ -760,14 +770,14 @@ function renderBom(lines, selection) {
       `<span>${escapeHtml(line.jlc_type)} · ${line.total_qty} pcs @ $${line.unit_usd.toFixed(3)}</span></div>` +
       `<strong class="mono">$${line.batch_usd.toFixed(2)}</strong></div></div>`
     );
-  }).join('');
+  }).join('') || (query ? '<p class="hint">No matching BOM rows.</p>' : '');
   // Store notifications also redraw Parts. Keep the focused button in the tab order.
   if (html !== renderedBom) {
     list.innerHTML = html;
     renderedBom = html;
   }
   for (const btn of list.querySelectorAll('[data-bom-ref]')) {
-    btn.setAttribute('aria-current', String(btn.dataset.bomRef === selection?.ref));
+    btn.setAttribute('aria-current', String(btn.dataset.bomRef === store.state.selection?.ref));
   }
 }
 
@@ -796,12 +806,14 @@ function locatePart(ref) {
 }
 
 function renderPartsTab(proj, s, cost) {
+  // Keep the full estimate available for input events without rerunning the catalog or pricing.
+  bomLines = cost?.bom_lines ?? [];
+  renderBom();
   const emptyCard = $('parts-empty-card');
   const content = $('parts-project-content');
   if (!proj) {
     emptyCard.hidden = false;
     content.hidden = true;
-    renderBom([], null);
     return;
   }
   emptyCard.hidden = true;
@@ -895,8 +907,6 @@ function renderPartsTab(proj, s, cost) {
     `<div class="kpi"><strong>$${cost.pcb_bare_batch_usd.toFixed(2)}</strong><span>PCB (${cost.quantity}×)</span></div>` +
     `<div class="kpi"><strong>$${cost.total_batch_usd.toFixed(2)}</strong><span>Est. batch</span></div>` +
     `<div class="kpi"><strong>${cost.basic_part_lines}/${cost.extended_part_lines}</strong><span>Basic/Ext</span></div>`;
-
-  renderBom(cost.bom_lines, s.selection);
 
   $('cost-disclaimer').textContent = `${cost.extended_feeder_note} ${cost.cost_disclaimer}`;
 }
@@ -1728,6 +1738,12 @@ $('chat-form').addEventListener('submit', (e) => {
 $('start-zigbee-btn').addEventListener('click', () => designer.stepStartZigbee());
 $('swap-usbc-btn').addEventListener('click', () => designer.stepSwapUsb('USB-C'));
 $('swap-usba-btn').addEventListener('click', () => designer.stepSwapUsb('USB-A'));
+bomSearch.addEventListener('input', renderBom);
+$('bom-clear-btn').addEventListener('click', () => {
+  bomSearch.value = '';
+  renderBom();
+  bomSearch.focus();
+});
 $('bom-list').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-bom-ref]');
   if (btn) locatePart(btn.dataset.bomRef);

@@ -1398,6 +1398,26 @@ code {
   color: var(--warn-ink);
 }
 
+.bom-search {
+  margin-top: 12px;
+}
+
+.bom-search label {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+#bom-count {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.bom-search .search-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
 .bom-row {
   display: flex;
   flex-wrap: wrap;

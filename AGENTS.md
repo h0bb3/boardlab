@@ -58,6 +58,12 @@ non-obvious facts here in the same commit as the work.
   (including a routing preview). Its Y axis is opposite to the schematic
   project's KiCad `placement_mm`. Fall back to the schematic for a stale or
   missing placement. Locating a part must preserve undo and redo history.
+- **BOM search** counts grouped `bom_lines` from the full estimate. On the
+  Zigbee USB-C board, `r2` matches one row out of ten and both R1 and R2
+  must remain usable. Keep the query in the Parts view across quantity
+  changes and Undo. Switching to USB-A removes that row and Undo brings
+  it back under the same filter. Typing and Clear must leave catalog
+  results, board totals and revision history alone.
 - **Honest chat modes & optional browser-direct AI (`src/ai/`):**
   - When neither an external MCP agent nor Browser AI is active, the Designer
     panel clearly identifies itself as **`Demo · local commands`** (regex
