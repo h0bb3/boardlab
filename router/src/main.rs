@@ -4,6 +4,7 @@
 // Modified 2026-12-16: ported to standalone native Rust CLI (freerouting-rs).
 // Modified 2026-12-21: copied into BoardLab and extended with opt-in --inspect, --drc-json,
 // --drc-only, and --export-fab flags while preserving autorouter behavior and wasm32-wasip1 support.
+// Modified 2026-12-24: added opt-in --only-net and --avoid flags for rerouting part of a board.
 
 //! freerouting-rs: Standalone native Rust PCB autorouter CLI (Specctra DSN -> Specctra SES
 //! and native KiCad .kicad_pcb -> .kicad_pcb), plus BoardLab inspect/DRC/fab tools.
@@ -39,6 +40,8 @@ use std::process;
 use std::time::Instant;
 
 use batch::{run_batch_autorouter, BatchConfig};
+use board::{Board, FixedState, Item, ItemKind};
+use geom::{IntOctagon, IntPoint};
 
 fn print_usage() {
     eprintln!(
@@ -62,6 +65,8 @@ fn print_usage() {
          \t--drc-only        Skip autorouting (inspect, DRC, and/or fab export only)\n\
          \t--inspect <json>  Write board geometry, nets, ratsnest, and stats as JSON\n\
          \t--drc-json <json> Run structured DRC and write JSON report\n\
+         \t--only-net <name> Keep new copper on this net only (repeatable)\n\
+         \t--avoid <box>     Route around x0,y0,x1,y1 in mm, y up as in --inspect (repeatable)\n\
          \t--export-fab <d>  Write RS-274X Gerbers, Excellon drill (.drl), and manifest to dir\n\
          \t-q, --quiet       Minimal stderr logging\n\
          \t-h, --help        Show this help"
@@ -89,6 +94,56 @@ fn configure_allocator() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 fn configure_allocator() {}
 
+/// A `--avoid` box in millimetres, as the inspect JSON gives coordinates.
+fn parse_box(s: &str) -> Option<[f64; 4]> {
+    let v: Vec<f64> = s.split(',').map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
+    let b: [f64; 4] = v.try_into().ok()?;
+    (b.iter().all(|c| c.is_finite()) && b[0] < b[2] && b[1] < b[3]).then_some(b)
+}
+
+/// Block new copper inside the boxes on every layer. Returns the items to remove after routing.
+fn insert_avoid_boxes(board: &mut Board, boxes: &[[f64; 4]]) -> Vec<usize> {
+    let per_mm = 1.0 / inspect::to_mm(board, 1.0);
+    let bb = board.bounding_box;
+    let mut ids = Vec::new();
+    for b in boxes {
+        let [lx, ly, rx, uy] = b.map(|c| (c * per_mm).round() as i32);
+        let (lx, rx) = (lx.max(bb.lx), rx.min(bb.rx));
+        let (ly, uy) = (ly.max(bb.ly), uy.min(bb.uy));
+        if lx >= rx || ly >= uy {
+            continue;
+        }
+        for layer in 0..board.layer_count() {
+            ids.push(board.insert_item(Item {
+                id: 0,
+                net_no: 0,
+                clearance_class: 0,
+                fixed: FixedState::SystemFixed,
+                alive: true,
+                kind: ItemKind::ObstacleArea {
+                    layer,
+                    shape: IntOctagon::from_points(&[IntPoint::new(lx, ly), IntPoint::new(rx, uy), IntPoint::new(lx, uy), IntPoint::new(rx, ly)]),
+                    is_via_keepout: true,
+                    is_trace_keepout: true,
+                    is_pour_keepout: false,
+                },
+                leaf_ids: Vec::new(),
+            }));
+        }
+    }
+    ids
+}
+
+/// The router connects every open net it can. Drop what it added to nets nobody asked for.
+fn keep_new_copper_on(board: &mut Board, names: &[String]) {
+    for id in 0..board.items.len() {
+        let net = board.items[id].net_no.max(0) as usize;
+        if board.items[id].is_routable() && !names.contains(&board.nets[net].name) {
+            board.remove_item(id);
+        }
+    }
+}
+
 fn main() {
     configure_allocator();
     trace::init();
@@ -109,6 +164,8 @@ fn main() {
     let mut inspect_path: Option<PathBuf> = None;
     let mut drc_json_path: Option<PathBuf> = None;
     let mut export_fab_dir: Option<PathBuf> = None;
+    let mut only_nets: Vec<String> = Vec::new();
+    let mut avoid: Vec<[f64; 4]> = Vec::new();
 
     let mut i = 1usize;
     while i < args.len() {
@@ -186,6 +243,20 @@ fn main() {
                 if i < args.len() {
                     drc_json_path = Some(PathBuf::from(&args[i]));
                 }
+            }
+            "--only-net" => {
+                i += 1;
+                if i < args.len() {
+                    only_nets.push(args[i].clone());
+                }
+            }
+            "--avoid" => {
+                i += 1;
+                let Some(b) = args.get(i).and_then(|s| parse_box(s)) else {
+                    eprintln!("error: --avoid needs x0,y0,x1,y1 in millimetres");
+                    process::exit(2);
+                };
+                avoid.push(b);
             }
             "--export-fab" => {
                 i += 1;
@@ -284,7 +355,14 @@ fn main() {
     let input_format = if is_kicad_pcb { "kicad_pcb" } else { "dsn" };
 
     if !drc_only {
+        let avoid_ids = insert_avoid_boxes(&mut board, &avoid);
         let stats = run_batch_autorouter(&mut board, &cfg);
+        for id in avoid_ids {
+            board.remove_item(id);
+        }
+        if !only_nets.is_empty() {
+            keep_new_copper_on(&mut board, &only_nets);
+        }
         board.snap_t_junctions();
         if trace::on() {
             trace::emit("final", stats.final_open, stats.final_vias, stats.final_length_mm, "");

@@ -164,10 +164,12 @@ export function createStore() {
     return nextEntry;
   }
 
-  function setProposal(prop) {
+  /** A partial reroute marks its new copper, and gives the old marking back if it is discarded. */
+  function setProposal(prop, selection = null) {
     clearInspectionSelection();
     state.proposal = prop;
     state.fabCache = null;
+    if (selection) state.selection = selection;
     notify();
   }
 
@@ -201,7 +203,7 @@ export function createStore() {
       drc: p.drc,
     };
     const nextRev = commitRevision({
-      label: routingLabel(p.inspect.stats),
+      label: p.label || routingLabel(p.inspect.stats),
       project: nextProject,
       board: nextBoard,
       viewMode: 'pcb',
@@ -212,6 +214,7 @@ export function createStore() {
   function discardProposal() {
     if (!state.proposal) return false;
     clearInspectionSelection();
+    state.selection ??= state.proposal.marking ?? null;
     state.proposal = null;
     state.fabCache = null;
     notify();
@@ -222,7 +225,7 @@ export function createStore() {
     // Trace, pad, via and check IDs can be reused for different objects.
     state.selectedIssueDetail = null;
     state.view.focus_issue = '';
-    if (['net', 'trace', 'via', 'pad', 'issue', 'erc_issue'].includes(state.selection?.kind)) clearSelection();
+    if (['net', 'trace', 'via', 'copper', 'pad', 'issue', 'erc_issue'].includes(state.selection?.kind)) clearSelection();
   }
 
   function clearSelection() {

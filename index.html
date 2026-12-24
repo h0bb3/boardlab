@@ -47,6 +47,11 @@
             <button type="button" class="chip" data-mode="schematic" aria-pressed="false">Schematic</button>
             <button type="button" class="chip" data-mode="pcb" aria-pressed="false">PCB</button>
           </div>
+          <div id="mark-chips" class="chip-group" role="group" aria-label="Marked copper" hidden>
+            <button type="button" id="mark-btn" class="chip" aria-pressed="false" title="Mark tracks and vias: tap to add or remove, drag for an area (or hold Shift)">Mark</button>
+            <button type="button" id="reroute-btn" class="chip" title="Route the marked tracks and vias again, leaving everything else in place" disabled>Reroute</button>
+            <button type="button" id="clear-mark-btn" class="chip" title="Clear the marking (Esc)" disabled>Clear</button>
+          </div>
           <div id="pcb-layer-chips" class="chip-group" role="group" aria-label="PCB layer visibility" hidden>
             <button type="button" class="chip" data-layer="front" aria-pressed="true"><i class="dot front"></i>F.Cu</button>
             <button type="button" class="chip" data-layer="back" aria-pressed="true"><i class="dot back"></i>B.Cu</button>

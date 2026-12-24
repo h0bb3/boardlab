@@ -12,6 +12,7 @@ import {
   displayPcbText, explainDrcIssue, explainDrcSummary, fabricationWarning,
   fmtMm, fmtOpenConnections, fmtVias, issueSeverity,
 } from './doc/explain.js';
+import { mergeCopper } from './doc/copper.js';
 import { createStore } from './doc/state.js';
 import { explainErcIssue, explainErcSummary } from './eda/erc.js';
 import { estimateProjectCost, searchParts } from './eda/library.js';
@@ -41,6 +42,7 @@ const isTestMode = params.has('test');
 const store = createStore();
 const routerClient = createRouterClient();
 let activeTab = 'designer';
+let markMode = false;
 let partQuery = '';
 let partCategory = '';
 let bomLines = [];
@@ -87,6 +89,14 @@ const board2d = createBoard2D($('board-canvas'), {
     });
     const entry = store.active('active');
     if (entry) board2d.setData(entry.inspect, entry.drc, store.state.view, hit);
+  },
+  onMark(copper, options) {
+    store.setSelection(mergeCopper(store.state.selection, copper, options), {
+      highlight_net: '',
+      highlight_component: '',
+      focus_issue: '',
+    });
+    commands.syncCanvases();
   },
 });
 
@@ -1136,6 +1146,7 @@ function renderAll() {
   $('schematic-canvas').hidden = isPcbMode;
   $('board-canvas').hidden = !isPcbMode;
   $('pcb-layer-chips').hidden = !isPcbMode;
+  $('mark-chips').hidden = !isPcbMode;
 
   document.querySelectorAll('[data-mode]').forEach((btn) => {
     const m = btn.dataset.mode;
@@ -1178,6 +1189,8 @@ function renderAll() {
       : 'Fix schematic errors in Checks to recompile.';
   }
   for (const button of compileButtons) button.disabled = s.busy || !canCompile;
+  $('reroute-btn').disabled = s.busy || pcbStale || !s.selection?.tracks;
+  $('clear-mark-btn').disabled = !s.selection?.tracks;
 
   const caption = $('board-caption');
   caption.hidden = !isPcbMode || !act;
@@ -1193,7 +1206,9 @@ function renderAll() {
   $('selection-label').textContent = s.selection
     ? s.selection.label
     : isPcbMode && act
-      ? `${act.inspect.design_name} · tap any pad, trace, via, or DRC ring`
+      ? markMode
+        ? 'Tap tracks and vias, or drag an area'
+        : `${act.inspect.design_name} · tap any pad, trace, via, or DRC ring`
       : proj
         ? `${proj.meta.name} (${s.viewMode}) · tap any block, symbol, or ERC ring`
         : 'No project loaded';
@@ -1617,6 +1632,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (!$('modal-backdrop').hidden) closeModal();
   else if (activeTab === 'route' && !$('clear-net-btn').hidden) highlightOpenNet('');
+  else if (!e.target.closest('input, textarea')) clearMarking();
 });
 $('connect-btn').addEventListener('click', renderConnectModal);
 $('agent-banner').addEventListener('click', renderConnectModal);
@@ -1774,6 +1790,26 @@ document.querySelectorAll('[data-mode]').forEach((btn) => {
   });
 });
 
+function setMarkMode(on) {
+  markMode = on;
+  board2d.setMarking(on);
+  $('mark-btn').setAttribute('aria-pressed', String(on));
+  renderAll();
+}
+
+function clearMarking() {
+  if (!store.state.selection?.tracks) return;
+  store.setSelection(null, { highlight_net: '' });
+  commands.syncCanvases();
+}
+
+$('mark-btn').addEventListener('click', () => setMarkMode(!markMode));
+$('clear-mark-btn').addEventListener('click', clearMarking);
+$('reroute-btn').addEventListener('click', () => {
+  // The proposal is for looking around, so dragging pans again.
+  setMarkMode(false);
+  designer.stepReroute('Reroute this.');
+});
 document.querySelectorAll('[data-layer]').forEach((btn) => {
   btn.addEventListener('click', () => {
     const k = btn.dataset.layer;

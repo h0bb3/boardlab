@@ -16,6 +16,7 @@ import {
   fmtVias,
   inspectDiff,
 } from '../src/doc/explain.js';
+import { markedCopper, rerouteCopper } from '../src/doc/reroute.js';
 import { appendRevision, requirementLabel, routingLabel } from '../src/doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../src/eda/erc.js';
 import { estimateProjectCost, searchParts } from '../src/eda/library.js';
@@ -517,6 +518,42 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           next_step: `Inspect with inspect_diff, run_drc, or preview_board, then commit with apply_proposal({ base_revision: ${cur.revision} }).`,
         });
       }
+      if (name === 'reroute_selection') {
+        const cur = current();
+        if (!cur) return errText('No board is loaded. Call compile_to_pcb or load_board first.');
+        requireCurrentPcb(currentProject());
+        const board = proposal ?? cur;
+        const out = await rerouteCopper({
+          board,
+          approved: cur,
+          marked: markedCopper(board.inspect, a),
+          args: a,
+          router: {
+            inspect: (opts) => inspectNative({ ...opts, routerBin }),
+            route: (opts) => routeNative({ ...opts, deterministic: true, routerBin }),
+          },
+        });
+        proposal = out.proposal;
+        viewMode = 'pcb';
+        view.focus_issue = '';
+        return okJson({
+          applied: false,
+          proposal_ready: true,
+          base_revision: cur.revision,
+          rerouted: out.rerouted,
+          ms: Math.round(proposal.ms),
+          sha256: proposal.sha256,
+          diff: { ...proposal.diff, changed_nets: proposal.diff.changed_nets.slice(0, 30) },
+          drc: {
+            passed: proposal.drc.passed,
+            error_count: proposal.drc.error_count,
+            warning_count: proposal.drc.warning_count,
+            unconnected_count: proposal.drc.unconnected_count,
+          },
+          explanation: out.explanation,
+          next_step: `Inspect with inspect_diff, run_drc, or preview_board, then commit with apply_proposal({ base_revision: ${cur.revision} }).`,
+        });
+      }
       if (name === 'inspect_diff') {
         return okJson(inspectDiff(history[cursor - 1], currentRev(), proposal, a.limit));
       }
@@ -536,7 +573,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           : null;
         const p = proposal;
         const nextRev = commitRev({
-          label: routingLabel(p.inspect.stats),
+          label: p.label || routingLabel(p.inspect.stats),
           project: nextProj,
           board: {
             filename: p.filename,

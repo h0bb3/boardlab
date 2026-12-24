@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Both canvas views use CSS pixels here. Each view handles its own camera axes.
-export function bindCanvasPointers(canvas, { hover, panBy, zoomBy, tap }) {
+// A view with box(from, to, done) can claim a drag for an area with wantsBox(event).
+export function bindCanvasPointers(canvas, { hover, panBy, zoomBy, tap, wantsBox = () => false, box }) {
   const pointers = new Map();
   let dragPoint = null;
   let pinchDist = 0;
   let canTap = false;
+  let boxFrom = null;
+
+  function endBox(to = null) {
+    if (boxFrom && (to || !canTap)) box(boxFrom, to, true);
+    boxFrom = null;
+  }
 
   function reanchor() {
     const [a, b] = pointers.values();
@@ -16,7 +23,12 @@ export function bindCanvasPointers(canvas, { hover, panBy, zoomBy, tap }) {
     canvas.setPointerCapture?.(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     // Another contact rules out selection until all pointers are up.
+    if (pointers.size > 1) endBox();
     canTap = pointers.size === 1 && e.button === 0;
+    if (canTap && wantsBox(e)) {
+      const rect = canvas.getBoundingClientRect();
+      boxFrom = [e.clientX - rect.left, e.clientY - rect.top];
+    }
     reanchor();
   });
 
@@ -31,6 +43,10 @@ export function bindCanvasPointers(canvas, { hover, panBy, zoomBy, tap }) {
       const dy = point.y - dragPoint.y;
       if (canTap && Math.hypot(dx, dy) <= 4) return;
       canTap = false;
+      if (boxFrom) {
+        box(boxFrom, [e.clientX - rect.left, e.clientY - rect.top], false);
+        return;
+      }
       // Apply only the new movement to the current camera, even after zoom or Fit.
       dragPoint = point;
       panBy(dx, dy);
@@ -49,10 +65,11 @@ export function bindCanvasPointers(canvas, { hover, panBy, zoomBy, tap }) {
     // Implicit capture release also fires lostpointercapture after up/cancel.
     if (!pointers.delete(e.pointerId)) return;
     reanchor();
-    if (pointers.size === 0 && canTap && e.type === 'pointerup' && e.button === 0) {
-      const rect = canvas.getBoundingClientRect();
-      tap(e.clientX - rect.left, e.clientY - rect.top);
-    }
+    const rect = canvas.getBoundingClientRect();
+    const at = [e.clientX - rect.left, e.clientY - rect.top];
+    // A cancelled contact must not mark anything.
+    endBox(!canTap && e.type === 'pointerup' ? at : null);
+    if (pointers.size === 0 && canTap && e.type === 'pointerup' && e.button === 0) tap(...at, e);
   }
   canvas.addEventListener('pointerup', endPointer);
   canvas.addEventListener('pointercancel', endPointer);

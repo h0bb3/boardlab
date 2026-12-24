@@ -10,6 +10,7 @@
 //       -> Stale PCB after a connector swap, previous board download, undo/redo and recompile
 //       -> Fabrication warnings on the approved board, including copper zones and pending proposals
 //       -> Read-only revision history in Export, including redo branches and pending proposals
+//   - Marked copper on PIC Programmer: tap, area, pinch, reroute, discard, chat, apply + undo/redo, MCP
 //   - DRC reports (0, 60, 61, 121, 125 issues), severity filters, keyboard/touch, PCB rings and preview PNGs
 //   - Live browser-tab MCP round trip via @modelcontextprotocol/sdk:
 //       Step 2 tools (project_status, search_parts, preview_board schematic & PCB PNGs)
@@ -974,6 +975,161 @@ async function checkAppliedNets(cdp, sessionId) {
   assert.equal(await checkOpenRows(cdp, sessionId, 'redo'), 0);
   assert.equal(await js('boardlab.state().view.highlight_net'), '');
   await js(`document.querySelector('[data-tab="designer"]').click()`);
+}
+
+/** Mark copper with real input, reroute only that, and follow the proposal through its history. */
+async function checkReroute(cdp, sessionId, shotDir, mobile, callTool) {
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (name, args) => cdp.run(sessionId, name, args);
+  const device = mobile ? 'mobile' : 'desktop';
+  const press = id => (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, `document.getElementById('${id}')`);
+  const idle = () => cdp.waitFor(sessionId, '!boardlab.state().busy');
+  const selection = () => js('boardlab.state().selection');
+  const frame = () => js('new Promise(resolve => requestAnimationFrame(() => resolve()))');
+  await run('load_board', { demo: 'pic_programmer' });
+  await run('route_board', { apply: true });
+  await js("document.querySelector('[data-tab=\"designer\"]').click()");
+  await press('fit-btn');
+  const { inspect, rect } = await js(`(() => {
+    const r = document.getElementById('board-canvas').getBoundingClientRect();
+    return { inspect: boardlab.state().history[1].board.inspect, rect: { left: r.left, top: r.top, width: r.width, height: r.height } };
+  })()`);
+  const b = inspect.bounds_mm;
+  const scale = Math.min(rect.width * 0.84 / b.width, rect.height * 0.84 / b.height);
+  const at = ([x, y]) => ({
+    x: rect.left + rect.width / 2 + (x - (b.min_x + b.max_x) / 2) * scale,
+    y: rect.top + rect.height / 2 - (y - (b.min_y + b.max_y) / 2) * scale,
+  });
+  // Aim at the track with most room around it, as a person would.
+  const gap = (p, tr) => Math.min(...tr.pts.slice(1).map((q, i) => {
+    const o = tr.pts[i];
+    const [dx, dy] = [q[0] - o[0], q[1] - o[1]];
+    const t = Math.max(0, Math.min(1, ((p[0] - o[0]) * dx + (p[1] - o[1]) * dy) / (dx * dx + dy * dy)));
+    return Math.hypot(p[0] - o[0] - t * dx, p[1] - o[1] - t * dy);
+  }));
+  const { point, net } = inspect.traces.flatMap(tr => tr.pts.slice(1).map((q, i) => {
+    const point = [(q[0] + tr.pts[i][0]) / 2, (q[1] + tr.pts[i][1]) / 2];
+    const room = Math.min(
+      ...inspect.traces.filter(o => o !== tr).map(o => gap(point, o)),
+      ...[...inspect.pads, ...inspect.vias].map(p => Math.hypot(p.x_mm - point[0], p.y_mm - point[1]))
+    );
+    return { point, room, net: inspect.nets.find(n => n.id === tr.net_id).name };
+  })).filter(c => c.net !== 'GND').sort((a, c) => c.room - a.room)[0];
+  const touch = (type, ...touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints }, sessionId);
+  const mouse = (type, p, extra) => cdp.send('Input.dispatchMouseEvent', { type, ...p, button: 'left', ...extra }, sessionId);
+  const tapAt = async (p, modifiers = 0) => {
+    if (mobile) {
+      await touch('touchStart', p);
+      await touch('touchEnd');
+    } else {
+      await mouse('mousePressed', p, { buttons: 1, clickCount: 1, modifiers });
+      await mouse('mouseReleased', p, { clickCount: 1, modifiers });
+    }
+  };
+  const drag = async (from, to, modifiers = 0) => {
+    const mid = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+    if (mobile) {
+      await touch('touchStart', from);
+      for (const p of [mid, to]) {
+        await touch('touchMove', p);
+        await frame();
+      }
+      await touch('touchEnd');
+    } else {
+      await mouse('mousePressed', from, { buttons: 1, clickCount: 1, modifiers });
+      for (const p of [mid, to]) await mouse('mouseMoved', p, { buttons: 1, modifiers });
+      await mouse('mouseReleased', to, { clickCount: 1, modifiers });
+    }
+  };
+
+  // Mark is reachable without scrolling the toolbar. Reroute and Clear wait for a marking.
+  const button = await cdp.centre(sessionId, "document.getElementById('mark-btn')");
+  assert.ok(button.x > 0 && button.x < (mobile ? 390 : 1440));
+  assert.equal(await js("document.getElementById('reroute-btn').disabled && document.getElementById('clear-mark-btn').disabled"), true);
+  await press('mark-btn');
+  await tapAt(at(point));
+  const one = await selection();
+  assert.equal(one.kind, 'copper');
+  assert.deepEqual([one.nets, one.vias], [[net], []]);
+  await tapAt(at(point));
+  assert.equal(await selection(), null, 'A second tap takes the track away');
+
+  if (mobile) {
+    // A second finger turns the area into a zoom and marks nothing.
+    const [a, c] = [at([b.min_x + 5, b.min_y + 5]), at([b.max_x - 5, b.max_y - 5])];
+    await touch('touchStart', { id: 1, ...a });
+    await touch('touchMove', { id: 1, x: a.x + 30, y: a.y });
+    await touch('touchStart', { id: 1, x: a.x + 30, y: a.y }, { id: 2, ...c });
+    await touch('touchMove', { id: 1, ...a }, { id: 2, ...c });
+    await touch('touchEnd');
+    assert.equal(await selection(), null);
+    await press('fit-btn');
+  }
+
+  await drag(at([point[0] - 4, point[1] - 4]), at([point[0] + 4, point[1] + 4]));
+  const area = await selection();
+  assert.ok(area.nets.includes(net));
+  await cdp.shot(sessionId, shotDir, `${device}-reroute-1-marked.png`);
+  assert.equal(await js('document.documentElement.scrollWidth > innerWidth'), false);
+  await press('clear-mark-btn');
+  assert.equal(await selection(), null);
+
+  // The Reroute button makes a proposal that touches only the marked net.
+  await tapAt(at(point));
+  const marked = await selection();
+  assert.deepEqual(marked, one, 'Marking an area must not move the view');
+  await press('reroute-btn');
+  await cdp.waitFor(sessionId, 'boardlab.state().proposal && !boardlab.state().busy');
+  const changed = await js('boardlab.state().proposal.diff.changed_nets.map(n => n.name)');
+  assert.deepEqual(changed, [net]);
+  assert.equal(await js('boardlab.state().proposal.drc.error_count'), 0);
+  assert.notDeepEqual((await selection()).tracks, marked.tracks);
+  assert.equal(await js("document.getElementById('proposal-banner').hidden"), false);
+  assert.equal(await js("document.getElementById('mark-btn').getAttribute('aria-pressed')"), 'false');
+  await cdp.shot(sessionId, shotDir, `${device}-reroute-2-proposal.png`);
+  await press('banner-discard-btn');
+  await cdp.waitFor(sessionId, '!boardlab.state().proposal');
+  assert.deepEqual(await selection(), marked, 'Discard gives the marking back');
+
+  // Without Mark, a plain tap makes one track "this" for the chat. Shift works on desktop.
+  await press('clear-mark-btn');
+  if (!mobile) {
+    await drag(at([point[0] - 4, point[1] - 4]), at([point[0] + 4, point[1] + 4]), 8);
+    assert.equal((await selection()).kind, 'copper');
+    await cdp.press(sessionId, 'Escape', 'Escape', 27);
+    assert.equal(await selection(), null);
+  }
+  await press('fit-btn');
+  await tapAt(at(point));
+  assert.equal((await selection()).kind, 'trace');
+  if (callTool) {
+    const seen = await callTool('get_selection');
+    assert.deepEqual([seen.selection.net, seen.selection.track_count], [net, marked.tracks.length]);
+    const made = await callTool('reroute_selection');
+    assert.deepEqual(made.diff.changed_nets.map(n => n.name), [net]);
+    await callTool('discard_proposal');
+  }
+  await js("document.getElementById('chat-input').value = 'Reroute this'; document.getElementById('chat-form').requestSubmit()");
+  await cdp.waitFor(sessionId, 'boardlab.state().proposal && !boardlab.state().busy');
+  const { sha256 } = await js('({ sha256: boardlab.state().proposal.sha256 })');
+  await press('banner-apply-btn');
+  await cdp.waitFor(sessionId, '!boardlab.state().proposal && boardlab.state().cursor === 2');
+  await idle();
+  const hash = async () => js(`(async () => {
+    const s = boardlab.state();
+    const sum = await crypto.subtle.digest('SHA-256', s.history[s.cursor].board.boardBytes);
+    return [...new Uint8Array(sum)].map(x => x.toString(16).padStart(2, '0')).join('');
+  })()`);
+  assert.equal(await hash(), sha256);
+  assert.equal(await js('boardlab.state().history[2].label'), `Rerouted ${net}`);
+  await press('undo-btn');
+  await cdp.waitFor(sessionId, 'boardlab.state().cursor === 1');
+  assert.notEqual(await hash(), sha256);
+  await press('redo-btn');
+  await cdp.waitFor(sessionId, 'boardlab.state().cursor === 2');
+  assert.equal(await hash(), sha256);
+  await cdp.shot(sessionId, shotDir, `${device}-reroute-3-applied.png`);
+  console.log(`  ${device} reroute: ${mobile ? 'touch, pinch' : 'mouse, Shift, Esc'}, area, button, chat, ${callTool ? 'MCP, ' : ''}discard, apply, undo and redo on ${net} passed`);
 }
 
 /** A newer schematic must block routing and fabrication but leave the last PCB available. */
@@ -2111,6 +2267,11 @@ async function main() {
       await sleep(180);
       await cdp.shot(sessionId, shotDir, 'desktop-06-dark-theme.png');
       await cdp.evalJs(sessionId, `document.getElementById('theme-btn').click()`);
+      await checkReroute(cdp, sessionId, shotDir, false, async (name, args = {}) => {
+        const reply = await client.callTool({ name, arguments: args });
+        assert.ok(!reply.isError, reply.content[0].text);
+        return JSON.parse(reply.content[0].text);
+      });
     } finally {
       await client.close();
       await transport.close();
@@ -2228,6 +2389,7 @@ async function main() {
     await checkStalePcb(cdp, mobSession, shotDir, true, profileDir);
     await checkRevisionHistory(cdp, mobSession, shotDir, true);
     await checkExportWarnings(cdp, mobSession, shotDir, true);
+    await checkReroute(cdp, mobSession, shotDir, true);
     await checkWorkspaceLayout(cdp, mobSession, shotDir);
 
     // =========================================================================

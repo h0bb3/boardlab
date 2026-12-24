@@ -380,13 +380,21 @@ export async function inspectBoardWasm(module, { filename, boardBytes, proBytes,
   };
 }
 
+/** Arguments that limit a run to some nets and around some boxes (mm, as in inspect). */
+export function partialRouteArgs({ onlyNets = [], avoid = [] }) {
+  return [
+    ...onlyNets.flatMap(net => ['--only-net', net]),
+    ...avoid.flatMap(box => ['--avoid', box.join(',')]),
+  ];
+}
+
 /**
  * Routes a board in WASM (--deterministic by default since wasm32-wasip1 is single-threaded)
  * and returns the routed output file, inspect JSON, DRC report, timing, and SHA-256 hash.
  */
 export async function routeBoardWasm(
   module,
-  { filename, boardBytes, proBytes, druBytes, maxPasses = 40, seed = 0, verifyDrc = true }
+  { filename, boardBytes, proBytes, druBytes, maxPasses = 40, seed = 0, verifyDrc = true, onlyNets, avoid }
 ) {
   const { safeName, map } = makeInputMap({ filename, boardBytes, proBytes, druBytes });
   const isDsn = /\.dsn$/i.test(safeName);
@@ -412,6 +420,7 @@ export async function routeBoardWasm(
   ];
   if (isDsn) argv.push('--no-board-file');
   if (verifyDrc) argv.push('--verify-drc');
+  argv.push(...partialRouteArgs({ onlyNets, avoid }));
   const res = await runWasi(module, argv, map);
   // Exit code 3 means --verify-drc detected clearance violations, but routed output + drc.json were written.
   if (res.exitCode !== 0 && res.exitCode !== 3) {

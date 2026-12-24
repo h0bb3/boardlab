@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { partialRouteArgs } from '../src/router/wasi.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, '..');
@@ -157,6 +158,7 @@ export async function routeNative(opts) {
       args.push('-j', String(threads), '--max-time', String(maxTimeSecs));
     }
     if (isDsn) args.push('--no-board-file');
+    args.push(...partialRouteArgs(opts));
 
     const timeoutMs = (deterministic ? 60 : maxTimeSecs + 15) * 1000;
     const { exitCode, ms, log } = await runRouterProcess(bin, args, tmpDir, timeoutMs);

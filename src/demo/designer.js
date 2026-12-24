@@ -341,6 +341,38 @@ export function createDesigner({ store, commands }) {
     return res;
   }
 
+  async function stepReroute(text, args = {}) {
+    store.addMessage({ role: 'user', text });
+    const res = await commands.run('reroute_selection', args);
+    if (!res.ok) {
+      store.addMessage({ role: 'designer', text: res.error, tool: 'reroute_selection' });
+      return res;
+    }
+    const r = res.result;
+    store.addMessage({
+      role: 'designer',
+      tool: 'reroute_selection',
+      badge: `Proposal · DRC ${r.drc.error_count} err`,
+      text: `${r.explanation} The new copper is marked on the PCB. Apply the proposal, discard it, or ask for another change.`,
+      trace: { call: 'reroute_selection', args, rerouted: r.rerouted },
+    });
+    return res;
+  }
+
+  // "move this away from the antenna" → what to avoid and, if given, how far
+  function rerouteArgs(q) {
+    const args = /\bshort(er|en|est)?\b/i.test(q) ? { goal: 'shorter' } : {};
+    const avoid = q.match(/\b(?:away from|avoid(?:ing)?|clear of|around)\s+(?:the\s+)?(.+)/i)?.[1];
+    if (avoid) {
+      const refs = new Set((store.active()?.inspect.pads || []).map((p) => p.comp_ref));
+      const named = avoid.split(/[^A-Za-z0-9_]+/).map((w) => w.toUpperCase()).filter((w) => refs.has(w));
+      args.avoid = named.length ? [...new Set(named)] : /\b(antenna|keep-?outs?)\b/i.test(avoid) ? ['keepouts'] : [avoid.replace(/[.!?]+$/, '')];
+      const mm = q.match(/(\d+(?:\.\d+)?)\s*mm\b/i);
+      if (mm) args.margin_mm = Number(mm[1]);
+    }
+    return args;
+  }
+
   async function stepDrc(target = 'active') {
     store.state.demoStep = 6;
     store.addMessage({
@@ -434,6 +466,13 @@ export function createDesigner({ store, commands }) {
     if (!q) return;
     const low = q.toLowerCase();
 
+    const marked = store.state.viewMode === 'pcb' && store.state.selection?.tracks;
+    if (
+      /\bre-?rout(e|ed|ing)\b/.test(low) ||
+      (marked && /\b(shorter|shorten|away from|avoid|rebuild|redo (this|these|it)|route (this|these|it))\b/.test(low))
+    ) {
+      return stepReroute(q, rerouteArgs(q));
+    }
     if (/\bzigbee\b/.test(low) && /\b(want|build|new|start|create|make|dongle)\b/.test(low)) {
       return stepStartZigbee({ usbConnector: /\busb-?a\b/.test(low) ? 'USB-A' : 'USB-C' });
     }
@@ -625,6 +664,7 @@ export function createDesigner({ store, commands }) {
     stepDrcAndApply,
     stepLoad,
     stepRoute,
+    stepReroute,
     stepDrc,
     stepApply,
     stepFab,

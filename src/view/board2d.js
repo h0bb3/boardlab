@@ -6,6 +6,7 @@ import { displayPcbText } from '../doc/explain.js';
 import { boardCaptionParts, drcSelection, issueRings } from './issues.js';
 import { canvasPalette } from '../theme.js';
 import { bindCanvasPointers } from './canvas-pointers.js';
+import { copperIn, copperSelection, trackRun } from '../doc/copper.js';
 
 function padVisible(pad, view, layerCount) {
   if (view.pads === false) return false;
@@ -34,7 +35,7 @@ function tracesByLayer(inspect) {
   return [...(inspect?.traces || [])].sort((a, b) => b.layer - a.layer);
 }
 
-export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} } = {}) {
+export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {}, onMark = () => {} } = {}) {
   const ctx = canvas.getContext('2d');
   let inspect = null;
   let drc = null;
@@ -52,6 +53,8 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     focus_issue: '',
   };
   let selection = null;
+  let marking = false;
+  let markBox = null;
 
   // Camera state in board Y-up mm coordinates
   const cam = { cx: 0, cy: 0, scale: 8, minScale: 0.5, maxScale: 160 };
@@ -391,6 +394,29 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
       g.fill();
     }
 
+    // Marked copper is exactly what "reroute this" lifts, so it stands out from its net.
+    if (active && selection?.tracks) {
+      const shown = selection.tracks.filter(t => layerShown(layerIndex(t.layer), useView));
+      for (const [color, grow, minimum] of [[pal.drill, 5, 8], [pal.mark, 1, 4]]) {
+        g.strokeStyle = color;
+        for (const t of shown) {
+          g.lineWidth = Math.max(minimum, t.width_mm * useCam.scale + grow);
+          g.beginPath();
+          g.moveTo(...proj(...t.from));
+          g.lineTo(...proj(...t.to));
+          g.stroke();
+        }
+      }
+      for (const v of selection.vias) {
+        const [vx, vy] = proj(...v.at);
+        g.beginPath();
+        g.arc(vx, vy, Math.max(7, 0.5 * useCam.scale), 0, Math.PI * 2);
+        g.strokeStyle = pal.mark;
+        g.lineWidth = 4;
+        g.stroke();
+      }
+    }
+
     // 7. Ratsnest airwires
     if (useView.ratsnest !== false && useInspect.ratsnest?.length) {
       g.save();
@@ -495,15 +521,33 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     if (!ctx || canvas.hidden) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     renderToContext(ctx, cssW, cssH);
+    if (markBox) {
+      const [[x0, y0], [x1, y1]] = markBox;
+      ctx.strokeStyle = canvasPalette().mark;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+      ctx.setLineDash([]);
+    }
   }
 
-  function hitTest(sx, sy) {
+  function layerIndex(name) {
+    return inspect.layers.findIndex(l => l.name === name);
+  }
+
+  function layerShown(index, useView = view) {
+    const last = Math.max(1, (inspect.layers || []).length) - 1;
+    if (index === 0) return useView.front !== false;
+    return index !== last || useView.back !== false;
+  }
+
+  function hitTest(sx, sy, { copperOnly = false } = {}) {
     if (!inspect) return null;
     const [bx, by] = toBoard(sx, sy);
     const tolMm = Math.max(0.7, 14 / cam.scale);
 
     // Priority 1: DRC issues
-    if (view.issues !== false && markers.rings.length) {
+    if (!copperOnly && view.issues !== false && markers.rings.length) {
       let best = null;
       for (const iss of markers.rings) {
         const d = Math.hypot(iss.location_mm[0] - bx, iss.location_mm[1] - by);
@@ -523,6 +567,8 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
           label: `Via #${v.id} (${displayPcbText(net) || 'no net'})`,
           net,
           point_mm: [v.x_mm, v.y_mm],
+          tracks: [],
+          vias: [{ net, at: [v.x_mm, v.y_mm] }],
         };
       }
     }
@@ -530,7 +576,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
     // Priority 3: Pads
     const layerCount = Math.max(1, (inspect.layers || []).length);
     let bestPad = null;
-    for (const p of inspect.pads || []) {
+    for (const p of copperOnly ? [] : inspect.pads || []) {
       if (!padVisible(p, view, layerCount)) continue;
       const d = Math.hypot(p.x_mm - bx, p.y_mm - by);
       if (d <= tolMm * 1.1 && (!bestPad || d < bestPad.d)) bestPad = { d, p };
@@ -549,11 +595,10 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
       };
     }
 
-    // Priority 4: Traces (skip hidden layers)
+    // Priority 4: The nearest trace on a visible layer
+    let bestTrace = null;
     for (const tr of inspect.traces || []) {
-      if (!tr.pts || tr.pts.length < 2) continue;
-      if (tr.layer === 0 && view.front === false) continue;
-      if (tr.layer === layerCount - 1 && layerCount > 1 && view.back === false) continue;
+      if (!tr.pts || tr.pts.length < 2 || !layerShown(tr.layer)) continue;
       for (let i = 0; i + 1 < tr.pts.length; i++) {
         const [x1, y1] = tr.pts[i];
         const [x2, y2] = tr.pts[i + 1];
@@ -562,19 +607,25 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
         const l2 = dx * dx + dy * dy;
         const t = l2 > 1e-8 ? Math.max(0, Math.min(1, ((bx - x1) * dx + (by - y1) * dy) / l2)) : 0;
         const d = Math.hypot(bx - (x1 + t * dx), by - (y1 + t * dy));
-        if (d <= Math.max(tolMm * 0.7, (tr.width_mm || 0.25) * 1.5)) {
-          const net = netNameById.get(tr.net_id) || '';
-          const lname = inspect.layers?.[tr.layer]?.name || `L${tr.layer}`;
-          return {
-            kind: 'trace',
-            id: tr.id,
-            net,
-            layer: lname,
-            label: `Trace #${tr.id} (${lname}${net ? ` · ${displayPcbText(net)}` : ''})`,
-            point_mm: [Number(bx.toFixed(2)), Number(by.toFixed(2))],
-          };
+        if (d <= Math.max(tolMm * 0.7, (tr.width_mm || 0.25) * 1.5) && (!bestTrace || d < bestTrace.d)) {
+          bestTrace = { d, tr, i };
         }
       }
+    }
+    if (bestTrace) {
+      const { tr, i } = bestTrace;
+      const net = netNameById.get(tr.net_id) || '';
+      const lname = inspect.layers?.[tr.layer]?.name || `L${tr.layer}`;
+      return {
+        kind: 'trace',
+        id: tr.id,
+        net,
+        layer: lname,
+        label: `Trace #${tr.id} (${lname}${net ? ` · ${displayPcbText(net)}` : ''})`,
+        point_mm: [Number(bx.toFixed(2)), Number(by.toFixed(2))],
+        tracks: trackRun(inspect, tr, i),
+        vias: [],
+      };
     }
 
     return null;
@@ -592,8 +643,22 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
       cam.cy += dy / cam.scale;
       draw();
     },
-    tap(sx, sy) {
-      onSelect(hitTest(sx, sy));
+    tap(sx, sy, e) {
+      if (!marking && !e.shiftKey) return onSelect(hitTest(sx, sy));
+      const hit = hitTest(sx, sy, { copperOnly: true });
+      if (hit) onMark(hit, { toggle: true });
+    },
+    wantsBox: e => !!inspect && (marking || e.shiftKey),
+    box(from, to, done) {
+      markBox = done || !to ? null : [from, to];
+      if (done && to) {
+        const [a, b] = [toBoard(...from), toBoard(...to)];
+        const area = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+        const layers = inspect.layers.filter((_, i) => layerShown(i)).map(l => l.name);
+        const found = copperIn(inspect, area, { layers });
+        if (copperSelection(found)) onMark(found);
+      }
+      draw();
     },
   });
 
@@ -647,6 +712,9 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {} 
 
   return {
     setData,
+    setMarking(on) {
+      marking = on;
+    },
     draw,
     fit,
     focusPoint,

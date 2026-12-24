@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Marked copper: only the marking may move, in the browser's commands and in headless MCP.
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { createCommands } from '../../src/api/commands.js';
+import { createDesigner } from '../../src/demo/designer.js';
+import { copperIn, copperSelection, mergeCopper, ripUp, selectionForAgent, trackRun } from '../../src/doc/copper.js';
+import { createStore } from '../../src/doc/state.js';
+import { routeBoardWasm } from '../../src/router/wasi.js';
+import { createHeadlessSession } from '../mcp-headless.js';
+import { inspectNative, loadDemoFiles, REPO_ROOT, routeNative } from '../native-router.js';
+
+const text = bytes => new TextDecoder().decode(bytes);
+
+const pcb = `(kicad_pcb (net 0 "") (net 1 "A \\"1\\"") (net 2 "B")
+  (footprint "X" (fp_text user "(segment" (at 0 0)) (pad "1" smd rect (at 0 0) (net 1 "A \\"1\\"")))
+  (segment (start 0 -1) (end 5 -1) (width 0.2) (layer "F.Cu") (net 1) (uuid "s1"))
+  (segment (start 5 -1) (end 5 -4) (width 0.2) (layer "F.Cu") (net 1) (uuid "s2"))
+  (segment (start 0 -1) (end 5 -1) (width 0.2) (layer "F.Cu") (net 2) (uuid "s3"))
+  (segment (start 5 -4) (end 9 -4) (width 0.2) (locked yes) (layer F.Cu) (net 1) (tstamp s4))
+  (via (at 9 -4) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1) (uuid "v1"))
+)`;
+const track = (from, to, net = 'A "1"') => ({ net, layer: 'F.Cu', width_mm: 0.2, from, to });
+
+test('Lifting copper removes only the marked tracks and vias, by net and place', () => {
+  const marked = copperSelection({
+    tracks: [track([5, 1], [0, 1]), track([5, 4], [9, 4])],
+    vias: [{ net: 'A "1"', at: [9, 4] }],
+  });
+  const { text: left, removed } = ripUp(pcb, marked);
+  assert.deepEqual(removed, { tracks: 1, vias: 1, locked: 1 });
+  const expected = pcb.split('\n').filter(l => !/"s1"|"v1"/.test(l)).join('\n').replaceAll(/\s+/g, ' ');
+  assert.equal(left.replaceAll(/\s+/g, ' '), expected);
+  assert.equal(ripUp(pcb, copperSelection({ tracks: [track([0, 1], [5, 2])], vias: [] })).text, pcb);
+});
+
+test('A tapped track runs to the nearest pad, via or junction, and marks add up or toggle', () => {
+  const inspect = {
+    layers: [{ name: 'F.Cu' }, { name: 'B.Cu' }],
+    nets: [{ id: 1, name: 'A' }],
+    pads: [{ net_id: 1, layers: [0], x_mm: 0, y_mm: 0, shape: { kind: 'rect', lx: -1, ly: -1, rx: 1, uy: 1 } }],
+    vias: [{ net_id: 1, x_mm: 20, y_mm: 5 }],
+    traces: [
+      { net_id: 1, layer: 0, width_mm: 0.2, pts: [[0.5, 0], [5, 0], [10, 5]] },
+      { net_id: 1, layer: 0, width_mm: 0.2, pts: [[10, 5], [20, 5]] },
+      { net_id: 1, layer: 0, width_mm: 0.2, pts: [[20, 5], [30, 5]] },
+      { net_id: 1, layer: 0, width_mm: 0.2, pts: [[30, 5], [40, 5]] },
+      { net_id: 1, layer: 0, width_mm: 0.2, pts: [[30, 5], [30, 9]] },
+      { net_id: 1, layer: 0, width_mm: 0.2, pts: [[0.5, 0], [0, 9]] },
+    ],
+  };
+  const ends = run => run.flatMap(t => [t.from, t.to]).map(String).sort();
+  assert.deepEqual(ends(trackRun(inspect, inspect.traces[1], 0)),
+    [[0.5, 0], [5, 0], [5, 0], [10, 5], [10, 5], [20, 5]].map(String).sort());
+  assert.deepEqual(ends(trackRun(inspect, inspect.traces[2], 0)), ['20,5', '30,5']);
+
+  // A segment can cross the area without an end in it. Hidden layers stay out.
+  const area = copperIn(inspect, [24, 4, 26, 6]);
+  assert.deepEqual(area.tracks.map(t => t.from), [[20, 5]]);
+  assert.equal(copperSelection(copperIn(inspect, [24, 4, 26, 6], { layers: ['B.Cu'] })), null);
+  const one = mergeCopper(null, area, { toggle: true });
+  const two = mergeCopper(one, copperIn(inspect, [19, 4, 21, 6]));
+  assert.deepEqual([two.tracks.length, two.vias.length, two.length_mm], [2, 1, 20]);
+  assert.equal(two.label, 'Marked 2 tracks (20 mm), 1 via · A');
+  assert.equal(mergeCopper(two, area, { toggle: true }).tracks.length, 1);
+  assert.equal(mergeCopper(one, area, { toggle: true }), null);
+
+  const many = copperSelection({ tracks: Array.from({ length: 99 }, (_, i) => track([i, 0], [i, 1])), vias: [] });
+  const sent = selectionForAgent(many);
+  assert.deepEqual([sent.tracks.length, sent.track_count, sent.via_count], [40, 99, 0]);
+});
+
+function browser() {
+  const store = createStore();
+  const commands = createCommands({
+    store,
+    routerClient: { inspect: inspectNative, routeWasm: opts => routeNative({ ...opts, deterministic: true }) },
+    board2d: { setData() {}, fit() {}, focusPoint() {} },
+  });
+  const call = async (name, args) => {
+    const reply = await commands.run(name, args);
+    assert.ok(reply.ok, reply.error);
+    return reply.result;
+  };
+  const open = async demo => {
+    const { filename, boardBytes, proBytes } = loadDemoFiles(demo);
+    return call('load_board', { filename, content: text(boardBytes), pro_content: proBytes && text(proBytes) });
+  };
+  return { store, commands, call, open };
+}
+
+test('Browser: marked copper becomes a proposal, everything else stays, with discard, apply, undo and redo', async () => {
+  const { store, commands, call, open } = browser();
+  await open('pic_programmer');
+  assert.match((await commands.run('reroute_selection')).error, /No tracks or vias are marked/);
+  await call('route_board', { apply: true });
+  const before = store.current();
+  const net = 'Net-(D6-A)';
+  const marked = copperSelection(copperIn(before.inspect, null, { nets: [net] }));
+  store.setSelection(marked);
+  assert.equal((await call('get_selection')).selection.kind, 'copper');
+  assert.equal((await call('get_board_state')).selection.track_count, marked.tracks.length);
+
+  const r = await call('reroute_selection');
+  assert.equal(r.applied, false);
+  assert.deepEqual(r.rerouted.nets, [net]);
+  assert.deepEqual(r.diff.changed_nets.map(n => n.name), [net]);
+  assert.equal(r.drc.error_count, 0);
+  assert.equal(r.diff.open_after, 0);
+  assert.equal(store.current().boardBytes, before.boardBytes);
+  const kept = ripUp(text(before.boardBytes), marked);
+  assert.equal(kept.removed.tracks, marked.tracks.length);
+  assert.ok(text(store.state.proposal.boardBytes).startsWith(kept.text.trimEnd().slice(0, -1).trimEnd()));
+
+  // The new path is "this" on the proposal. Discarding gives the old marking back.
+  assert.equal(store.state.selection.kind, 'copper');
+  assert.notDeepEqual(store.state.selection.tracks, marked.tracks);
+  await call('discard_proposal');
+  assert.deepEqual(store.state.selection, marked);
+
+  await call('reroute_selection');
+  const first = store.state.proposal;
+  const again = await commands.run('reroute_selection');
+  if (again.ok) assert.notEqual(store.state.proposal.sha256, first.sha256);
+  else assert.equal(store.state.proposal, first);
+  assert.deepEqual(store.state.proposal.marking, marked);
+
+  const applied = await call('apply_proposal', { base_revision: 2 });
+  assert.equal(applied.revision, 3);
+  assert.equal(store.currentRev().label, `Rerouted ${net}`);
+  assert.equal(store.state.selection, null);
+  const after = store.current().boardBytes;
+  assert.equal((await call('undo')).revision, 2);
+  assert.equal(store.current().boardBytes, before.boardBytes);
+  assert.equal((await call('redo')).revision, 3);
+  assert.equal(store.current().boardBytes, after);
+});
+
+test('Browser: "shorter" never lengthens, "avoid" keeps its distance, failures change nothing', async () => {
+  const { store, commands, call } = browser();
+  await call('load_project', { preset: 'zigbee_dongle' });
+  await call('compile_to_pcb');
+  await call('route_board', { apply: true });
+  const { inspect } = store.current();
+  let shorter = 0;
+  for (const net of ['GND', '3V3', 'VBUS', 'UART_HOST_TX']) {
+    const reply = await commands.run('reroute_selection', { nets: [net], goal: 'shorter' });
+    if (reply.ok) {
+      shorter++;
+      assert.ok(reply.result.rerouted.length_after_mm < reply.result.rerouted.length_before_mm);
+      await call('discard_proposal');
+    } else {
+      assert.match(reply.error, /nothing shorter.*board is unchanged/i);
+      assert.equal(store.state.proposal, null);
+    }
+  }
+  assert.ok(shorter > 0);
+
+  // Pick a track in open space and send the net around it.
+  const [t] = copperIn(inspect, null, { nets: ['3V3'] }).tracks
+    .sort((a, b) => Math.hypot(b.to[0] - b.from[0], b.to[1] - b.from[1]) - Math.hypot(a.to[0] - a.from[0], a.to[1] - a.from[1]));
+  const x = (t.from[0] + t.to[0]) / 2;
+  const y = (t.from[1] + t.to[1]) / 2;
+  const box = [x - 0.1, y - 0.1, x + 0.1, y + 0.1];
+  const moved = await call('reroute_selection', { nets: ['3V3'], avoid_area_mm: box, margin_mm: 0.5 });
+  const m = moved.rerouted.margin_mm;
+  assert.deepEqual(copperIn(store.state.proposal.inspect, [box[0] - m, box[1] - m, box[2] + m, box[3] + m], { nets: ['3V3'] }).tracks, []);
+  assert.equal(store.state.proposal.inspect.stats.keepouts, inspect.stats.keepouts);
+  assert.equal(moved.drc.error_count, 0);
+  await call('discard_proposal');
+
+  for (const [args, error] of [
+    [{ nets: ['NOPE'] }, /not on this PCB/],
+    [{ nets: ['3V3'], avoid: ['U99'] }, /not a component/],
+    [{ area_mm: [5, 5, 1, 1] }, /area_mm must be/],
+    [{ area_mm: [-9, -9, -8, -8] }, /No tracks or vias there/],
+    [{ nets: ['3V3'], margin_mm: -1 }, /margin_mm/],
+  ]) {
+    assert.match((await commands.run('reroute_selection', args)).error, error);
+  }
+  assert.equal(store.state.proposal, null);
+
+  // An outdated PCB cannot be rerouted, as with route_board.
+  await call('set_requirement', { key: 'usb_connector', value: 'USB-A' });
+  assert.match((await commands.run('reroute_selection', { nets: ['3V3'] })).error, /compile/i);
+});
+
+test('Designer chat turns plain requests about the marking into reroute_selection', async () => {
+  const { store, commands, call } = browser();
+  await call('load_project', { preset: 'zigbee_dongle' });
+  await call('compile_to_pcb');
+  await call('route_board', { apply: true });
+  const calls = [];
+  const designer = createDesigner({
+    store,
+    commands: { run: async (name, args) => (calls.push([name, args]), { ok: false, error: 'stop' }) },
+  });
+  store.setSelection(copperSelection(copperIn(store.current().inspect, null, { nets: ['3V3'] })));
+  for (const [prompt, args] of [
+    ['reroute this', {}],
+    ['make this shorter', { goal: 'shorter' }],
+    ['Move this away from the antenna.', { avoid: ['keepouts'] }],
+    ['move this 2.5 mm away from U3', { avoid: ['U3'], margin_mm: 2.5 }],
+    ['route this again', {}],
+  ]) {
+    calls.length = 0;
+    await designer.handleUserPrompt(prompt);
+    assert.deepEqual(calls, [['reroute_selection', args]], prompt);
+  }
+  store.setSelection(null);
+  calls.length = 0;
+  await designer.handleUserPrompt('route');
+  assert.equal(calls[0][0], 'route_board');
+});
+
+test('Headless: reroutes chosen nets or an area, and refuses Specctra boards', async () => {
+  const session = createHeadlessSession();
+  const run = (name, args) => session.runTool(name, args);
+  const call = async (name, args) => {
+    const reply = await run(name, args);
+    assert.notEqual(reply.isError, true, reply.content[0].text);
+    return JSON.parse(reply.content[0].text);
+  };
+  await call('load_board', { demo: 'sonde_xilinx' });
+  await call('route_board', { apply: true });
+  const routed = (await call('get_board_state')).board;
+  const r = await call('reroute_selection', { nets: ['/TMS-PROG'] });
+  assert.deepEqual(r.diff.changed_nets.map(n => n.name), ['/TMS-PROG']);
+  await call('apply_proposal', { base_revision: 2 });
+  assert.match((await call('get_board_state')).label, /^Rerouted /);
+  const b = routed.bounds_mm;
+  const half = await call('reroute_selection', { area_mm: [b.min_x, b.min_y, (b.min_x + b.max_x) / 2, b.max_y] });
+  assert.ok(half.rerouted.nets.length > 5);
+  assert.equal(half.drc.error_count, 0);
+  await call('undo');
+  assert.equal((await call('get_board_state')).pending_proposal, null);
+
+  await call('load_board', { demo: 'sonde_xilinx-dsn' });
+  await call('route_board', { apply: true });
+  assert.match((await run('reroute_selection', { nets: ['VCC'] })).content[0].text, /Only KiCad boards/);
+});
+
+test('--only-net and --avoid give the same bytes in WASM, and touch no other net', async () => {
+  const board = loadDemoFiles('sonde_xilinx');
+  const options = { onlyNets: ['VCC', '/TMS-PROG'], avoid: [[90, -90, 92, -88]], deterministic: true };
+  const native = await routeNative({ ...board, ...options });
+  const mod = await WebAssembly.compile(fs.readFileSync(path.join(REPO_ROOT, 'assets', 'router', 'freerouting-rs.wasm')));
+  const wasm = await routeBoardWasm(mod, { ...board, ...options });
+  assert.equal(wasm.sha256, native.sha256);
+  const routed = native.inspect.nets.filter(n => n.trace_count).map(n => n.name).sort();
+  assert.deepEqual(routed, ['/TMS-PROG', 'VCC']);
+  assert.equal(native.inspect.stats.keepouts, (await inspectNative(board)).inspect.stats.keepouts);
+  await assert.rejects(routeNative({ ...board, avoid: [['x', 0, 1, 1]] }), /--avoid needs/);
+});

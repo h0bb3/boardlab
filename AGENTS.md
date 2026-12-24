@@ -187,6 +187,18 @@ non-obvious facts here in the same commit as the work.
   The guided UART fix already highlights `UART_HOST_TX` before compilation.
   Reveal the highlighted row inside the list on first opening Route and on
   highlight changes. Leave manual scrolling alone on other store updates.
+- **Marked copper (`src/doc/copper.js`, `src/doc/reroute.js`)** is a selection
+  with `tracks` and `vias`, whether it came from a tap (`trace`, `via`) or from
+  Mark, Shift or an area (`copper`). `reroute_selection` lifts exactly those
+  forms out of the `.kicad_pcb` text and runs the router on the rest. The loader
+  fixes all copper it reads, so nothing else can move. Match by net, layer and
+  end points, never by inspect ID: IDs and the way polylines split change when a
+  board is read again. For the same reason, inspect the base board anew before
+  comparing nets. Tracks locked in KiCad stay.
+  `--only-net` drops copper the router added to other open nets, and `--avoid`
+  blocks an area during the run only. A new path is "this" on the proposal, and
+  Discard restores the old marking. A `.dsn` cannot be rerouted in part, since
+  its copper is in the `.ses` file.
 - **Local WASM only on the hosted site (no server-side routing on `vibedit.app`):**
   Owner decision (2026-12-22): do **not** offer server-side routing on
   `vibedit.app` so routing workloads cannot saturate the small host server.
@@ -297,8 +309,8 @@ non-obvious facts here in the same commit as the work.
   Gerber RS-274X and Excellon `.drl` exports use standard Y-up millimetres;
   the 2D canvas negates Y for KiCad-style top-down visual orientation.
 - Extensions added in BoardLab (`inspect.rs`, `drc.rs`, `fab.rs`) are
-  opt-in CLI flags (`--inspect`, `--drc-json`, `--drc-only`, `--export-fab`)
-  and never change default routing output.
+  opt-in CLI flags (`--inspect`, `--drc-json`, `--drc-only`, `--export-fab`,
+  `--only-net`, `--avoid`) and never change default routing output.
 
 ## Testing and CI
 

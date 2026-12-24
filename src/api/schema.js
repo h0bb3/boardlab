@@ -66,6 +66,7 @@ export const INSTRUCTIONS =
   'Use search_parts (read-only LCSC/JLCPCB catalog — never places orders) and bind_part to bind real part numbers, footprints, stock snapshots, and price breaks, and estimate_cost to compute BOM + bare PCB estimates. ' +
   'Edit the schematic with add_symbol, connect_pins, and set_no_connect, then run check_schematic (ERC) to verify zero output conflicts (TX<->TX), undriven inputs (RX<->RX), missing power, voltage mismatches, or symbol-to-footprint pin-map errors. ' +
   'Once ERC passes, call compile_to_pcb to generate a real KiCad 9 .kicad_pcb + .kicad_pro (including RF antenna keepout zones), then route_board, inspect_diff, run_drc, apply_proposal, and export_files. ' +
+  'The user can mark tracks, vias, or an area on the PCB. For "reroute this", "make this shorter", or "move this away from the antenna" use reroute_selection, which replaces only the marked copper and leaves the rest of the board as it is. Never answer such a request with route_board. ' +
   'Every built-in ERC and DRC report explicitly lists unsupported checks — always surface those limits honestly before manufacturing. ' +
   'When the user says "this" or "here", call get_selection first; use preview_board (with view_mode "blocks", "schematic", "pcb", or "active") to inspect any view visually as a PNG. ' +
   'All requirement, part, schematic, compilation, and routing edits are undoable revisions (undo, redo). Never initiate real component or PCB purchases or transmit private boards off-device without explicit user consent.';
@@ -267,7 +268,7 @@ export const TOOLS = [
   ),
   tool(
     'get_selection',
-    'What the user selected in the 2D viewer (block, schematic symbol/net/ERC issue, or PCB component/pad/net/trace/via/DRC issue) with coordinates and active view mode. Call this when the user refers to "this", "here", or "that".'
+    'What the user selected in the 2D viewer (block, schematic symbol/net/ERC issue, or PCB component/pad/net/trace/via/marked copper/DRC issue) with coordinates and active view mode. A trace, via, or marking (kind "copper") lists the exact tracks and vias that reroute_selection replaces, at most 40 of each, with track_count and via_count. Call this when the user refers to "this", "here", or "that".'
   ),
   tool(
     'load_board',
@@ -299,6 +300,38 @@ export const TOOLS = [
       }),
       apply: bool('If true, apply the routed result immediately as a new revision instead of keeping it as a pending proposal (default false).'),
       server_consent: bool('Explicit consent hint for server routing; in live browser-tab mode the user must check the consent box in the Route tab UI (MCP arguments cannot override local UI consent).'),
+    }
+  ),
+  tool(
+    'reroute_selection',
+    'Rips up only the marked tracks and vias and routes them again around everything else, which stays exactly in place. By default it takes what the user marked on the PCB (see get_selection). Pass nets and/or area_mm to choose copper yourself. Marking on a pending proposal changes that proposal further. Creates a proposal like route_board, with DRC. Fails without changing anything if the router finds nothing better.',
+    {
+      goal: str('"reroute" (default) for another path, or "shorter" to accept only a shorter one.', { enum: ['reroute', 'shorter'] }),
+      avoid: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'What the new copper must stay away from: component references such as "U3", or "keepouts" for the keepout areas, e.g. an RF antenna.',
+      },
+      avoid_area_mm: {
+        type: 'array',
+        items: { type: 'number' },
+        minItems: 4,
+        maxItems: 4,
+        description: 'An area to stay away from: [min_x, min_y, max_x, max_y] in PCB millimetres (Y up).',
+      },
+      margin_mm: num('Distance to keep from avoid and avoid_area_mm (default 1). Reduced if there is no room, and the result says so.', { minimum: 0 }),
+      nets: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Reroute the copper of these nets instead of the marking.',
+      },
+      area_mm: {
+        type: 'array',
+        items: { type: 'number' },
+        minItems: 4,
+        maxItems: 4,
+        description: 'Reroute tracks and vias touching this area instead of the marking: [min_x, min_y, max_x, max_y] in PCB millimetres (Y up). Combine with nets to narrow it.',
+      },
     }
   ),
   tool(

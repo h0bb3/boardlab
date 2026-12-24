@@ -89,7 +89,7 @@ export function createRouterClient({
     return callWorker('inspect', { filename, boardBytes, proBytes, druBytes });
   }
 
-  async function routeWasm({ filename, boardBytes, proBytes, druBytes, maxPasses = 40, seed = 0, verifyDrc = true }) {
+  async function routeWasm({ filename, boardBytes, proBytes, druBytes, maxPasses = 40, seed = 0, verifyDrc = true, onlyNets, avoid }) {
     const res = await callWorker('route', {
       filename,
       boardBytes,
@@ -98,6 +98,8 @@ export function createRouterClient({
       maxPasses,
       seed,
       verifyDrc,
+      onlyNets,
+      avoid,
     });
     return { ...res, engine: 'wasm', deterministic: true };
   }

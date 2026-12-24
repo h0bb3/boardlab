@@ -37,6 +37,11 @@ and RS-274X Gerber + Excellon drill export.
   `wasm32-wasip1` and executed in a Web Worker with an in-memory WASI Preview 1
   harness. Produces byte-identical results to native `--deterministic` runs,
   with optional local multi-threaded native server fallback when self-hosted.
+- **Reroute only what you mark:** Tap a track or via on the PCB, or use **Mark**
+  (or hold Shift) to pick several or drag an area. Then press **Reroute**, or
+  tell the Designer or your MCP agent "reroute this", "make this shorter", or
+  "move this away from the antenna". Everything else stays in place, and the
+  result is a proposal with DRC to review, apply, and undo.
 - **Honest chat modes & optional in-browser AI (`src/ai/`):**
   - Without an AI connected, the Designer panel clearly shows **Demo · local
     commands** (local keyword shortcuts and guided demo steps) with one-click
@@ -59,7 +64,7 @@ and RS-274X Gerber + Excellon drill export.
     `set_requirement`, `add_block`, `search_parts`, `bind_part`, `add_symbol`,
     `connect_pins`, `set_no_connect`, `check_schematic`, `compile_to_pcb`,
     `estimate_cost`, `get_board_state`, `get_selection`, `load_board`,
-    `route_board`, `inspect_diff`, `apply_proposal`, `discard_proposal`,
+    `route_board`, `reroute_selection`, `inspect_diff`, `apply_proposal`, `discard_proposal`,
     `run_drc`, `explain_issue`, `set_view`, `preview_board`, `export_files`,
     `undo`, `redo`, plus `boardlab_status`.
 

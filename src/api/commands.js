@@ -12,6 +12,8 @@ import {
   fmtVias,
   inspectDiff,
 } from '../doc/explain.js';
+import { selectionForAgent } from '../doc/copper.js';
+import { markedCopper, rerouteCopper } from '../doc/reroute.js';
 import { requirementLabel } from '../doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../eda/erc.js';
 import { estimateProjectCost, searchParts } from '../eda/library.js';
@@ -118,7 +120,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         project_active: !!proj,
         project_name: proj?.meta?.name ?? null,
         pending_proposal: null,
-        selection: s.selection,
+        selection: selectionForAgent(s.selection),
         view: s.view,
         summary: proj
           ? `Project "${proj.meta.name}" is open in ${s.viewMode} view (not compiled to PCB yet).`
@@ -152,7 +154,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
             },
           }
         : null,
-      selection: s.selection,
+      selection: selectionForAgent(s.selection),
       view: s.view,
       summary: explainBoardSummary(cur.inspect),
       available_demos: DEMO_BOARDS.map((d) => ({ id: d.id, label: d.label, format: d.format })),
@@ -412,7 +414,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       return {
         mode: 'browser-tab',
         view_mode: store.state.viewMode,
-        selection: store.state.selection,
+        selection: selectionForAgent(store.state.selection),
         view: store.state.view,
       };
     }
@@ -562,6 +564,48 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
           },
           explanation: explainRoutingDiff(diff, { engine: res.engine, ms: res.ms }),
           next_step: `Review the proposal in the 2D viewer, then commit with apply_proposal({ base_revision: ${cur.revision} }).`,
+        };
+      } finally {
+        store.setBusy(false);
+      }
+    }
+
+    if (name === 'reroute_selection') {
+      const cur = store.current();
+      if (!cur) throw new Error('No PCB is loaded or compiled yet. Call compile_to_pcb or load_board first.');
+      requireCurrentPcb(store.currentProject());
+      // The user marks what they see, which is the proposal while one is pending.
+      const { proposal, selection } = store.state;
+      const board = proposal ?? cur;
+      const marked = markedCopper(board.inspect, a, selection);
+      store.setBusy(true, 'Rerouting marked copper…');
+      try {
+        const out = await rerouteCopper({
+          board,
+          approved: cur,
+          marked,
+          args: a,
+          router: { inspect: routerClient.inspect, route: routerClient.routeWasm },
+        });
+        store.setViewMode('pcb');
+        store.setProposal({ ...out.proposal, marking: proposal ? proposal.marking : marked }, out.selection);
+        syncCanvases();
+        return {
+          applied: false,
+          proposal_ready: true,
+          base_revision: cur.revision,
+          rerouted: out.rerouted,
+          ms: Math.round(out.proposal.ms),
+          sha256: out.proposal.sha256,
+          diff: { ...out.proposal.diff, changed_nets: out.proposal.diff.changed_nets.slice(0, 30) },
+          drc: {
+            passed: out.proposal.drc.passed,
+            error_count: out.proposal.drc.error_count,
+            warning_count: out.proposal.drc.warning_count,
+            unconnected_count: out.proposal.drc.unconnected_count,
+          },
+          explanation: out.explanation,
+          next_step: `The new copper is marked in the 2D viewer. Commit with apply_proposal({ base_revision: ${cur.revision} }), or call reroute_selection again to change it further.`,
         };
       } finally {
         store.setBusy(false);
