@@ -1189,6 +1189,7 @@ function renderAll() {
       : 'Fix schematic errors in Checks to recompile.';
   }
   for (const button of compileButtons) button.disabled = s.busy || !canCompile;
+  for (const id of ['banner-apply-btn', 'card-apply-btn', 'banner-discard-btn', 'card-discard-btn']) $(id).disabled = s.busy;
   $('reroute-btn').disabled = s.busy || pcbStale || !s.selection?.tracks;
   $('clear-mark-btn').disabled = !s.selection?.tracks;
 
@@ -1983,13 +1984,14 @@ $('run-route-btn').addEventListener('click', async () => {
 const doApply = async () => {
   const rev = store.currentRev();
   if (!rev || !store.state.proposal) return;
-  const res = await commands.run('apply_proposal', { base_revision: rev.revision });
+  const { sha256 } = store.state.proposal;
+  const res = await commands.run('apply_proposal', { base_revision: rev.revision, sha256 });
   if (res.ok) showToast(`Applied Revision ${res.result.revision}`);
   else showToast(res.error);
 };
 const doDiscard = async () => {
-  await commands.run('discard_proposal', {});
-  showToast('Proposal discarded');
+  const res = await commands.run('discard_proposal', { sha256: store.state.proposal?.sha256 });
+  showToast(res.ok ? 'Proposal discarded' : res.error);
 };
 
 $('banner-apply-btn').addEventListener('click', doApply);

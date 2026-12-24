@@ -348,12 +348,14 @@ export const TOOLS = [
       base_revision: int('Current board revision number that the proposal was built from (from get_board_state or route_board).', {
         minimum: 1,
       }),
+      sha256: str('The sha256 of the proposal you reviewed. If given, a proposal that has been replaced since then is refused.'),
     },
     ['base_revision']
   ),
   tool(
     'discard_proposal',
-    'Discards the pending routing proposal without changing the board.'
+    'Discards the pending routing proposal without changing the board.',
+    { sha256: str('The sha256 of the proposal to discard. If given, a newer proposal is kept.') }
   ),
   tool(
     'run_drc',

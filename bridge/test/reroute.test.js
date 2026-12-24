@@ -30,11 +30,21 @@ test('Lifting copper removes only the marked tracks and vias, by net and place',
     tracks: [track([5, 1], [0, 1]), track([5, 4], [9, 4])],
     vias: [{ net: 'A "1"', at: [9, 4] }],
   });
-  const { text: left, removed } = ripUp(pcb, marked);
+  const { text: left, removed, missing } = ripUp(pcb, marked);
+  assert.equal(missing, 0);
   assert.deepEqual(removed, { tracks: 1, vias: 1, locked: 1 });
   const expected = pcb.split('\n').filter(l => !/"s1"|"v1"/.test(l)).join('\n').replaceAll(/\s+/g, ' ');
   assert.equal(left.replaceAll(/\s+/g, ' '), expected);
-  assert.equal(ripUp(pcb, copperSelection({ tracks: [track([0, 1], [5, 2])], vias: [] })).text, pcb);
+  const gone = ripUp(pcb, copperSelection({ tracks: [track([0, 1], [5, 2])], vias: [] }));
+  assert.deepEqual([gone.text, gone.missing], [pcb, 1]);
+
+  // The router rounds half a unit away from zero, also below the axis.
+  const half = pcb.replaceAll('5 -1', '5 1.00005');
+  assert.equal(ripUp(half, copperSelection({ tracks: [track([5, -1.0001], [0, 1])], vias: [] })).removed.tracks, 1);
+  for (const form of ['(arc (start 0 0) (mid 1 1) (end 2 0) (width 0.2) (layer "F.Cu") (net 2))',
+    '(via blind (at 1 1) (size 0.6) (drill 0.3) (layers "F.Cu" "In1.Cu") (net 2))']) {
+    assert.throws(() => ripUp(pcb.replace(/\)$/, `${form})`), marked), /cannot be rerouted in part/);
+  }
 });
 
 test('A tapped track runs to the nearest pad, via or junction, and marks add up or toggle', () => {
@@ -115,6 +125,9 @@ test('Browser: marked copper becomes a proposal, everything else stays, with dis
   assert.equal(kept.removed.tracks, marked.tracks.length);
   assert.ok(text(store.state.proposal.boardBytes).startsWith(kept.text.trimEnd().slice(0, -1).trimEnd()));
 
+  const uuids = text(store.state.proposal.boardBytes).match(/(?<=\(uuid ")[^"]+/g);
+  assert.equal(new Set(uuids).size, uuids.length, 'Rerouted copper must not reuse a UUID');
+
   // The new path is "this" on the proposal. Discarding gives the old marking back.
   assert.equal(store.state.selection.kind, 'copper');
   assert.notDeepEqual(store.state.selection.tracks, marked.tracks);
@@ -128,7 +141,37 @@ test('Browser: marked copper becomes a proposal, everything else stays, with dis
   else assert.equal(store.state.proposal, first);
   assert.deepEqual(store.state.proposal.marking, marked);
 
-  const applied = await call('apply_proposal', { base_revision: 2 });
+  // A ground track the router would leave to the pour is not deleted, and the answer says why.
+  await call('discard_proposal');
+  const [stub] = copperIn(before.inspect, null, { nets: ['GND'] }).tracks
+    .filter(t => Math.abs(Math.hypot(t.to[0] - t.from[0], t.to[1] - t.from[1]) - 2.54) < 0.01);
+  store.setSelection(copperSelection({ tracks: [stub], vias: [] }));
+  assert.match((await commands.run('reroute_selection')).error, /copper pour and adds no new track/);
+  store.setSelection(marked);
+  await call('reroute_selection');
+
+  // Apply and Discard wait behind a reroute, and must not act on what it made.
+  await call('discard_proposal');
+  store.setSelection({ kind: 'net', net: 'GND', label: 'GND' });
+  await call('reroute_selection', { nets: [net] });
+  await call('discard_proposal');
+  assert.equal(store.state.selection.net, 'GND', 'Discard gives back what was selected, not what the call named');
+  store.setSelection(marked);
+  await call('reroute_selection');
+  const { sha256 } = store.state.proposal;
+  const [other, late, lateDiscard] = await Promise.all([
+    commands.run('reroute_selection', { nets: ['Net-(D4-A)'] }),
+    commands.run('apply_proposal', { base_revision: 2, sha256 }),
+    commands.run('discard_proposal', { sha256 }),
+  ]);
+  assert.ok(other.ok, other.error);
+  assert.match(late.error, /proposal has changed/);
+  assert.match(lateDiscard.error, /proposal has changed/);
+  assert.equal(store.current().boardBytes, before.boardBytes);
+  await call('discard_proposal');
+  await call('reroute_selection');
+
+  const applied = await call('apply_proposal', { base_revision: 2, sha256: store.state.proposal.sha256 });
   assert.equal(applied.revision, 3);
   assert.equal(store.currentRev().label, `Rerouted ${net}`);
   assert.equal(store.state.selection, null);
@@ -178,6 +221,9 @@ test('Browser: "shorter" never lengthens, "avoid" keeps its distance, failures c
     [{ area_mm: [5, 5, 1, 1] }, /area_mm must be/],
     [{ area_mm: [-9, -9, -8, -8] }, /No tracks or vias there/],
     [{ nets: ['3V3'], margin_mm: -1 }, /margin_mm/],
+    [{ nets: ['3V3'], goal: 'shortest' }, /goal must be/],
+    [{ nets: '3V3' }, /nets must be a list/],
+    [{ nets: ['3V3'], avoid: 'U1' }, /avoid must be a list/],
   ]) {
     assert.match((await commands.run('reroute_selection', args)).error, error);
   }
@@ -254,4 +300,50 @@ test('--only-net and --avoid give the same bytes in WASM, and touch no other net
   assert.deepEqual(routed, ['/TMS-PROG', 'VCC']);
   assert.equal(native.inspect.stats.keepouts, (await inspectNative(board)).inspect.stats.keepouts);
   await assert.rejects(routeNative({ ...board, avoid: [['x', 0, 1, 1]] }), /--avoid needs/);
+});
+
+const pad = (ref, x, y, net, size = 1) => `(footprint "${ref}" (layer "F.Cu") (at ${x} ${y})
+  (property "Reference" "${ref}" (at 0 0) (layer "F.SilkS"))
+  (pad "1" smd rect (at 0 0) (size ${size} ${size}) (layers "F.Cu")${net ? ` (net ${net} "N${net}")` : ''}))`;
+const segment = (x0, y0, x1, y1, net, extra = '') => `(segment (start ${x0} ${y0}) (end ${x1} ${y1}) (width 0.25)${extra} (layer "F.Cu") (net ${net}))`;
+const small = (...forms) => `(kicad_pcb (version 20241229) (generator "test") (general (thickness 1.6)) (paper "A4")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user)) (setup (pad_to_mask_clearance 0))
+  (net 0 "") (net 1 "N1") (net 2 "N2")
+  (gr_rect (start 0 0) (end 30 20) (stroke (width 0.05) (type solid)) (fill no) (layer "Edge.Cuts"))
+  ${forms.join('\n  ')})`;
+
+test('Browser: refuses what would add or only remove copper, and measures distance from pad edges', async () => {
+  const { store, commands, call } = browser();
+  const open = content => call('load_board', { filename: 'small.kicad_pcb', content });
+  const line = [pad('J1', 5, 10, 1), pad('J2', 25, 10, 1), segment(5, 10, 10, 10, 1), segment(10, 10, 20, 10, 1), segment(20, 10, 25, 10, 1)];
+  const middle = { area_mm: [14, -10.1, 16, -9.9] };
+
+  // J3 was never connected. Rerouting the line must not route it too.
+  await open(small(...line, pad('J3', 25, 17, 1)));
+  assert.match((await commands.run('reroute_selection', middle)).error, /not fully connected yet/);
+
+  // A loose track and a second path are not needed, so nothing would replace them.
+  await open(small(...line, segment(5, 15, 17, 15, 1)));
+  for (const goal of ['reroute', 'shorter']) {
+    assert.match((await commands.run('reroute_selection', { goal, area_mm: [9, -15.1, 11, -14.9] })).error, /stays connected without/);
+  }
+
+  // Locked copper stays and is not presented as new.
+  await open(small(...line.slice(0, 2), segment(5, 10, 10, 10, 1, ' (locked yes)'), ...line.slice(3)));
+  const kept = await call('reroute_selection', { nets: ['N1'] });
+  assert.equal(kept.rerouted.locked_kept, 1);
+  assert.ok(store.state.selection.tracks.every(t => String([t.from, t.to]) !== '5,-10,10,-10' && String([t.to, t.from]) !== '5,-10,10,-10'));
+
+  // From the edge of the 2 mm pad to the edge of the track.
+  await open(small(...line, pad('U3', 15, 8.3, 0, 2)));
+  const r = await call('reroute_selection', { ...middle, avoid: ['U3'], margin_mm: 1 });
+  const m = r.rerouted.margin_mm;
+  assert.equal(m, 1);
+  for (const t of store.state.selection.tracks) {
+    for (let k = 0; k <= 1; k += 0.01) {
+      const [x, y] = [0, 1].map(i => t.from[i] + k * (t.to[i] - t.from[i]));
+      const gap = Math.hypot(Math.max(0, Math.abs(x - 15) - 1), Math.max(0, Math.abs(y + 8.3) - 1)) - t.width_mm / 2;
+      assert.ok(gap > m - 0.002, `${gap} mm at ${x},${y}`);
+    }
+  }
 });

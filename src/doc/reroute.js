@@ -2,7 +2,7 @@
 // Route marked copper again and nothing else. The browser tab and headless MCP pass in their own
 // router, so both give the same proposal.
 
-import { copperIn, copperSelection, ripUp, trackKey, viaKey } from './copper.js';
+import { copperIn, copperSelection, padBox, ripUp, trackKey, viaKey } from './copper.js';
 import { computeBoardDiff, displayPcbText, fmtMm, fmtOpenConnections, fmtVias } from './explain.js';
 
 const enc = new TextEncoder();
@@ -31,9 +31,28 @@ function isBox(box) {
   return Array.isArray(box) && box.length === 4 && box.every(Number.isFinite) && box[0] < box[2] && box[1] < box[3];
 }
 
-/** What to reroute: explicit nets and area from the call, otherwise what the user marked. */
-export function markedCopper(inspect, { nets, area_mm: area }, selection = null) {
+const isNames = list => Array.isArray(list) && list.every(name => typeof name === 'string');
+
+function checkArgs({ goal, avoid, avoid_area_mm: avoidArea, margin_mm: margin, nets, area_mm: area }) {
+  if (goal !== undefined && !['reroute', 'shorter'].includes(goal)) throw new Error('goal must be "reroute" or "shorter".');
+  if (nets !== undefined && !isNames(nets)) throw new Error('nets must be a list of net names.');
+  if (avoid !== undefined && !isNames(avoid)) throw new Error('avoid must be a list of component references or "keepouts".');
   if (area !== undefined && !isBox(area)) throw new Error('area_mm must be [min_x, min_y, max_x, max_y] in millimetres.');
+  if (avoidArea !== undefined && !isBox(avoidArea)) throw new Error('avoid_area_mm must be [min_x, min_y, max_x, max_y] in millimetres.');
+  if (margin !== undefined && (!Number.isFinite(margin) || margin < 0)) throw new Error('margin_mm must be zero or more.');
+}
+
+/** Calls wait in a queue, so the proposal may have been replaced since the caller saw it. */
+export function requireSeenProposal(proposal, sha256) {
+  if (proposal && sha256 !== undefined && sha256 !== proposal.sha256) {
+    throw new Error('The proposal has changed since then. Review the new one first.');
+  }
+}
+
+/** What to reroute: explicit nets and area from the call, otherwise what the user marked. */
+export function markedCopper(inspect, args, selection = null) {
+  checkArgs(args);
+  const { nets, area_mm: area } = args;
   let marked = selection;
   if (nets?.length || area) {
     for (const net of nets || []) {
@@ -50,12 +69,11 @@ export function markedCopper(inspect, { nets, area_mm: area }, selection = null)
 }
 
 function boxesToAvoid(inspect, { avoid = [], avoid_area_mm: area }) {
-  if (area !== undefined && !isBox(area)) throw new Error('avoid_area_mm must be [min_x, min_y, max_x, max_y] in millimetres.');
   const boxes = area ? [area] : [];
   for (const name of avoid) {
     const points = name === 'keepouts'
       ? inspect.keepouts.map(k => k.pts)
-      : [inspect.pads.filter(p => p.comp_ref === name).map(p => [p.x_mm, p.y_mm])];
+      : [inspect.pads.filter(p => p.comp_ref === name).map(padBox).flatMap(([x0, y0, x1, y1]) => [[x0, y0], [x1, y1]])];
     const found = points.filter(pts => pts.length);
     if (!found.length) {
       throw new Error(name === 'keepouts' ? 'This PCB has no keepout areas.' : `"${name}" is not a component on this PCB. Use a reference such as "U3", or "keepouts".`);
@@ -67,6 +85,23 @@ function boxesToAvoid(inspect, { avoid = [], avoid_area_mm: area }) {
     }
   }
   return boxes;
+}
+
+/** Free distance from a box to the copper's edge. */
+function clearance(copper, [x0, y0, x1, y1]) {
+  const toBox = ([x, y]) => Math.hypot(Math.max(x0 - x, 0, x - x1), Math.max(y0 - y, 0, y - y1));
+  // The distance to a convex box is convex along a straight track, so a ternary search finds the least.
+  const tracks = copper.tracks.map(t => {
+    const at = k => toBox([t.from[0] + k * (t.to[0] - t.from[0]), t.from[1] + k * (t.to[1] - t.from[1])]);
+    let [lo, hi] = [0, 1];
+    for (let i = 0; i < 60; i++) {
+      const third = (hi - lo) / 3;
+      if (at(lo + third) <= at(hi - third)) hi -= third;
+      else lo += third;
+    }
+    return at(lo) - t.width_mm / 2;
+  });
+  return Math.min(...tracks, ...copper.vias.map(v => toBox(v.at) - v.radius_mm));
 }
 
 const grow = ([x0, y0, x1, y1], by) => [x0 - by, y0 - by, x1 + by, y1 + by];
@@ -83,15 +118,17 @@ export async function rerouteCopper({ board, approved, marked, args, router }) {
     throw new Error('Only KiCad boards can be rerouted in part. A Specctra .dsn keeps its routing in a separate .ses file.');
   }
   const margin = args.margin_mm ?? 1;
-  if (!Number.isFinite(margin) || margin < 0) throw new Error('margin_mm must be zero or more.');
   const files = { filename: board.filename, proBytes: board.proBytes, druBytes: board.druBytes };
   // A fresh reading splits copper the way the result will, so untouched nets compare equal.
   const base = await router.inspect({ ...files, boardBytes: board.boardBytes });
-  const { text, removed } = ripUp(dec.decode(board.boardBytes), marked);
-  if (!removed.tracks && !removed.vias) {
-    throw new Error(removed.locked
-      ? 'Everything marked is locked in KiCad, so nothing was changed.'
-      : 'The marked copper is no longer on this PCB. Mark it again.');
+  const { text, removed, lifted, missing } = ripUp(dec.decode(board.boardBytes), marked);
+  if (missing) throw new Error('Some of the marked copper is not in the PCB file. Mark it again.');
+  if (!lifted.size) throw new Error('Everything marked is locked in KiCad, so nothing was changed.');
+  const openOn = (inspect, net) => inspect.nets.find(n => n.name === net).open_connections;
+  // The router would finish these too, with copper nobody asked for.
+  const unfinished = base.inspect.nets.find(n => marked.nets.includes(n.name) && n.open_connections && !n.has_pour);
+  if (unfinished) {
+    throw new Error(`${displayPcbText(unfinished.name)} is not fully connected yet, so rerouting a part would also add the missing tracks. Route the board first.`);
   }
   const boardBytes = enc.encode(text);
   const avoid = boxesToAvoid(base.inspect, args);
@@ -112,12 +149,30 @@ export async function rerouteCopper({ board, approved, marked, args, router }) {
   const shorter = args.goal === 'shorter';
   let best = null;
   let kept = null;
+  let nothingNew = '';
+  const isNew = (items, old, key) => {
+    const untouched = new Set(old.map(key).filter(k => !lifted.has(k)));
+    return items.filter(item => !untouched.has(key(item)));
+  };
   let ms = 0;
   for (const { margin: used, detour, ...options } of tries) {
     const res = await router.route({ ...files, boardBytes, maxPasses: 40, seed: 0, onlyNets: marked.nets, ...options });
     ms += res.ms;
     if (res.drc.error_count > base.drc.error_count) continue;
+    if (marked.nets.some(net => openOn(res.inspect, net) < openOn(base.inspect, net))) continue;
     const after = copperIn(res.inspect, null, { nets: marked.nets });
+    // The new copper becomes "this", so the user sees it and can ask for another change.
+    const added = {
+      tracks: isNew(after.tracks, before.tracks, trackKey),
+      vias: isNew(after.vias, before.vias, viaKey),
+    };
+    if (!added.tracks.length && !added.vias.length) {
+      nothingNew = res.inspect.stats.open_connections > base.inspect.stats.open_connections
+        ? 'The router leaves this connection to the copper pour and adds no new track.'
+        : 'Everything stays connected without the marked copper, so there is nothing to route again.';
+      continue;
+    }
+    if (avoid.some(box => clearance(added, box) < used - 1e-3)) continue;
     if (samePath(before, after)) {
       kept ??= used ?? 0;
       continue;
@@ -126,25 +181,20 @@ export async function rerouteCopper({ board, approved, marked, args, router }) {
     const opened = res.inspect.stats.open_connections - base.inspect.stats.open_connections;
     if (shorter && (opened > 0 || length > lengthBefore - 0.01)) continue;
     if (best && (opened > best.opened || (opened === best.opened && (!shorter || length >= best.length)))) continue;
-    best = { res, after, length, opened, detour, margin: used };
+    best = { res, after, added, length, opened, detour, margin: used };
     if (!shorter && opened <= 0) break;
   }
   if (!best) {
-    const why = avoid.length
+    const why = nothingNew || (avoid.length
       ? `${kept !== null ? `The marked copper already keeps ${fmtMm(kept)} of distance. ` : ''}` +
         (kept === margin ? '' : 'The router found no way to keep more without breaking a connection or a design rule. Try a smaller margin_mm or mark more of the route.')
       : shorter
         ? 'The router found nothing shorter with everything else in place. Mark more of the route, or the tracks in its way.'
-        : 'The router found no other path with everything else in place. Mark more of the route, or the tracks in its way.';
+        : 'The router found no other path with everything else in place. Mark more of the route, or the tracks in its way.');
     throw new Error(`${why.trim()} The board is unchanged.`);
   }
 
   const { res, after, length, opened } = best;
-  const lifted = new Set([...marked.tracks.map(trackKey), ...marked.vias.map(viaKey)]);
-  const isNew = (items, old, key) => {
-    const untouched = new Set(old.map(key).filter(k => !lifted.has(k)));
-    return items.filter(item => !untouched.has(key(item)));
-  };
   const approvedInspect = board === approved
     ? base.inspect
     : (await router.inspect({ ...files, boardBytes: approved.boardBytes })).inspect;
@@ -178,11 +228,7 @@ export async function rerouteCopper({ board, approved, marked, args, router }) {
       diff: computeBoardDiff(approvedInspect, res.inspect),
     },
     rerouted,
-    // The new copper becomes "this", so the user sees it and can ask for another change.
-    selection: copperSelection({
-      tracks: isNew(after.tracks, before.tracks, trackKey),
-      vias: isNew(after.vias, before.vias, viaKey),
-    }),
+    selection: copperSelection(best.added),
     explanation:
       `Rerouted only the marked copper on ${listed}: ${fmtMm(lengthBefore, 1)} → ${fmtMm(length, 1)} on ` +
       `${names.length === 1 ? 'that net' : 'those nets'}, ${fmtVias(before.vias.length)} → ${after.vias.length}. All other copper is unchanged. ` +

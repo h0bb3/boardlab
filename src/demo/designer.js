@@ -417,7 +417,7 @@ export function createDesigner({ store, commands }) {
       role: 'user',
       text: `Looks good — apply the proposal on top of revision ${rev.revision}.`,
     });
-    const res = await commands.run('apply_proposal', { base_revision: rev.revision });
+    const res = await commands.run('apply_proposal', { base_revision: rev.revision, sha256: store.state.proposal.sha256 });
     if (!res.ok) {
       store.addMessage({ role: 'designer', text: `Could not apply proposal: ${res.error}`, tool: 'apply_proposal' });
       return res;

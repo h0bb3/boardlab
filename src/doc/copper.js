@@ -4,7 +4,9 @@
 
 import { displayPcbText, fmtMm, fmtVias } from './explain.js';
 
-const pointKey = ([x, y]) => `${Math.round(x * 1e4)},${Math.round(y * 1e4)}`;
+// Halves round away from zero, as when the router reads the file.
+const units = mm => Math.sign(mm) * Math.round(Math.abs(mm * 1e4)) + 0;
+const pointKey = ([x, y]) => `${units(x)},${units(y)}`;
 
 export function trackKey(t) {
   return [t.net, t.layer, ...[pointKey(t.from), pointKey(t.to)].sort()].join('|');
@@ -34,12 +36,12 @@ function listTracks(inspect) {
 
 function listVias(inspect) {
   const nets = new Map(inspect.nets.map(n => [n.id, n.name]));
-  return (inspect.vias || []).map(v => ({ net: nets.get(v.net_id) || '', at: [v.x_mm, v.y_mm] }));
+  return (inspect.vias || []).map(v => ({ net: nets.get(v.net_id) || '', at: [v.x_mm, v.y_mm], radius_mm: v.radius_mm }));
 }
 
 const trackLength = t => Math.hypot(t.to[0] - t.from[0], t.to[1] - t.from[1]);
 
-function padBox(pad) {
+export function padBox(pad) {
   const s = pad.shape;
   let box;
   if (s.kind === 'circle') box = [s.cx - s.r, s.cy - s.r, s.cx + s.r, s.cy + s.r];
@@ -183,13 +185,20 @@ export function ripUp(text, { tracks, vias }) {
   const wantedVias = new Set(vias.map(viaKey));
   const nets = new Map([['0', '']]);
   const removed = { tracks: 0, vias: 0, locked: 0 };
+  const lifted = new Set();
+  const found = new Set();
   const point = pair => pair && [Number(pair[0]), -Number(pair[1])];
   let out = '';
   let copied = 0;
   for (const [start, end] of topLevelForms(text)) {
-    const head = /^\(\s*(net|segment|via)[\s(]/.exec(text.slice(start, start + 24))?.[1];
+    const head = /^\(\s*(net|segment|via|arc)[\s(]/.exec(text.slice(start, start + 24))?.[1];
     if (!head) continue;
     const form = text.slice(start, end);
+    // The router reads neither, so it could cross them without a DRC error.
+    if (head === 'arc') throw new Error('This PCB has curved tracks, which the router cannot see. It cannot be rerouted in part.');
+    if (head === 'via' && /^\(\s*via\s+(blind|buried|micro)\b/.test(form)) {
+      throw new Error('This PCB has blind, buried or micro vias, which the router reads as through vias. It cannot be rerouted in part.');
+    }
     if (head === 'net') {
       const [id, name] = field(form, 'net', 2) || [];
       nets.set(id, name);
@@ -197,22 +206,24 @@ export function ripUp(text, { tracks, vias }) {
     }
     const net = nets.get(field(form, 'net', 1)?.[0]) ?? '';
     const isVia = head === 'via';
-    const marked = isVia
-      ? wantedVias.has(viaKey({ net, at: point(field(form, 'at', 2)) }))
-      : wantedTracks.has(trackKey({
+    const key = isVia
+      ? viaKey({ net, at: point(field(form, 'at', 2)) })
+      : trackKey({
         net,
         layer: field(form, 'layer', 1)[0],
         from: point(field(form, 'start', 2)),
         to: point(field(form, 'end', 2)),
-      }));
-    if (!marked) continue;
+      });
+    if (!(isVia ? wantedVias : wantedTracks).has(key)) continue;
+    found.add(key);
     if (/\(\s*locked\s+yes\s*\)|^\(\s*\w+\s+locked\s/.test(form)) {
       removed.locked++;
       continue;
     }
     removed[isVia ? 'vias' : 'tracks']++;
+    lifted.add(key);
     out += text.slice(copied, start);
     copied = end;
   }
-  return { text: out + text.slice(copied), removed };
+  return { text: out + text.slice(copied), removed, lifted, missing: wantedTracks.size + wantedVias.size - found.size };
 }

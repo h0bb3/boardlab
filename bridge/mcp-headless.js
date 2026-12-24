@@ -16,7 +16,7 @@ import {
   fmtVias,
   inspectDiff,
 } from '../src/doc/explain.js';
-import { markedCopper, rerouteCopper } from '../src/doc/reroute.js';
+import { markedCopper, requireSeenProposal, rerouteCopper } from '../src/doc/reroute.js';
 import { appendRevision, requirementLabel, routingLabel } from '../src/doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../src/eda/erc.js';
 import { estimateProjectCost, searchParts } from '../src/eda/library.js';
@@ -551,7 +551,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
             unconnected_count: proposal.drc.unconnected_count,
           },
           explanation: out.explanation,
-          next_step: `Inspect with inspect_diff, run_drc, or preview_board, then commit with apply_proposal({ base_revision: ${cur.revision} }).`,
+          next_step: `Inspect with inspect_diff, run_drc, or preview_board, then commit with apply_proposal({ base_revision: ${cur.revision}, sha256: "${proposal.sha256}" }).`,
         });
       }
       if (name === 'inspect_diff') {
@@ -562,6 +562,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         const cur = current();
         if (!cur) return errText('No board is loaded.');
         if (!proposal) return errText('No pending routing proposal to apply.');
+        requireSeenProposal(proposal, a.sha256);
         if (a.base_revision !== cur.revision || proposal.baseRevision !== cur.revision) {
           return errText(
             `Revision mismatch: expected base_revision ${cur.revision} (got ${a.base_revision}). Re-inspect before applying.`
@@ -597,6 +598,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
       }
       if (name === 'discard_proposal') {
         if (!proposal) return okJson({ discarded: false, message: 'No pending proposal.' });
+        requireSeenProposal(proposal, a.sha256);
         proposal = null;
         view.focus_issue = '';
         return okJson({ discarded: true, revision: currentRev()?.revision ?? 0 });

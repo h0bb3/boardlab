@@ -197,8 +197,15 @@ non-obvious facts here in the same commit as the work.
   comparing nets. Tracks locked in KiCad stay.
   `--only-net` drops copper the router added to other open nets, and `--avoid`
   blocks an area during the run only. A new path is "this" on the proposal, and
-  Discard restores the old marking. A `.dsn` cannot be rerouted in part, since
-  its copper is in the `.ses` file.
+  Discard restores what was selected before. A `.dsn` cannot be rerouted in
+  part, since its copper is in the `.ses` file.
+  The loader skips copper arcs and reads blind and micro vias as through vias,
+  and DRC sees no more than the loader, so `ripUp` refuses such boards. `rerouteCopper`
+  refuses marked nets with open connections and no pour, because the router
+  would finish them too. A result that only removes copper is not offered.
+  Avoid boxes go out from pad edges, and the distance is measured on the result.
+- **Apply and Discard** can wait in the queue behind a command that replaces the
+  proposal. Pass the `sha256` of the proposal the user saw, as the buttons do.
 - **Local WASM only on the hosted site (no server-side routing on `vibedit.app`):**
   Owner decision (2026-12-22): do **not** offer server-side routing on
   `vibedit.app` so routing workloads cannot saturate the small host server.
@@ -335,6 +342,10 @@ This checks:
 Chrome reports caught listener failures logged with `console.error` through
 `Runtime.consoleAPICalled`. The E2E probe uses its own tab and CDP connection
 so the normal suite can reject every error without filtering expected text.
+
+The caption check at 861 px depends on the system font. It passes with
+Liberation Sans (homarchy) and fails with only DejaVu Sans, which is wider
+(mira-ai). Run the unmodified suite on a machine with the former.
 
 The suite overwrites the tracked router WASM even on frontend-only changes.
 Match the Rust version in the binary's `producers` section to reproduce it

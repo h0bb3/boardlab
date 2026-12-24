@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Native KiCad 7/8/9 (.kicad_pcb + .kicad_pro + .kicad_dru) reader & writer for freerouting-rs.
 // Pure Rust std implementation (zero external crates).
+// Modified 2026-12-24: new copper never reuses a UUID that is already in the file.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -2689,7 +2690,12 @@ pub fn write_kicad_pcb(
 
     let mut add = String::with_capacity(64 * 1024);
     add.push('\n');
-    let mut uid_seq = 1u64;
+    // The sequence starts over on every run, so skip the UUIDs an earlier run left in the file.
+    let used: HashSet<&str> = orig
+        .split(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
+        .filter(|s| s.len() == 36)
+        .collect();
+    let mut uuids = (1u64..).map(deterministic_uuid).filter(|id| !used.contains(id.as_str()));
 
     // Emit newly routed traces
     let mut seen_segs: HashSet<(usize, i32, i32, i32, i32, i32)> = HashSet::new();
@@ -2717,8 +2723,7 @@ pub fn write_kicad_pcb(
                     }
                     let (x0, y0) = to_kicad_xy(w[0]);
                     let (x1, y1) = to_kicad_xy(w[1]);
-                    let uuid = deterministic_uuid(uid_seq);
-                    uid_seq += 1;
+                    let uuid = uuids.next().unwrap();
                     add.push_str(&format!(
                         "\t(segment (start {x0:.6} {y0:.6}) (end {x1:.6} {y1:.6}) (width {w_mm:.6}) (layer \"{lname}\") (net {kid}) (uuid \"{uuid}\"))\n"
                     ));
@@ -2736,8 +2741,7 @@ pub fn write_kicad_pcb(
                 let dr_mm = ((ps.drill_radius as f64) * 2.0) / MM_SCALE;
                 let l_from = &board.layers[*from_layer].name;
                 let l_to = &board.layers[*to_layer].name;
-                let uuid = deterministic_uuid(uid_seq);
-                uid_seq += 1;
+                let uuid = uuids.next().unwrap();
                 add.push_str(&format!(
                     "\t(via (at {vx:.6} {vy:.6}) (size {sz_mm:.6}) (drill {dr_mm:.6}) (layers \"{l_from}\" \"{l_to}\") (net {kid}) (uuid \"{uuid}\"))\n"
                 ));

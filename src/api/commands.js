@@ -13,7 +13,7 @@ import {
   inspectDiff,
 } from '../doc/explain.js';
 import { selectionForAgent } from '../doc/copper.js';
-import { markedCopper, rerouteCopper } from '../doc/reroute.js';
+import { markedCopper, requireSeenProposal, rerouteCopper } from '../doc/reroute.js';
 import { requirementLabel } from '../doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../eda/erc.js';
 import { estimateProjectCost, searchParts } from '../eda/library.js';
@@ -588,7 +588,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
           router: { inspect: routerClient.inspect, route: routerClient.routeWasm },
         });
         store.setViewMode('pcb');
-        store.setProposal({ ...out.proposal, marking: proposal ? proposal.marking : marked }, out.selection);
+        store.setProposal({ ...out.proposal, marking: proposal ? proposal.marking : selection }, out.selection);
         syncCanvases();
         return {
           applied: false,
@@ -605,7 +605,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
             unconnected_count: out.proposal.drc.unconnected_count,
           },
           explanation: out.explanation,
-          next_step: `The new copper is marked in the 2D viewer. Commit with apply_proposal({ base_revision: ${cur.revision} }), or call reroute_selection again to change it further.`,
+          next_step: `The new copper is marked in the 2D viewer. Commit with apply_proposal({ base_revision: ${cur.revision}, sha256: "${out.proposal.sha256}" }), or call reroute_selection again to change it further.`,
         };
       } finally {
         store.setBusy(false);
@@ -618,6 +618,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
     }
 
     if (name === 'apply_proposal') {
+      requireSeenProposal(store.state.proposal, a.sha256);
       const nextRev = store.applyProposal(a.base_revision);
       syncCanvases();
       return {
@@ -629,6 +630,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
     }
 
     if (name === 'discard_proposal') {
+      requireSeenProposal(store.state.proposal, a.sha256);
       const discarded = store.discardProposal();
       syncCanvases();
       return { discarded, revision: store.currentRev()?.revision ?? 0 };
