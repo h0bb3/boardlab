@@ -52,7 +52,7 @@ test('A tapped track runs to the nearest pad, via or junction, and marks add up 
     layers: [{ name: 'F.Cu' }, { name: 'B.Cu' }],
     nets: [{ id: 1, name: 'A' }],
     pads: [{ net_id: 1, layers: [0], x_mm: 0, y_mm: 0, shape: { kind: 'rect', lx: -1, ly: -1, rx: 1, uy: 1 } }],
-    vias: [{ net_id: 1, x_mm: 20, y_mm: 5 }],
+    vias: [{ net_id: 1, x_mm: 20, y_mm: 5, radius_mm: 0.4 }],
     traces: [
       { net_id: 1, layer: 0, width_mm: 0.2, pts: [[0.5, 0], [5, 0], [10, 5]] },
       { net_id: 1, layer: 0, width_mm: 0.2, pts: [[10, 5], [20, 5]] },

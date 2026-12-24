@@ -2,8 +2,10 @@
 // Route marked copper again and nothing else. The browser tab and headless MCP pass in their own
 // router, so both give the same proposal.
 
-import { copperIn, copperSelection, padBox, ripUp, trackKey, viaKey } from './copper.js';
+import { copperIn, copperSelection, padBox, readCopper, ripUp, trackKey, viaKey } from './copper.js';
 import { computeBoardDiff, displayPcbText, fmtMm, fmtOpenConnections, fmtVias } from './explain.js';
+import { boxShape, gap, pointToSegment, shapeOf } from './geometry.js';
+import { hiddenHits, readHidden } from './hidden.js';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -11,13 +13,7 @@ const dec = new TextDecoder();
 const middle = t => [(t.from[0] + t.to[0]) / 2, (t.from[1] + t.to[1]) / 2];
 const span = t => Math.hypot(t.to[0] - t.from[0], t.to[1] - t.from[1]);
 
-function covers(track, [x, y]) {
-  const [ax, ay] = track.from;
-  const dx = track.to[0] - ax;
-  const dy = track.to[1] - ay;
-  const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
-  return Math.hypot(x - ax - t * dx, y - ay - t * dy) < 2e-3;
-}
+const covers = (track, p) => pointToSegment(p, track.from, track.to) < 2e-3;
 
 // The router can split or join straight pieces, so compare where the copper runs.
 function samePath(before, after) {
@@ -87,11 +83,12 @@ export function markedCopper(inspect, args, selection = null) {
   checkArgs(args);
   const { nets, area_mm: area } = args;
   let marked = selection;
-  if (nets?.length || area) {
+  if (nets?.length === 0) throw new Error('nets is empty. Name a net, or leave nets out.');
+  if (nets || area) {
     for (const net of nets || []) {
       if (!inspect.nets.some(n => n.name === net)) throw new Error(`Net "${net}" is not on this PCB.`);
     }
-    marked = copperSelection(copperIn(inspect, area ?? null, { nets: nets?.length ? nets : null }));
+    marked = copperSelection(copperIn(inspect, area ?? null, { nets: nets ?? null }));
     if (!marked) throw new Error('No tracks or vias there.');
   }
   if (!marked?.tracks) {
@@ -120,21 +117,7 @@ function boxesToAvoid(inspect, { avoid = [], avoid_area_mm: area }) {
 }
 
 /** Free distance from a box to the copper's edge. */
-function clearance(copper, [x0, y0, x1, y1]) {
-  const toBox = ([x, y]) => Math.hypot(Math.max(x0 - x, 0, x - x1), Math.max(y0 - y, 0, y - y1));
-  // The distance to a convex box is convex along a straight track, so a ternary search finds the least.
-  const tracks = copper.tracks.map(t => {
-    const at = k => toBox([t.from[0] + k * (t.to[0] - t.from[0]), t.from[1] + k * (t.to[1] - t.from[1])]);
-    let [lo, hi] = [0, 1];
-    for (let i = 0; i < 60; i++) {
-      const third = (hi - lo) / 3;
-      if (at(lo + third) <= at(hi - third)) hi -= third;
-      else lo += third;
-    }
-    return at(lo) - t.width_mm / 2;
-  });
-  return Math.min(...tracks, ...copper.vias.map(v => toBox(v.at) - v.radius_mm));
-}
+const clearance = ({ tracks, vias }, box) => Math.min(...[...tracks, ...vias].map(item => gap(shapeOf(item), boxShape(box))));
 
 const grow = ([x0, y0, x1, y1], by) => [x0 - by, y0 - by, x1 + by, y1 + by];
 
@@ -154,7 +137,9 @@ export async function rerouteCopper({ board, approved, marked, args, router }) {
   const files = { filename: board.filename, proBytes: board.proBytes, druBytes: board.druBytes };
   // A fresh reading splits copper the way the result will, so untouched nets compare equal.
   const base = await router.inspect({ ...files, boardBytes: board.boardBytes });
-  const { text, removed, lifted, missing } = ripUp(dec.decode(board.boardBytes), marked);
+  const original = dec.decode(board.boardBytes);
+  const { text, removed, lifted, missing } = ripUp(original, marked);
+  const hidden = readHidden(original, readCopper(original).forms, base.inspect);
   if (missing) throw new Error('Some of the marked copper is not in the PCB file. Mark it again.');
   if (!lifted.size) throw new Error('Everything marked is locked in KiCad, so nothing was changed.');
   const openOn = (inspect, net) => inspect.nets.find(n => n.name === net).open_connections;
@@ -205,6 +190,7 @@ export async function rerouteCopper({ board, approved, marked, args, router }) {
         : 'Everything stays connected without the marked copper, so there is nothing to route again.';
       continue;
     }
+    if (hiddenHits(base.inspect, hidden, [...added.tracks, ...added.vias], () => true).length) continue;
     if (avoid.some(box => clearance(added, box) < used - 1e-3)) continue;
     if (samePath(before, after)) {
       kept ??= used ?? 0;

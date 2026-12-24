@@ -574,7 +574,7 @@ const bridge = createBridge({
       tool: name,
       badge: `${answer?.ok ? 'OK' : 'ERR'} · ${ms} ms`,
       text: answer?.ok
-        ? `External MCP agent ran ${name}.`
+        ? (answer.result?.edited ? answer.result.explanation : `External MCP agent ran ${name}.`)
         : `External MCP agent call ${name} refused: ${answer?.error}`,
     });
   },

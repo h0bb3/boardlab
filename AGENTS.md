@@ -210,9 +210,16 @@ non-obvious facts here in the same commit as the work.
   replaces it. A new DRC error refuses the edit, except open connections, since
   a track drawn in steps leaves some. The DRC report does not say what a track
   hits, so `collisions` works that out for the message and never decides.
+  Judge every error on copper in a new place, never by comparing reports: an
+  old clearance error can hide a new short at the same location.
+  The router keeps one outline (the largest Edge.Cuts loop) and only the corner
+  points of custom pads. `src/doc/hidden.js` reads cutouts and drawn pad copper
+  from the file, and manual edits and `reroute_selection` refuse to touch them.
+  `route_board` and the DRC report still do not see them.
   `move_copper` rewrites forms in place to keep UUIDs and settings. It joins
-  only what meets on the centre line. Copper that merely overlaps comes loose,
-  which the reply shows as an open connection.
+  only what meets on the centre line. A neighbour with a branch, via or pad
+  along it stays and gets a joining track instead of stretching. Copper that
+  merely overlaps comes loose, which the reply shows as an open connection.
   A moved track can keep its net's length and count, so `computeBoardDiff` also
   compares positions.
   Coordinates are PCB millimetres with Y up in every tool. KiCad files and

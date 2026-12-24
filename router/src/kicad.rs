@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Native KiCad 7/8/9 (.kicad_pcb + .kicad_pro + .kicad_dru) reader & writer for freerouting-rs.
 // Pure Rust std implementation (zero external crates).
-// Modified 2026-12-24: new copper never reuses a UUID that is already in the file.
+// Modified 2026-12-24: new copper never reuses a UUID that is already in the file, and the board
+// outline is the largest Edge.Cuts loop rather than the one with most points.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -546,6 +547,15 @@ fn chain_edge_segments(segs: &[Seg2D]) -> Vec<IntPoint> {
     }
     let mut used = vec![false; segs.len()];
     let mut best_loop: Vec<(f64, f64)> = Vec::new();
+    let mut best_size = -1.0;
+    // A round cutout has more points than a rectangular board, so size decides.
+    let size = |pts: &[(f64, f64)]| {
+        let span = |pick: fn(&(f64, f64)) -> f64| {
+            let (lo, hi) = pts.iter().map(pick).fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+            hi - lo
+        };
+        span(|p| p.0) * span(|p| p.1)
+    };
     let tol = 0.08; // 0.08 mm endpoint matching tolerance
 
     for start_idx in 0..segs.len() {
@@ -580,7 +590,8 @@ fn chain_edge_segments(segs: &[Seg2D]) -> Vec<IntPoint> {
                 break;
             }
         }
-        if chain.len() > best_loop.len() {
+        if size(&chain) > best_size {
+            best_size = size(&chain);
             best_loop = chain;
         }
     }

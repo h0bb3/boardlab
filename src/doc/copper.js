@@ -3,6 +3,7 @@
 // Shared by the browser tab and headless MCP. Coordinates are inspect millimetres (Y up).
 
 import { displayPcbText, fmtMm, fmtVias } from './explain.js';
+import { boxShape, gap, trackShape, viaShape } from './geometry.js';
 
 // Halves round away from zero, as when the router reads the file.
 export const units = mm => Math.sign(mm) * Math.round(Math.abs(mm * 1e4)) + 0;
@@ -79,28 +80,13 @@ export function trackRun(inspect, trace, index) {
   return [...run.values()];
 }
 
-// Liang-Barsky: does any part of the segment lie in the box?
-function crosses(t, [x0, y0, x1, y1]) {
-  const [ax, ay] = t.from;
-  const dx = t.to[0] - ax;
-  const dy = t.to[1] - ay;
-  let lo = 0;
-  let hi = 1;
-  for (const [p, q] of [[-dx, ax - x0], [dx, x1 - ax], [-dy, ay - y0], [dy, y1 - ay]]) {
-    if (p === 0) {
-      if (q < 0) return false;
-    } else if (p < 0) lo = Math.max(lo, q / p);
-    else hi = Math.min(hi, q / p);
-  }
-  return lo <= hi;
-}
-
 /** Tracks and vias that touch the box [min_x, min_y, max_x, max_y], optionally on some nets only. */
 export function copperIn(inspect, box = null, { nets = null, layers = null } = {}) {
   const wanted = item => (!nets || nets.includes(item.net)) && (!layers || !item.layer || layers.includes(item.layer));
+  const touches = shape => !box || gap(shape, boxShape(box)) <= 0;
   return {
-    tracks: listTracks(inspect).filter(t => wanted(t) && (!box || crosses(t, box))),
-    vias: listVias(inspect).filter(v => wanted(v) && (!box || inside(v.at, box))),
+    tracks: listTracks(inspect).filter(t => wanted(t) && touches(trackShape(t))),
+    vias: listVias(inspect).filter(v => wanted(v) && touches(viaShape(v))),
   };
 }
 
@@ -188,7 +174,8 @@ export function readCopper(text) {
   const point = pair => pair && [Number(pair[0]), -Number(pair[1])];
   const tracks = [];
   const vias = [];
-  for (const [start, end] of topLevelForms(text)) {
+  const forms = [...topLevelForms(text)];
+  for (const [start, end] of forms) {
     const head = /^\(\s*(net|segment|via|arc)[\s(]/.exec(text.slice(start, start + 24))?.[1];
     if (!head) continue;
     const form = text.slice(start, end);
@@ -218,7 +205,7 @@ export function readCopper(text) {
       tracks.push({ ...place, key: trackKey(track), ...track });
     }
   }
-  return { tracks, vias, netIds: new Map([...nets].map(([id, name]) => [name, id])) };
+  return { tracks, vias, forms, netIds: new Map([...nets].map(([id, name]) => [name, id])) };
 }
 
 /** Lift marked tracks and vias out of the file. Everything else keeps its exact text. */

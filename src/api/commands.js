@@ -13,7 +13,7 @@ import {
   inspectDiff,
 } from '../doc/explain.js';
 import { selectionForAgent } from '../doc/copper.js';
-import { describeCopper, editCopper, editReply } from '../doc/edit.js';
+import { describeCopper, editCopper, editReply, requireKnownArgs } from '../doc/edit.js';
 import { markedCopper, requireSeenProposal, rerouteCopper } from '../doc/reroute.js';
 import { requirementLabel } from '../doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../eda/erc.js';
@@ -577,7 +577,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       return {
         target: entry === store.state.proposal ? 'proposal' : 'current',
         revision: store.currentRev().revision,
-        ...describeCopper(entry.inspect, a),
+        ...describeCopper(entry, a),
       };
     }
 
@@ -605,6 +605,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       if (!cur) throw new Error('No PCB is loaded or compiled yet. Call compile_to_pcb or load_board first.');
       requireCurrentPcb(store.currentProject());
       // The user marks what they see, which is the proposal while one is pending.
+      requireKnownArgs(name, a);
       const { proposal, selection } = store.state;
       const board = proposal ?? cur;
       const marked = markedCopper(board.inspect, a, selection);

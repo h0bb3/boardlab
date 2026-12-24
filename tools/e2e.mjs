@@ -1158,6 +1158,7 @@ async function checkManualRouting(cdp, sessionId, shotDir, mobile, callTool) {
   const moved = await tool('move_copper', { vias: [{ net, at: mid }], by: [1, 0] });
   assert.equal(moved.edited.open_connections[net], 0);
   assert.equal(await js("document.getElementById('proposal-title').textContent"), 'Proposal (manual edits)');
+  if (callTool) assert.match(await js("document.getElementById('chat-log').lastElementChild.textContent"), /Moved copper on Net-\(R15-Pad1\) by \(1, 0\) mm/);
   assert.equal(await js("document.getElementById('proposal-banner').hidden"), false);
   assert.equal(await js('boardlab.state().selection.vias.length'), 1);
   assert.equal(await js('document.documentElement.scrollWidth > innerWidth'), false);

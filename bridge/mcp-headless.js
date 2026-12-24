@@ -16,7 +16,7 @@ import {
   fmtVias,
   inspectDiff,
 } from '../src/doc/explain.js';
-import { describeCopper, editCopper, editReply } from '../src/doc/edit.js';
+import { describeCopper, editCopper, editReply, requireKnownArgs } from '../src/doc/edit.js';
 import { markedCopper, requireSeenProposal, rerouteCopper } from '../src/doc/reroute.js';
 import { appendRevision, requirementLabel, routingLabel } from '../src/doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../src/eda/erc.js';
@@ -535,7 +535,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         return okJson({
           target: entry === proposal ? 'proposal' : 'current',
           revision: currentRev().revision,
-          ...describeCopper(entry.inspect, a),
+          ...describeCopper(entry, a),
         });
       }
       if (['add_track', 'add_via', 'move_copper', 'remove_copper'].includes(name)) {
@@ -552,6 +552,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         const cur = current();
         if (!cur) return errText('No board is loaded. Call compile_to_pcb or load_board first.');
         requireCurrentPcb(currentProject());
+        requireKnownArgs(name, a);
         const board = proposal ?? cur;
         const out = await rerouteCopper({
           board,
