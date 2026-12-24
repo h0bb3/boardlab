@@ -10,6 +10,7 @@
 //       -> Stale PCB after a connector swap, previous board download, undo/redo and recompile
 //       -> Fabrication warnings on the approved board, including copper zones and pending proposals
 //       -> Read-only revision history in Export, including redo branches and pending proposals
+//   - Manual routing over MCP: track, via, layer change, move, remove, apply + undo/redo
 //   - Marked copper on PIC Programmer: tap, area, pinch, reroute, discard, chat, apply + undo/redo, MCP
 //   - DRC reports (0, 60, 61, 121, 125 issues), severity filters, keyboard/touch, PCB rings and preview PNGs
 //   - Live browser-tab MCP round trip via @modelcontextprotocol/sdk:
@@ -1130,6 +1131,48 @@ async function checkReroute(cdp, sessionId, shotDir, mobile, callTool) {
   assert.equal(await hash(), sha256);
   await cdp.shot(sessionId, shotDir, `${device}-reroute-3-applied.png`);
   console.log(`  ${device} reroute: ${mobile ? 'touch, pinch' : 'mouse, Shift, Esc'}, area, button, chat, ${callTool ? 'MCP, ' : ''}discard, apply, undo and redo on ${net} passed`);
+}
+
+/** An agent routes a connection by hand: track, via, other layer, move, remove, then apply and undo. */
+async function checkManualRouting(cdp, sessionId, shotDir, mobile, callTool) {
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const device = mobile ? 'mobile' : 'desktop';
+  const tool = callTool ?? (async (name, args = {}) => {
+    const reply = await js(`boardlab.run(${JSON.stringify(name)}, ${JSON.stringify(args)})`);
+    if (!reply.ok) throw new Error(reply.error);
+    return reply.result;
+  });
+  const net = 'Net-(R15-Pad1)';
+  await tool('load_board', { demo: 'pic_programmer' });
+  const { pads, nets: [rules], layers } = await tool('get_copper', { nets: [net] });
+  assert.deepEqual([pads.length, rules.open_connections, layers], [2, 1, ['F.Cu', 'B.Cu']]);
+  const [from, to] = pads.map(p => p.at);
+  const mid = [122.87, -84.77];
+  await assert.rejects(tool('add_track', { net, layer: 'F.Cu', points: [from, [mid[0], -from[1]]] }), /outside the board.*Y points up/);
+  await assert.rejects(tool('add_track', { net, layer: 'F.Cu', points: [from, [from[0], from[1] + 4]] }), /would short Net-\(R15-Pad1\) to pad/);
+  await tool('add_track', { net, layer: 'F.Cu', points: [from, mid] });
+  await tool('add_via', { net, at: mid });
+  const done = await tool('add_track', { net, layer: 'B.Cu', points: [mid, to] });
+  assert.equal(done.edited.open_connections[net], 0);
+  assert.deepEqual(done.diff.changed_nets.map(n => n.name), [net]);
+  const moved = await tool('move_copper', { vias: [{ net, at: mid }], by: [1, 0] });
+  assert.equal(moved.edited.open_connections[net], 0);
+  assert.equal(await js("document.getElementById('proposal-title').textContent"), 'Proposal (manual edits)');
+  assert.equal(await js("document.getElementById('proposal-banner').hidden"), false);
+  assert.equal(await js('boardlab.state().selection.vias.length'), 1);
+  assert.equal(await js('document.documentElement.scrollWidth > innerWidth'), false);
+  await cdp.shot(sessionId, shotDir, `${device}-manual-routing.png`);
+  await (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, "document.getElementById('banner-apply-btn')");
+  await cdp.waitFor(sessionId, '!boardlab.state().proposal && boardlab.state().cursor === 1');
+  assert.equal(await js('boardlab.state().history[1].label'), `Edited copper on ${net}`);
+  const cut = await tool('remove_copper', { tracks: [{ net, layer: 'B.Cu', from: [mid[0] + 1, mid[1]], to }] });
+  assert.equal(cut.edited.open_connections[net], 1);
+  await tool('discard_proposal', { sha256: cut.sha256 });
+  await tool('undo');
+  assert.equal((await tool('get_copper', { nets: [net] })).tracks.length, 0);
+  await tool('redo');
+  assert.equal((await tool('get_copper', { nets: [net] })).tracks.length, 2);
+  console.log(`  ${device} manual routing${callTool ? ' over live MCP' : ''}: track, via, layer change, move, apply, remove, undo and redo on ${net} passed`);
 }
 
 /** A newer schematic must block routing and fabrication but leave the last PCB available. */
@@ -2267,11 +2310,13 @@ async function main() {
       await sleep(180);
       await cdp.shot(sessionId, shotDir, 'desktop-06-dark-theme.png');
       await cdp.evalJs(sessionId, `document.getElementById('theme-btn').click()`);
-      await checkReroute(cdp, sessionId, shotDir, false, async (name, args = {}) => {
+      const callTool = async (name, args = {}) => {
         const reply = await client.callTool({ name, arguments: args });
-        assert.ok(!reply.isError, reply.content[0].text);
+        if (reply.isError) throw new Error(reply.content[0].text);
         return JSON.parse(reply.content[0].text);
-      });
+      };
+      await checkReroute(cdp, sessionId, shotDir, false, callTool);
+      await checkManualRouting(cdp, sessionId, shotDir, false, callTool);
     } finally {
       await client.close();
       await transport.close();
@@ -2390,6 +2435,7 @@ async function main() {
     await checkRevisionHistory(cdp, mobSession, shotDir, true);
     await checkExportWarnings(cdp, mobSession, shotDir, true);
     await checkReroute(cdp, mobSession, shotDir, true);
+    await checkManualRouting(cdp, mobSession, shotDir, true);
     await checkWorkspaceLayout(cdp, mobSession, shotDir);
 
     // =========================================================================

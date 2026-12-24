@@ -5,7 +5,7 @@
 import { displayPcbText, fmtMm, fmtVias } from './explain.js';
 
 // Halves round away from zero, as when the router reads the file.
-const units = mm => Math.sign(mm) * Math.round(Math.abs(mm * 1e4)) + 0;
+export const units = mm => Math.sign(mm) * Math.round(Math.abs(mm * 1e4)) + 0;
 const pointKey = ([x, y]) => `${units(x)},${units(y)}`;
 
 export function trackKey(t) {
@@ -36,7 +36,7 @@ function listTracks(inspect) {
 
 function listVias(inspect) {
   const nets = new Map(inspect.nets.map(n => [n.id, n.name]));
-  return (inspect.vias || []).map(v => ({ net: nets.get(v.net_id) || '', at: [v.x_mm, v.y_mm], radius_mm: v.radius_mm }));
+  return (inspect.vias || []).map(v => ({ net: nets.get(v.net_id) || '', at: [v.x_mm, v.y_mm], radius_mm: v.radius_mm, drill_mm: v.drill_mm }));
 }
 
 const trackLength = t => Math.hypot(t.to[0] - t.from[0], t.to[1] - t.from[1]);
@@ -179,25 +179,23 @@ function field(form, name, count) {
   return found && found.slice(1).map(unquote);
 }
 
-/** Lift marked tracks and vias out of the file. Everything else keeps its exact text. */
-export function ripUp(text, { tracks, vias }) {
-  const wantedTracks = new Set(tracks.map(trackKey));
-  const wantedVias = new Set(vias.map(viaKey));
+/**
+ * Every track and via in a .kicad_pcb with its place in the text, and the file's net numbers by name.
+ * Unlike the inspection, it knows what is locked in KiCad.
+ */
+export function readCopper(text) {
   const nets = new Map([['0', '']]);
-  const removed = { tracks: 0, vias: 0, locked: 0 };
-  const lifted = new Set();
-  const found = new Set();
   const point = pair => pair && [Number(pair[0]), -Number(pair[1])];
-  let out = '';
-  let copied = 0;
+  const tracks = [];
+  const vias = [];
   for (const [start, end] of topLevelForms(text)) {
     const head = /^\(\s*(net|segment|via|arc)[\s(]/.exec(text.slice(start, start + 24))?.[1];
     if (!head) continue;
     const form = text.slice(start, end);
     // The router reads neither, so it could cross them without a DRC error.
-    if (head === 'arc') throw new Error('This PCB has curved tracks, which the router cannot see. It cannot be rerouted in part.');
+    if (head === 'arc') throw new Error('This PCB has curved tracks, which the router cannot see. Its tracks can only be changed in KiCad.');
     if (head === 'via' && /^\(\s*via\s+(blind|buried|micro)\b/.test(form)) {
-      throw new Error('This PCB has blind, buried or micro vias, which the router reads as through vias. It cannot be rerouted in part.');
+      throw new Error('This PCB has blind, buried or micro vias, which the router reads as through vias. Its tracks can only be changed in KiCad.');
     }
     if (head === 'net') {
       const [id, name] = field(form, 'net', 2) || [];
@@ -205,25 +203,44 @@ export function ripUp(text, { tracks, vias }) {
       continue;
     }
     const net = nets.get(field(form, 'net', 1)?.[0]) ?? '';
-    const isVia = head === 'via';
-    const key = isVia
-      ? viaKey({ net, at: point(field(form, 'at', 2)) })
-      : trackKey({
+    const place = { start, end, locked: /\(\s*locked\s+yes\s*\)|^\(\s*\w+\s+locked\s/.test(form) };
+    if (head === 'via') {
+      const at = point(field(form, 'at', 2));
+      vias.push({ ...place, key: viaKey({ net, at }), net, at });
+    } else {
+      const track = {
         net,
         layer: field(form, 'layer', 1)[0],
+        width_mm: Number(field(form, 'width', 1)?.[0]),
         from: point(field(form, 'start', 2)),
         to: point(field(form, 'end', 2)),
-      });
-    if (!(isVia ? wantedVias : wantedTracks).has(key)) continue;
-    found.add(key);
-    if (/\(\s*locked\s+yes\s*\)|^\(\s*\w+\s+locked\s/.test(form)) {
+      };
+      tracks.push({ ...place, key: trackKey(track), ...track });
+    }
+  }
+  return { tracks, vias, netIds: new Map([...nets].map(([id, name]) => [name, id])) };
+}
+
+/** Lift marked tracks and vias out of the file. Everything else keeps its exact text. */
+export function ripUp(text, { tracks, vias }) {
+  const wanted = new Set([...tracks.map(trackKey), ...vias.map(viaKey)]);
+  const file = readCopper(text);
+  const removed = { tracks: 0, vias: 0, locked: 0 };
+  const lifted = new Set();
+  const found = new Set();
+  let out = '';
+  let copied = 0;
+  for (const item of [...file.tracks, ...file.vias].sort((a, b) => a.start - b.start)) {
+    if (!wanted.has(item.key)) continue;
+    found.add(item.key);
+    if (item.locked) {
       removed.locked++;
       continue;
     }
-    removed[isVia ? 'vias' : 'tracks']++;
-    lifted.add(key);
-    out += text.slice(copied, start);
-    copied = end;
+    removed[item.at ? 'vias' : 'tracks']++;
+    lifted.add(item.key);
+    out += text.slice(copied, item.start);
+    copied = item.end;
   }
-  return { text: out + text.slice(copied), removed, lifted, missing: wantedTracks.size + wantedVias.size - found.size };
+  return { text: out + text.slice(copied), removed, lifted, missing: wanted.size - found.size };
 }

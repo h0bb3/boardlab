@@ -42,6 +42,11 @@ and RS-274X Gerber + Excellon drill export.
   tell the Designer or your MCP agent "reroute this", "make this shorter", or
   "move this away from the antenna". Everything else stays in place, and the
   result is a proposal with DRC to review, apply, and undo.
+- **Manual routing by an agent:** `get_copper` gives pads, tracks, vias,
+  keepouts and each net's width, clearance and via size. `add_track`,
+  `add_via`, `move_copper` and `remove_copper` collect in one proposal with
+  DRC. A short, a clearance error or copper outside the board is refused with
+  the reason.
 - **Honest chat modes & optional in-browser AI (`src/ai/`):**
   - Without an AI connected, the Designer panel clearly shows **Demo · local
     commands** (local keyword shortcuts and guided demo steps) with one-click
@@ -49,7 +54,7 @@ and RS-274X Gerber + Excellon drill export.
   - Optionally enable **Browser AI** directly in your browser using your own
     API key (Anthropic, Google Gemini, OpenRouter) or a local Ollama /
     OpenAI-compatible endpoint — streaming replies, Stop/cancel button, and a
-    real tool-calling loop over all 27 BoardLab commands. Keys stay strictly
+    real tool-calling loop over all 32 BoardLab commands. Keys stay strictly
     in your browser (`sessionStorage` by default; `localStorage` only on
     explicit opt-in, and never on the GitHub Pages mirror
     <https://h0bb3.github.io/boardlab/>, whose storage other sites share) and are never sent to `vibedit.app` or any server proxy.
@@ -60,11 +65,12 @@ and RS-274X Gerber + Excellon drill export.
   - Standalone local server (`bridge/server.js`): adds headless native MCP
     (`POST /BoardLab/mcp`), read-only `GET /BoardLab/api/parts`, and
     UI-consented multi-threaded routing (`POST /BoardLab/api/route`).
-  - 27 canonical MCP tools: `project_status`, `load_project`,
+  - 32 canonical MCP tools: `project_status`, `load_project`,
     `set_requirement`, `add_block`, `search_parts`, `bind_part`, `add_symbol`,
     `connect_pins`, `set_no_connect`, `check_schematic`, `compile_to_pcb`,
     `estimate_cost`, `get_board_state`, `get_selection`, `load_board`,
-    `route_board`, `reroute_selection`, `inspect_diff`, `apply_proposal`, `discard_proposal`,
+    `route_board`, `reroute_selection`, `get_copper`, `add_track`, `add_via`,
+    `move_copper`, `remove_copper`, `inspect_diff`, `apply_proposal`, `discard_proposal`,
     `run_drc`, `explain_issue`, `set_view`, `preview_board`, `export_files`,
     `undo`, `redo`, plus `boardlab_status`.
 

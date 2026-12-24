@@ -204,6 +204,21 @@ non-obvious facts here in the same commit as the work.
   refuses marked nets with open connections and no pour, because the router
   would finish them too. A result that only removes copper is not offered.
   Avoid boxes go out from pad edges, and the distance is measured on the result.
+- **Manual routing (`src/doc/edit.js`)** writes tracks and vias into the
+  `.kicad_pcb` text and reads the file back for DRC. Edits collect in the
+  pending proposal, while `route_board` starts from the approved revision and
+  replaces it. A new DRC error refuses the edit, except open connections, since
+  a track drawn in steps leaves some. The DRC report does not say what a track
+  hits, so `collisions` works that out for the message and never decides.
+  `move_copper` rewrites forms in place to keep UUIDs and settings. It joins
+  only what meets on the centre line. Copper that merely overlaps comes loose,
+  which the reply shows as an open connection.
+  A moved track can keep its net's length and count, so `computeBoardDiff` also
+  compares positions.
+  Coordinates are PCB millimetres with Y up in every tool. KiCad files and
+  `placement_mm` have Y down.
+  The headless server masks anything like a path in errors, and `/CLOCK` is a
+  net name. Tools in `NAMES_NETS` clean only the router's own errors.
 - **Apply and Discard** can wait in the queue behind a command that replaces the
   proposal. Pass the `sha256` of the proposal the user saw, as the buttons do.
 - **Local WASM only on the hosted site (no server-side routing on `vibedit.app`):**

@@ -64,6 +64,20 @@ export function explainBoardSummary(inspect) {
   );
 }
 
+/** A net's tracks and vias as text, to tell a moved track from an unchanged one of equal length. */
+function copperByNet(inspect) {
+  const place = ([x, y]) => `${x.toFixed(4)},${y.toFixed(4)}`;
+  const nets = new Map();
+  const add = (id, text) => (nets.get(id) ?? nets.set(id, []).get(id)).push(text);
+  for (const t of inspect?.traces || []) {
+    for (let i = 1; i < t.pts.length; i++) {
+      add(t.net_id, [t.layer, t.width_mm, ...[place(t.pts[i - 1]), place(t.pts[i])].sort()].join(' '));
+    }
+  }
+  for (const v of inspect?.vias || []) add(v.net_id, `via ${place([v.x_mm, v.y_mm])} ${v.radius_mm} ${v.drill_mm}`);
+  return id => (nets.get(id) || []).sort().join('|');
+}
+
 /**
  * Computes a structured diff between a base inspect snapshot and a candidate/routed inspect snapshot.
  * @param {object} baseInspect
@@ -75,6 +89,8 @@ export function computeBoardDiff(baseInspect, nextInspect) {
   const baseNets = new Map((baseInspect?.nets || []).map((x) => [x.name, x]));
   const nextNets = new Map((nextInspect?.nets || []).map((x) => [x.name, x]));
   const changedNets = [];
+  const copperBefore = copperByNet(baseInspect);
+  const copperAfter = copperByNet(nextInspect);
   // Preserve the new board's order, then report nets that disappeared.
   for (const name of new Set([...nextNets.keys(), ...baseNets.keys()])) {
     const prev = baseNets.get(name);
@@ -86,7 +102,8 @@ export function computeBoardDiff(baseInspect, nextInspect) {
       prev.trace_count !== net.trace_count ||
       prev.via_count !== net.via_count ||
       prev.has_pour !== net.has_pour ||
-      Math.abs((prev.length_mm || 0) - (net.length_mm || 0)) > 0.01
+      Math.abs((prev.length_mm || 0) - (net.length_mm || 0)) > 0.01 ||
+      copperBefore(prev.id) !== copperAfter(net.id)
     ) {
       changedNets.push({
         name,
@@ -134,7 +151,7 @@ function explainCounts(diff) {
   const open = diff.open_delta === 0
     ? `Open connections stayed at ${diff.open_after}`
     : `Open connections went from ${diff.open_before} to ${diff.open_after}`;
-  if (!count) return `${open}. No net statistics changed.`;
+  if (!count) return `${open}. No net changed.`;
   const added = diff.changed_nets.filter(n => n.change === 'added').length;
   const removed = diff.changed_nets.filter(n => n.change === 'removed').length;
   const details = added || removed ? ` (${added} added, ${removed} removed)` : '';
@@ -142,11 +159,13 @@ function explainCounts(diff) {
 }
 
 export function explainRoutingDiff(diff, { engine, ms, applied = false } = {}) {
-  const router = engine === 'server' ? 'native server router' : 'local WebAssembly router';
   const time = typeof ms === 'number' ? ` in ${(ms / 1000).toFixed(2)} s` : '';
+  const done = engine === 'manual'
+    ? 'The copper was edited by hand.'
+    : `The ${engine === 'server' ? 'native server router' : 'local WebAssembly router'} finished${time}.`;
   const pourHint = diff.open_after > 0 ? 'Check whether a copper pour connects any remaining open nets. ' : '';
   return (
-    `The ${router} finished${time}. ${explainCounts(diff)} ${pourHint}` +
+    `${done} ${explainCounts(diff)} ${pourHint}` +
     `The result has ${fmtVias(diff.vias_after)} and ${diff.length_after_mm.toFixed(1)} mm of copper traces. ` +
     (applied ? 'Routing has been applied.' : 'Review the highlighted proposal in the 2D view before applying.')
   );
@@ -231,7 +250,7 @@ export function explainDrcIssue(issue) {
     limit_mm: issue.limit_mm,
     explanation: displayPcbText(`${issueSeverity(issue)} · ${plainWhy}${measure}`),
     recommended_action: issue.code === 'unconnected_items'
-      ? 'Try more autorouting passes or add a trace or via in KiCad to bridge the gap.'
+      ? 'Try more autorouting passes, or have an AI agent draw the missing track (add_track, add_via).'
       : displayPcbText(issue.suggestion),
   };
 }

@@ -1220,7 +1220,9 @@ function renderAll() {
   $('proposal-card').hidden = !prop;
   if (prop) {
     const d = prop.diff;
-    $('proposal-title').textContent = `Proposal (${prop.engine.toUpperCase()} · ${Math.round(prop.ms)} ms)`;
+    $('proposal-title').textContent = prop.engine === 'manual'
+      ? 'Proposal (manual edits)'
+      : `Proposal (${prop.engine.toUpperCase()} · ${Math.round(prop.ms)} ms)`;
     $('proposal-meta').textContent = `Open ${d.open_before} → ${d.open_after} · ${fmtVias(d.vias_after)} · ${d.length_after_mm} mm · DRC ${prop.drc.error_count} err / ${prop.drc.warning_count} warn`;
     $('proposal-diff-body').innerHTML =
       `<div class="kpi-strip">` +

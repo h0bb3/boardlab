@@ -67,6 +67,7 @@ export const INSTRUCTIONS =
   'Edit the schematic with add_symbol, connect_pins, and set_no_connect, then run check_schematic (ERC) to verify zero output conflicts (TX<->TX), undriven inputs (RX<->RX), missing power, voltage mismatches, or symbol-to-footprint pin-map errors. ' +
   'Once ERC passes, call compile_to_pcb to generate a real KiCad 9 .kicad_pcb + .kicad_pro (including RF antenna keepout zones), then route_board, inspect_diff, run_drc, apply_proposal, and export_files. ' +
   'The user can mark tracks, vias, or an area on the PCB. For "reroute this", "make this shorter", or "move this away from the antenna" use reroute_selection, which replaces only the marked copper and leaves the rest of the board as it is. Never answer such a request with route_board. ' +
+  'To route by hand, read positions and rules with get_copper, then use add_track, add_via, move_copper and remove_copper. Edits collect in one pending proposal. Apply it before route_board, which starts from the current revision and replaces the proposal. ' +
   'Every built-in ERC and DRC report explicitly lists unsupported checks — always surface those limits honestly before manufacturing. ' +
   'When the user says "this" or "here", call get_selection first; use preview_board (with view_mode "blocks", "schematic", "pcb", or "active") to inspect any view visually as a PNG. ' +
   'All requirement, part, schematic, compilation, and routing edits are undoable revisions (undo, redo). Never initiate real component or PCB purchases or transmit private boards off-device without explicit user consent.';
@@ -78,6 +79,7 @@ export const READS = new Set([
   'estimate_cost',
   'get_board_state',
   'get_selection',
+  'get_copper',
   'inspect_diff',
   'run_drc',
   'explain_issue',
@@ -96,6 +98,38 @@ const tool = (name, description, properties = {}, required = []) => ({
   description,
   input: { type: 'object', properties, required, additionalProperties: false },
 });
+
+const list = (items, description, more = {}) => ({ type: 'array', items, description, ...more });
+const point = (description) => ({ type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description });
+const box = (description) => ({
+  type: 'array',
+  items: { type: 'number' },
+  minItems: 4,
+  maxItems: 4,
+  description: `${description} [min_x, min_y, max_x, max_y] in PCB millimetres (Y up).`,
+});
+
+// Shared by the manual routing tools.
+const EDITING =
+  'The change joins the pending proposal, or starts one, and is committed with apply_proposal. A short circuit, too little clearance or copper outside the board is refused with the reason, and nothing changes.';
+const CHOOSING =
+  'Name them with tracks and vias as get_copper lists them, or with nets and/or area_mm. Without any of these it takes what the user marked (see get_selection).';
+const choice = {
+  tracks: list(
+    {
+      type: 'object',
+      properties: { net: str('Net name'), layer: str('Copper layer'), from: point('One end'), to: point('Other end') },
+      required: ['net', 'layer', 'from', 'to'],
+    },
+    'Exact tracks, as listed by get_copper.'
+  ),
+  vias: list(
+    { type: 'object', properties: { net: str('Net name'), at: point('Centre') }, required: ['net', 'at'] },
+    'Exact vias, as listed by get_copper.'
+  ),
+  nets: list(str('Net name'), 'All copper on these nets. Add area_mm to take only a part.'),
+  area_mm: box('All tracks and vias touching this area:'),
+};
 
 export const TOOLS = [
   // --- Step 2: Requirements, Block Diagram, LCSC/JLCPCB Catalog, Schematic & ERC ---
@@ -333,6 +367,51 @@ export const TOOLS = [
         description: 'Reroute tracks and vias touching this area instead of the marking: [min_x, min_y, max_x, max_y] in PCB millimetres (Y up). Combine with nets to narrow it.',
       },
     }
+  ),
+  tool(
+    'get_copper',
+    'Reads what you need to route by hand: pads, tracks, vias, keepouts and missing connections, with the track width, clearance and via size each net should have. Pass nets to follow them, or area_mm to see everything that is in the way there. Positions are PCB millimetres with X to the right and Y up, so Y has the opposite sign of KiCad. Shows the pending proposal if there is one, otherwise the current board.',
+    {
+      nets: list(str('Net name'), 'Net names, e.g. ["GND"].'),
+      area_mm: box('Only what touches this area:'),
+      limit: int('Maximum number of each kind (default 100). counts gives the totals.', { minimum: 1, maximum: 500 }),
+    }
+  ),
+  tool(
+    'add_track',
+    `Draws a track through your points on one copper layer. It starts and ends exactly where you say, so begin and end on a pad, via or track of the same net (see get_copper). To change layer, end at a point, call add_via there, and continue from it on the other layer. ${EDITING}`,
+    {
+      net: str('Net name, exactly as get_copper gives it.'),
+      layer: str('Copper layer, e.g. "F.Cu" (front) or "B.Cu" (back).'),
+      points: list(point('Position'), 'Two or more [x, y] positions in PCB millimetres (Y up). Straight lines join them.', { minItems: 2, maxItems: 200 }),
+      width_mm: num('Track width. Default: the rule for this net.', { minimum: 0.05, maximum: 20 }),
+    },
+    ['net', 'layer', 'points']
+  ),
+  tool(
+    'add_via',
+    `Adds a plated through via, which joins all copper layers at one point. ${EDITING}`,
+    {
+      net: str('Net name, exactly as get_copper gives it.'),
+      at: point('Centre in PCB millimetres (Y up).'),
+      diameter_mm: num('Outer diameter. Default: the rule for this net.', { minimum: 0.2, maximum: 10 }),
+      drill_mm: num('Hole diameter. Default: the rule for this net.', { minimum: 0.1, maximum: 9.9 }),
+    },
+    ['net', 'at']
+  ),
+  tool(
+    'move_copper',
+    `Moves tracks and vias. Tracks connected to them stretch to follow, and a short track is added where a pad or via stays behind. ${CHOOSING} ${EDITING}`,
+    {
+      by: point('Distance to move in millimetres: [dx, dy], where positive dy is up.'),
+      ...choice,
+    },
+    ['by']
+  ),
+  tool(
+    'remove_copper',
+    `Removes tracks and vias. The connections they carried become open. ${CHOOSING} ${EDITING}`,
+    choice
   ),
   tool(
     'inspect_diff',

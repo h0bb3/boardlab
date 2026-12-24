@@ -16,6 +16,7 @@ import {
   fmtVias,
   inspectDiff,
 } from '../src/doc/explain.js';
+import { describeCopper, editCopper, editReply } from '../src/doc/edit.js';
 import { markedCopper, requireSeenProposal, rerouteCopper } from '../src/doc/reroute.js';
 import { appendRevision, requirementLabel, routingLabel } from '../src/doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../src/eda/erc.js';
@@ -43,6 +44,7 @@ import { renderBlocksPng, renderBoardPng, renderSchematicPng } from './preview-p
 
 const INLINE_LIMIT_BYTES = 65_536;
 const MAX_DOWNLOAD_FILES = 64;
+const NAMES_NETS = new Set(['get_copper', 'add_track', 'add_via', 'move_copper', 'remove_copper', 'reroute_selection']);
 const MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024;
 
 export function safeDownloadFilename(name) {
@@ -76,6 +78,16 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
     highlight_component: '',
     focus_issue: '',
   };
+
+  // Host paths can only come from the router process, so its errors are cleaned here.
+  const clean = run => async opts => {
+    try {
+      return await run({ ...opts, routerBin });
+    } catch (err) {
+      throw new Error(sanitizeError(err?.message || err));
+    }
+  };
+  const partial = { inspect: clean(inspectNative), route: clean(opts => routeNative({ ...opts, deterministic: true })) };
 
   const currentRev = () => (cursor >= 0 ? history[cursor] : null);
   const currentProject = () => currentRev()?.project || null;
@@ -518,6 +530,24 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           next_step: `Inspect with inspect_diff, run_drc, or preview_board, then commit with apply_proposal({ base_revision: ${cur.revision} }).`,
         });
       }
+      if (name === 'get_copper') {
+        const entry = activeState();
+        return okJson({
+          target: entry === proposal ? 'proposal' : 'current',
+          revision: currentRev().revision,
+          ...describeCopper(entry.inspect, a),
+        });
+      }
+      if (['add_track', 'add_via', 'move_copper', 'remove_copper'].includes(name)) {
+        const cur = current();
+        if (!cur) return errText('No board is loaded. Call compile_to_pcb or load_board first.');
+        requireCurrentPcb(currentProject());
+        const out = await editCopper(name, { board: proposal ?? cur, approved: cur, args: a, inspect: partial.inspect });
+        proposal = out.proposal;
+        viewMode = 'pcb';
+        view.focus_issue = '';
+        return okJson(editReply(cur, out));
+      }
       if (name === 'reroute_selection') {
         const cur = current();
         if (!cur) return errText('No board is loaded. Call compile_to_pcb or load_board first.');
@@ -528,10 +558,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           approved: cur,
           marked: markedCopper(board.inspect, a),
           args: a,
-          router: {
-            inspect: (opts) => inspectNative({ ...opts, routerBin }),
-            route: (opts) => routeNative({ ...opts, deterministic: true, routerBin }),
-          },
+          router: partial,
         });
         proposal = out.proposal;
         viewMode = 'pcb';
@@ -925,6 +952,8 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
       }
       return errText(`Unknown tool "${name}".`);
     } catch (err) {
+      // Net names such as /CLOCK look like paths, and the caller needs them to correct a call.
+      if (NAMES_NETS.has(name)) return errText(err?.message || 'Command failed.');
       return errText(sanitizeError(err?.message || err || 'Command failed.'));
     }
   }

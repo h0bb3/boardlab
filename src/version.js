@@ -1,5 +1,5 @@
 // Written by tools/stamp.py: do not edit.
-export const BUILD = '91f50b3dff';
+export const BUILD = 'cdd8194ede';
 export const FILES = [
   "index.html",
   "style.css",
@@ -20,6 +20,7 @@ export const FILES = [
   "src/app.js",
   "src/demo/designer.js",
   "src/doc/copper.js",
+  "src/doc/edit.js",
   "src/doc/explain.js",
   "src/doc/reroute.js",
   "src/doc/revisions.js",

@@ -495,9 +495,11 @@ pub fn build_inspect_json(board: &Board, input_format: &str) -> String {
         let len = net_lengths_mm.get(&net.id).copied().unwrap_or(0.0);
         let open = net_open_counts.get(&net.id).copied().unwrap_or(0);
         let has_pour = pour_nets.contains_key(&net.id) || !net.signal_pour_layers.is_empty();
+        let class = board.clearance_class_for_net(net.id);
+        let via = &board.padstacks[board.via_padstack_for_net(net.id)];
         let _ = write!(
             out,
-            "{{\"id\":{},\"name\":{},\"pin_count\":{},\"open_connections\":{},\"trace_count\":{},\"via_count\":{},\"length_mm\":{},\"has_pour\":{}}}",
+            "{{\"id\":{},\"name\":{},\"pin_count\":{},\"open_connections\":{},\"trace_count\":{},\"via_count\":{},\"length_mm\":{},\"has_pour\":{},\"track_width_mm\":{},\"clearance_mm\":{},\"via_diameter_mm\":{},\"via_drill_mm\":{}}}",
             net.id,
             json_str(&net.name),
             net.pin_ids.len(),
@@ -505,7 +507,11 @@ pub fn build_inspect_json(board: &Board, input_format: &str) -> String {
             tc,
             vc,
             fmt_f64(len),
-            has_pour
+            has_pour,
+            fmt_f64(to_mm(board, (board.trace_half_width_for_net(net.id) * 2) as f64)),
+            fmt_f64(to_mm(board, board.clearance.value(class, class) as f64)),
+            fmt_f64(to_mm(board, (via.radius_on(0) * 2) as f64)),
+            fmt_f64(to_mm(board, (via.drill_radius * 2) as f64))
         );
     }
     out.push_str("],");

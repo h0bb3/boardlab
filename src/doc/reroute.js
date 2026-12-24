@@ -27,7 +27,7 @@ function samePath(before, after) {
   return holes(before) === holes(after) && drawn(before.tracks, after.tracks) && drawn(after.tracks, before.tracks);
 }
 
-function isBox(box) {
+export function isBox(box) {
   return Array.isArray(box) && box.length === 4 && box.every(Number.isFinite) && box[0] < box[2] && box[1] < box[3];
 }
 
@@ -49,6 +49,39 @@ export function requireSeenProposal(proposal, sha256) {
   }
 }
 
+export function listNets(nets) {
+  const names = nets.map(net => displayPcbText(net) || 'no net');
+  return names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more nets` : names.join(', ');
+}
+
+/** The proposal for a changed copy of the board, compared with the approved revision. */
+export async function proposalFrom({ board, approved, base, result, label, inspect }) {
+  // A fresh reading splits tracks the way the result does, so untouched nets compare equal.
+  const approvedInspect = board === approved ? base.inspect : (await inspect({
+    filename: board.filename, proBytes: board.proBytes, druBytes: board.druBytes, boardBytes: approved.boardBytes,
+  })).inspect;
+  const diff = computeBoardDiff(approvedInspect, result.inspect);
+  const { keepoutLabel } = board.inspect;
+  return {
+    baseRevision: approved.revision,
+    filename: board.filename,
+    proBytes: board.proBytes,
+    druBytes: board.druBytes,
+    format: board.format,
+    boardBytes: result.boardBytes,
+    routedOutputName: board.filename.replace(/\.kicad_pcb$/i, '_routed.kicad_pcb'),
+    routedOutputBytes: result.boardBytes,
+    inspect: keepoutLabel ? { ...result.inspect, keepoutLabel } : result.inspect,
+    drc: result.drc,
+    sha256: result.sha256,
+    ms: result.ms,
+    engine: result.engine,
+    // Applying commits everything in the proposal, not only the last change.
+    label: board === approved ? label : `Edited copper on ${listNets(diff.changed_nets.map(n => n.name))}`,
+    diff,
+  };
+}
+
 /** What to reroute: explicit nets and area from the call, otherwise what the user marked. */
 export function markedCopper(inspect, args, selection = null) {
   checkArgs(args);
@@ -64,7 +97,6 @@ export function markedCopper(inspect, args, selection = null) {
   if (!marked?.tracks) {
     throw new Error('No tracks or vias are marked on the PCB. Tap a track, or use Mark to pick several or an area. Agents can also pass nets or area_mm.');
   }
-  if ([...marked.tracks, ...marked.vias].some(c => !c.net)) throw new Error('The marking includes copper without a net, which the router cannot rebuild.');
   return copperSelection(marked);
 }
 
@@ -117,6 +149,7 @@ export async function rerouteCopper({ board, approved, marked, args, router }) {
   if (board.format !== 'kicad_pcb') {
     throw new Error('Only KiCad boards can be rerouted in part. A Specctra .dsn keeps its routing in a separate .ses file.');
   }
+  if (marked.nets.includes('')) throw new Error('The marking includes copper without a net, which the router cannot rebuild.');
   const margin = args.margin_mm ?? 1;
   const files = { filename: board.filename, proBytes: board.proBytes, druBytes: board.druBytes };
   // A fresh reading splits copper the way the result will, so untouched nets compare equal.
@@ -195,11 +228,7 @@ export async function rerouteCopper({ board, approved, marked, args, router }) {
   }
 
   const { res, after, length, opened } = best;
-  const approvedInspect = board === approved
-    ? base.inspect
-    : (await router.inspect({ ...files, boardBytes: approved.boardBytes })).inspect;
-  const names = marked.nets.map(displayPcbText);
-  const listed = names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more nets` : names.join(', ');
+  const listed = listNets(marked.nets);
   const rerouted = {
     nets: marked.nets,
     tracks_removed: removed.tracks,
@@ -212,26 +241,19 @@ export async function rerouteCopper({ board, approved, marked, args, router }) {
     vias_after: after.vias.length,
   };
   return {
-    proposal: {
-      baseRevision: approved.revision,
-      ...files,
-      format: board.format,
-      boardBytes: res.routedBytes,
-      routedOutputName: res.outputName,
-      routedOutputBytes: res.routedBytes,
-      inspect: board.inspect.keepoutLabel ? { ...res.inspect, keepoutLabel: board.inspect.keepoutLabel } : res.inspect,
-      drc: res.drc,
-      sha256: res.sha256,
-      ms,
-      engine: res.engine,
+    proposal: await proposalFrom({
+      board,
+      approved,
+      base,
+      result: { ...res, boardBytes: res.routedBytes, ms },
       label: `Rerouted ${listed}`,
-      diff: computeBoardDiff(approvedInspect, res.inspect),
-    },
+      inspect: router.inspect,
+    }),
     rerouted,
     selection: copperSelection(best.added),
     explanation:
       `Rerouted only the marked copper on ${listed}: ${fmtMm(lengthBefore, 1)} → ${fmtMm(length, 1)} on ` +
-      `${names.length === 1 ? 'that net' : 'those nets'}, ${fmtVias(before.vias.length)} → ${after.vias.length}. All other copper is unchanged. ` +
+      `${marked.nets.length === 1 ? 'that net' : 'those nets'}, ${fmtVias(before.vias.length)} → ${after.vias.length}. All other copper is unchanged. ` +
       (best.detour ? 'The router first chose the same path again, so this one goes around the middle of it. ' : '') +
       (best.margin !== undefined && best.margin < margin ? `There was only room for ${fmtMm(best.margin)} of clearance. ` : '') +
       (removed.locked ? `${removed.locked} locked in KiCad stayed in place. ` : '') +

@@ -13,6 +13,7 @@ import {
   inspectDiff,
 } from '../doc/explain.js';
 import { selectionForAgent } from '../doc/copper.js';
+import { describeCopper, editCopper, editReply } from '../doc/edit.js';
 import { markedCopper, requireSeenProposal, rerouteCopper } from '../doc/reroute.js';
 import { requirementLabel } from '../doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../eda/erc.js';
@@ -565,6 +566,35 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
           explanation: explainRoutingDiff(diff, { engine: res.engine, ms: res.ms }),
           next_step: `Review the proposal in the 2D viewer, then commit with apply_proposal({ base_revision: ${cur.revision} }).`,
         };
+      } finally {
+        store.setBusy(false);
+      }
+    }
+
+    if (name === 'get_copper') {
+      const entry = store.active('active');
+      if (!entry) throw new Error('No PCB is loaded or compiled yet. Call compile_to_pcb or load_board first.');
+      return {
+        target: entry === store.state.proposal ? 'proposal' : 'current',
+        revision: store.currentRev().revision,
+        ...describeCopper(entry.inspect, a),
+      };
+    }
+
+    if (['add_track', 'add_via', 'move_copper', 'remove_copper'].includes(name)) {
+      const cur = store.current();
+      if (!cur) throw new Error('No PCB is loaded or compiled yet. Call compile_to_pcb or load_board first.');
+      requireCurrentPcb(store.currentProject());
+      const { proposal, selection } = store.state;
+      store.setBusy(true, 'Editing copper…');
+      try {
+        const out = await editCopper(name, {
+          board: proposal ?? cur, approved: cur, args: a, selection, inspect: routerClient.inspect,
+        });
+        store.setViewMode('pcb');
+        store.setProposal({ ...out.proposal, marking: proposal ? proposal.marking : selection }, out.selection);
+        syncCanvases();
+        return editReply(cur, out);
       } finally {
         store.setBusy(false);
       }
