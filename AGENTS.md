@@ -187,11 +187,13 @@ non-obvious facts here in the same commit as the work.
 - **Workspace drag-and-drop (`#drop-overlay`):** Dropping files onto `.workspace`
   runs through the same `queueImport`/`importFiles` path as `#file-input` so
   validation, error toasts, and slow-start protection stay identical.
-  `#drop-overlay` uses `pointer-events: none` with an enter/leave depth counter
-  so moving across child nodes never flickers. Drops are ignored while
-  `#modal-backdrop` or `#busy-overlay` is visible, and window-level `dragover` /
-  `drop` listeners still prevent browser file navigation when dropping outside
-  `.workspace` or while blocked.
+  `#drop-overlay` uses `pointer-events: none` and tracks the last entered drag
+  target instead of an enter/leave counter, so moving across child nodes never
+  flickers and mid-drag DOM re-renders that remove a hovered node cannot leave
+  the overlay stuck. Drops are ignored while `#modal-backdrop` or
+  `#busy-overlay` is visible, and window-level `dragover` / `drop` listeners
+  still prevent browser file navigation when dropping outside `.workspace` or
+  while blocked.
 - **Canvas rendering** receives `resize` calls from the store without any
   change in size. Assigning either canvas dimension clears its bitmap even
   at the same value. Redraw on data changes and actual size or pixel ratio

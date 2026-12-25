@@ -1650,15 +1650,15 @@ async function checkDragDrop(cdp, sessionId, shotDir, mobile) {
     assert.ok(overlayMetrics.text.includes(ext), `Drop overlay must list ${ext}`);
   }
 
-  // Capture light & dark screenshots of the drop overlay for visual verification.
-  const savedTheme = await js(`document.documentElement.style.colorScheme || ''`);
-  await js(`document.documentElement.style.colorScheme = 'light'`);
+  // Capture light & dark screenshots of the drop overlay using the real theme toggle so canvases redraw.
   await sleep(60);
   await cdp.shot(sessionId, shotDir, `${device}-drop-overlay-light.png`);
-  await js(`document.documentElement.style.colorScheme = 'dark'`);
-  await sleep(60);
+  await js("document.getElementById('theme-btn').click()");
+  await sleep(80);
+  assert.equal(await js("document.getElementById('drop-overlay').hidden"), false);
   await cdp.shot(sessionId, shotDir, `${device}-drop-overlay-dark.png`);
-  await js(`document.documentElement.style.colorScheme = ${JSON.stringify(savedTheme)}`);
+  await js("document.getElementById('theme-btn').click()");
+  await sleep(60);
 
   // Crossing into child nodes and leaving them must not flicker or hide the overlay.
   const childEnter = await dispatchDrag('.inspector-pane', 'dragenter', probeFile);
@@ -1669,6 +1669,20 @@ async function checkDragDrop(cdp, sessionId, shotDir, mobile) {
   // Leaving .workspace to .appbar hides the overlay cleanly.
   const leftWs = await dispatchDrag('.inspector-pane', 'dragleave', probeFile, { relatedSelector: '.appbar' });
   assert.equal(leftWs.overlayHidden, true, 'dragleave out of .workspace must hide overlay');
+
+  // A node removed mid-drag (missing its dragleave) must not leave the overlay stuck when leaving the window.
+  await js(`(() => {
+    const n = document.createElement('div');
+    n.id = 'e2e-drag-ephemeral';
+    document.querySelector('.inspector-pane').appendChild(n);
+  })()`);
+  const ephEnter = await dispatchDrag('#e2e-drag-ephemeral', 'dragenter', probeFile);
+  assert.equal(ephEnter.overlayHidden, false);
+  await js("document.getElementById('e2e-drag-ephemeral')?.remove()");
+  const afterRemoveEnter = await dispatchDrag('#schematic-canvas', 'dragenter', probeFile);
+  assert.equal(afterRemoveEnter.overlayHidden, false);
+  const leaveWin = await dispatchDrag('#schematic-canvas', 'dragleave', probeFile);
+  assert.equal(leaveWin.overlayHidden, true, 'dragleave with relatedTarget null after mid-drag DOM removal must hide overlay');
 
   // 3. Drop .boardlab.json -> opens the USB-A project identically to #file-input.
   await dispatchDrag('.workspace', 'dragenter', probeFile);

@@ -2149,7 +2149,7 @@ async function openProject(file) {
 // File import (.boardlab.json, .kicad_pcb + optional .kicad_pro/.kicad_dru, or .dsn)
 const workspaceEl = document.querySelector('.workspace');
 const dropOverlay = $('drop-overlay');
-let dragDepth = 0;
+let dragTarget = null;
 
 function isFileDrag(e) {
   const dt = e.dataTransfer;
@@ -2168,7 +2168,7 @@ function showDropOverlay() {
 }
 
 function hideDropOverlay() {
-  dragDepth = 0;
+  dragTarget = null;
   dropOverlay.hidden = true;
 }
 
@@ -2196,7 +2196,7 @@ workspaceEl.addEventListener('dragenter', (e) => {
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
     return;
   }
-  dragDepth += 1;
+  dragTarget = e.target;
   if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
   showDropOverlay();
 });
@@ -2209,17 +2209,18 @@ workspaceEl.addEventListener('dragover', (e) => {
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
     return;
   }
+  dragTarget = e.target;
   if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
-  if (dropOverlay.hidden) {
-    dragDepth = Math.max(dragDepth, 1);
-    showDropOverlay();
-  }
+  if (dropOverlay.hidden) showDropOverlay();
 });
 
 workspaceEl.addEventListener('dragleave', (e) => {
   if (!isFileDrag(e)) return;
-  dragDepth = Math.max(0, dragDepth - 1);
-  if (dragDepth === 0 || (e.relatedTarget instanceof Node && !workspaceEl.contains(e.relatedTarget))) {
+  if (
+    e.target === dragTarget ||
+    (dragTarget && !dragTarget.isConnected) ||
+    (e.relatedTarget instanceof Node && !workspaceEl.contains(e.relatedTarget))
+  ) {
     hideDropOverlay();
   }
 });
