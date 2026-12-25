@@ -2402,6 +2402,51 @@ async function checkWorkspaceLayout(cdp, sessionId, shotDir) {
     }, sessionId);
     await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))');
   };
+  await run('load_project', { inject_uart_conflict: false });
+  for (const mode of ['blocks', 'schematic']) {
+    await run('set_view', { mode, fit: true });
+    for (const [w, h] of [[390, 844], [1440, 900], [861, 750], [540, 320]]) {
+      await resize(w, h);
+      const bar = await js(`(() => {
+        const el = document.querySelector('.view-overlay.top-bar');
+        const br = el.getBoundingClientRect();
+        const pane = document.querySelector('.viewport-pane').getBoundingClientRect();
+        const chip = document.getElementById('sch-status-chip');
+        const cr = chip.getBoundingClientRect();
+        const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        const buttons = [...el.querySelectorAll('button')].filter(b => b.checkVisibility());
+        const bRects = buttons.map(b => b.getBoundingClientRect());
+        const zoomBtns = ['fit-btn', 'zoom-out-btn', 'zoom-in-btn'].map(id => {
+          const r = document.getElementById(id).getBoundingClientRect();
+          return { id, left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+        });
+        return {
+          chipText: chip.textContent,
+          chipVisible: chip.checkVisibility(),
+          chipFits: chip.scrollWidth <= chip.clientWidth && cr.left >= pane.left && cr.right <= pane.right && cr.bottom <= pane.bottom,
+          chipClearOfButtons: bRects.every(r => !overlaps(r, cr)),
+          chipClearOfBar: !overlaps(br, cr),
+          barOverflow: el.scrollWidth > el.clientWidth,
+          allButtonsInBar: bRects.every(r => r.left >= br.left - 0.5 && r.right <= Math.min(br.right, pane.right) + 0.5),
+          zoomInRight: zoomBtns.find(z => z.id === 'zoom-in-btn').right,
+          paneRight: pane.right,
+        };
+      })()`);
+      assert.equal(bar.chipText, 'USB-C · ERC PASS', `${mode} at ${w}×${h}`);
+      assert.ok(bar.chipVisible && bar.chipFits && bar.chipClearOfButtons, `${mode} ERC PASS chip at ${w}×${h}: ${JSON.stringify(bar)}`);
+      if (w !== 540) {
+        assert.equal(bar.barOverflow, false, `${mode} top-bar overflowed at ${w}×${h}: ${JSON.stringify(bar)}`);
+        assert.ok(bar.allButtonsInBar, `${mode} toolbar button clipped at ${w}×${h}: ${JSON.stringify(bar)}`);
+        assert.ok(bar.zoomInRight <= w, `${mode} "+" button clipped at ${w}×${h}: ${bar.zoomInRight} > ${w}`);
+      }
+      if (w <= 860 || h <= 500) {
+        assert.ok(bar.chipClearOfBar, `${mode} status chip overlapped top-bar at ${w}×${h}`);
+      }
+    }
+    await resize(390, 844);
+    await js("document.getElementById('zoom-in-btn').click(); document.getElementById('zoom-out-btn').click(); document.getElementById('fit-btn').click()");
+  }
+
   await run('load_project', { inject_uart_conflict: true });
   for (const height of [390, 320]) {
     await resize(844, height);
@@ -2423,6 +2468,7 @@ async function checkWorkspaceLayout(cdp, sessionId, shotDir) {
 
   await run('load_project');
   await run('compile_to_pcb');
+  assert.equal(await js("document.getElementById('sch-status-group').hidden"), true, 'PCB mode must hide #sch-status-group');
   const checkCaption = async (stage) => {
     for (const [w, h] of [[1440, 900], [1024, 800], [861, 750], [540, 320], [568, 320], [390, 844]]) {
       await resize(w, h);

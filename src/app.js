@@ -1183,15 +1183,18 @@ function renderAll() {
   });
 
   // Schematic / Blocks status chip
+  const schGroup = $('sch-status-group');
   const schChip = $('sch-status-chip');
   if (!isPcbMode && proj) {
     const erc = proj.erc;
+    schGroup.hidden = false;
     schChip.hidden = false;
     schChip.className = `meta-chip ${erc?.error_count > 0 ? 'err' : erc?.warning_count > 0 ? 'warn' : ''}`;
     schChip.textContent = erc?.passed
       ? `${proj.requirements.usb_connector?.value || 'PCB'} · ERC PASS`
       : `ERC: ${erc?.error_count ?? 0} err`;
   } else {
+    schGroup.hidden = true;
     schChip.hidden = true;
   }
 

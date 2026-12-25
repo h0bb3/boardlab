@@ -322,6 +322,12 @@ non-obvious facts here in the same commit as the work.
   previews keep the same information on one line. At 861 px the viewer
   has 451 px. Keep “this” and coordinates together below the caption
   and notifications clear of both the caption and the Checks footer.
+  On mobile and low landscape viewports (`<= 860 px` or landscape `<= 500 px`
+  tall), `#sch-status-group` floats below `.top-bar` (`top: 45px; right: 6px`,
+  matching `#board-caption` in PCB mode) so `Blocks`/`Schematic`/`PCB` and
+  `Fit`/`−`/`+` always fit inside 390 px without clipping `+` even when
+  `USB-C · ERC PASS` is shown with wide fonts, and `#sch-status-group` is
+  hidden in PCB mode so it leaves no empty flex gap.
 - **Step 2 schematic, parts, and ERC (`src/eda/`):**
   - Requirements explicitly separate `confirmed`, `assumed` (defaults), and
     `open` (unanswered) entries. Requirement swaps (such as `USB-C` ↔ `USB-A`)

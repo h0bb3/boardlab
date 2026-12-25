@@ -1941,6 +1941,23 @@ code {
     flex: none;
   }
 
+  .view-overlay.top-bar #sch-status-group {
+    position: absolute;
+    top: 45px;
+    right: 6px;
+    z-index: 2;
+    max-width: calc(100% - 12px);
+    pointer-events: none;
+  }
+
+  .view-overlay.top-bar #sch-status-chip {
+    font-size: 11px;
+    padding: 3px 8px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .proposal-banner {
     position: static;
     border-radius: 0;
