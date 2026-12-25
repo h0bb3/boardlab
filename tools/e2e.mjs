@@ -9,6 +9,7 @@
 //       -> Open nets, preview + discard, apply + undo/redo -> RS-274X Gerbers + Excellon drill
 //       -> Stale PCB after a connector swap, previous board download, undo/redo and recompile
 //       -> Fabrication warnings on the approved board, including copper zones and pending proposals
+//       -> Save the schematic project, open it in a new tab and continue
 //       -> Read-only revision history in Export, including redo branches and pending proposals
 //   - Manual routing over MCP: track, via, layer change, move, remove, apply + undo/redo
 //   - Marked copper on PIC Programmer: tap, area, pinch, reroute, discard, chat, apply + undo/redo, MCP
@@ -1331,6 +1332,108 @@ async function checkStalePcb(cdp, sessionId, shotDir, mobile, profileDir) {
   console.log(`  ${device} stale USB-C PCB: blocked route and fab, preview, download, undo/redo, USB-A recompile and export passed`);
 }
 
+/** Save an edited schematic from Export, then open the file in a new tab through Import. */
+async function checkProjectFile(cdp, shotDir, mobile, profileDir) {
+  // The suite's own server allows 300 requests a minute, which two more page loads can exceed.
+  const srv = await start({ port: 0, host: '127.0.0.1', base: '/BoardLab', serveStatic: true });
+  const baseUrl = `http://127.0.0.1:${srv.port}`;
+  const device = mobile ? 'mobile' : 'desktop';
+  const targets = [];
+  const openTab = async () => {
+    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+    targets.push(targetId);
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+    for (const domain of ['Page', 'Runtime', 'Log', 'DOM']) await cdp.send(`${domain}.enable`, {}, sessionId);
+    await cdp.send('Emulation.setDeviceMetricsOverride', mobile
+      ? { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }
+      : { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
+    if (mobile) await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 }, sessionId);
+    await cdp.send('Page.navigate', { url: `${baseUrl}/` }, sessionId);
+    await cdp.waitFor(sessionId, 'Boolean(window.boardlab?.state().history[0]?.project && !boardlab.state().busy)');
+    return sessionId;
+  };
+  const press = async (tab, id) => {
+    const element = `document.getElementById('${id}')`;
+    await cdp.evalJs(tab, `${element}.scrollIntoView({ block: 'center' })`);
+    if (mobile) await cdp.tap(tab, element);
+    else await cdp.click(tab, element);
+  };
+  const show = (tab, name) => cdp.evalJs(tab, `document.querySelector('[data-tab="${name}"]').click()`);
+  const saved = tab => cdp.evalJs(tab, `(() => {
+    const p = boardlab.state().history[boardlab.state().cursor].project;
+    const { stale, erc, ...rest } = p;
+    return JSON.parse(JSON.stringify(rest));
+  })()`);
+  const choose = async (tab, file) => {
+    const { root } = await cdp.send('DOM.getDocument', {}, tab);
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#file-input' }, tab);
+    await cdp.send('DOM.setFileInputFiles', { nodeId, files: [file] }, tab);
+  };
+
+  const first = await openTab();
+  await show(first, 'parts');
+  await press(first, 'swap-usba-btn');
+  await cdp.waitFor(first, 'boardlab.state().cursor === 1');
+  await cdp.run(first, 'bind_part', { ref: 'U1', part: 'ch340c' });
+  await show(first, 'export');
+  assert.equal(await cdp.evalJs(first, "document.getElementById('dl-board-btn').disabled"), true);
+  await cdp.shot(first, shotDir, `${device}-project-save.png`);
+  const downloadPath = path.join(profileDir, `project-${device}`);
+  const file = path.join(downloadPath, 'zigbee-dongle.boardlab.json');
+  await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+  try {
+    await press(first, 'save-project-btn');
+    for (let i = 0; i < 50 && !fs.existsSync(file); i++) await sleep(100);
+  } finally {
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'default' });
+  }
+  const expected = await saved(first);
+
+  const second = await openTab();
+  assert.equal((await saved(second)).requirements.usb_connector.value, 'USB-C');
+  const broken = path.join(downloadPath, 'broken.json');
+  fs.writeFileSync(broken, '{"format":');
+  await choose(second, broken);
+  await cdp.waitFor(second, "/damaged/.test(document.getElementById('toast').textContent)");
+  assert.equal((await saved(second)).requirements.usb_connector.value, 'USB-C', 'A damaged file must leave the project alone');
+
+  // A browser names a repeated download like this.
+  const repeated = path.join(downloadPath, 'zigbee-dongle.boardlab (1).json');
+  fs.copyFileSync(file, repeated);
+  await choose(second, repeated);
+  await cdp.waitFor(second, "boardlab.state().history[0].label.startsWith('Opened')");
+  assert.deepEqual(await saved(second), expected);
+  const ui = await cdp.evalJs(second, `({
+    select: document.getElementById('demo-select').selectedOptions[0].textContent,
+    usbA: document.getElementById('swap-usba-btn').getAttribute('aria-pressed'),
+    bom: [...document.querySelectorAll('#bom-list [data-bom-ref]')].map(b => b.dataset.bomRef),
+    rev: document.getElementById('rev-pill').textContent,
+    mode: boardlab.state().viewMode,
+    overflow: document.documentElement.scrollWidth > innerWidth,
+  })`);
+  assert.ok(!ui.bom.includes('R1') && ui.bom.includes('U1'));
+  assert.deepEqual({ ...ui, bom: null }, {
+    select: 'Opened: Zigbee 3.0 USB Dongle', usbA: 'true', bom: null, rev: 'Rev 1', mode: 'schematic', overflow: false,
+  });
+  await sleep(200);
+  await cdp.shot(second, shotDir, `${device}-project-opened.png`);
+
+  // Keep editing, then build the next board from it.
+  await show(second, 'parts');
+  await press(second, 'swap-usbc-btn');
+  await cdp.waitFor(second, "boardlab.state().history[1]?.project.requirements.usb_connector.value === 'USB-C'");
+  await cdp.run(second, 'undo');
+  const uart = [{ net: 'UART_HOST_TX', pins: ['U1.5', 'U3.4'] }, { net: 'UART_HOST_RX', pins: ['U3.3', 'U1.6'] }];
+  await cdp.run(second, 'connect_pins', { wires: uart });
+  await cdp.run(second, 'compile_to_pcb');
+  await cdp.run(second, 'route_board', { engine: 'wasm', apply: true });
+  assert.equal((await cdp.run(second, 'get_board_state')).board.stats.open_connections, 0);
+  await cdp.run(second, 'export_files', { kind: 'manifest' });
+  for (const targetId of targets) await cdp.send('Target.closeTarget', { targetId });
+  await srv.close();
+  console.log(`  ${device} project file: USB-A saved, damaged file refused, opened in a new tab, edited, compiled and routed`);
+}
+
 async function generateFab(cdp, sessionId, mobile, historyOpen = false) {
   const js = expr => cdp.evalJs(sessionId, expr);
   // Measure from the top of Export, before scrolling to read the history.
@@ -1489,6 +1592,8 @@ async function checkRevisionHistory(cdp, sessionId, shotDir, mobile) {
   assert.equal(await js("document.getElementById('revision-history').open"), false);
   if (!mobile) {
     await js(`document.querySelector('[data-tab="export"]').focus()`);
+    await cdp.press(sessionId, 'Tab', 'Tab', 9);
+    assert.equal(await js('document.activeElement.id'), 'save-project-btn');
     await cdp.press(sessionId, 'Tab', 'Tab', 9);
   }
   const initial = await snapshot();
@@ -2347,6 +2452,7 @@ async function main() {
     await checkStalePcb(cdp, sessionId, shotDir, false, profileDir);
     await checkRevisionHistory(cdp, sessionId, shotDir, false);
     await checkExportWarnings(cdp, sessionId, shotDir, false);
+    await checkProjectFile(cdp, shotDir, false, profileDir);
 
     // =========================================================================
     // 3. Mobile viewport (390x844) — Blocks, Parts, Schematic+ERC, Routed PCB
@@ -2453,6 +2559,7 @@ async function main() {
     await checkStalePcb(cdp, mobSession, shotDir, true, profileDir);
     await checkRevisionHistory(cdp, mobSession, shotDir, true);
     await checkExportWarnings(cdp, mobSession, shotDir, true);
+    await checkProjectFile(cdp, shotDir, true, profileDir);
     await checkReroute(cdp, mobSession, shotDir, true);
     await checkManualRouting(cdp, mobSession, shotDir, true);
     await checkWorkspaceLayout(cdp, mobSession, shotDir);

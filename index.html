@@ -24,7 +24,7 @@
       <select id="demo-select" class="demo-select" aria-label="Project or demo board" title="Switch between the Zigbee dongle workflow and bundled KiCad/DSN bench boards"></select>
       <span id="rev-pill" class="rev-pill" title="Current revision">No project</span>
       <div class="app-actions">
-        <button id="import-btn" type="button" title="Import a KiCad .kicad_pcb (+ .kicad_pro) or Specctra .dsn file">Import</button>
+        <button id="import-btn" type="button" title="Open a saved BoardLab project (.boardlab.json), or import a KiCad .kicad_pcb (+ .kicad_pro) or Specctra .dsn file">Import</button>
         <button id="undo-btn" type="button" class="icon-btn" title="Undo revision" aria-label="Undo" disabled>↶</button>
         <button id="redo-btn" type="button" class="icon-btn" title="Redo revision" aria-label="Redo" disabled>↷</button>
         <button id="connect-btn" type="button" class="connect-btn off" title="Connect an external AI agent (Claude, Codex, Cursor) over MCP">
@@ -401,6 +401,14 @@
             <div id="fab-file-list" class="file-list"></div>
             <ul id="fab-notes" class="bullet-list"></ul>
           </div>
+          <div id="project-file-card" class="section-card" hidden>
+            <h3>Schematic project</h3>
+            <p class="hint">
+              Save requirements, parts and schematic to continue later: open the file with <strong>Import</strong>.
+              The PCB and its routing are not included.
+            </p>
+            <button type="button" id="save-project-btn" class="btn-secondary full-btn">Save project (.boardlab.json)</button>
+          </div>
           <details id="revision-history" class="section-card" hidden>
             <summary>Revision history <span id="history-current" class="pill-ro"></span></summary>
             <ol id="revision-list" reversed></ol>
@@ -425,7 +433,7 @@
       <span id="engine-badge" class="mono">WASM · offline ready</span>
     </footer>
 
-    <input id="file-input" type="file" accept=".kicad_pcb,.kicad_pro,.kicad_dru,.dsn" multiple hidden />
+    <input id="file-input" type="file" accept=".json,.kicad_pcb,.kicad_pro,.kicad_dru,.dsn" multiple hidden />
 
     <div id="modal-backdrop" class="modal-backdrop" hidden>
       <div id="modal-dialog" class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">

@@ -15,6 +15,7 @@ import {
 import { selectionForAgent } from '../doc/copper.js';
 import { describeCopper, editCopper, editReply, requireKnownArgs } from '../doc/edit.js';
 import { markedCopper, requireSeenProposal, rerouteCopper } from '../doc/reroute.js';
+import { openedLabel, openProjectFile, projectFile } from '../doc/project-file.js';
 import { requirementLabel } from '../doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../eda/erc.js';
 import { estimateProjectCost, searchParts } from '../eda/library.js';
@@ -190,6 +191,19 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         view_mode: store.state.viewMode,
         pcb_compiled: !!store.current(),
         ...summarizeProjectStatus(proj),
+      };
+    }
+
+    if (name === 'load_project' && a.content !== undefined) {
+      const proj = openProjectFile(a.content);
+      store.state.demoId = null;
+      store.loadProject(proj, openedLabel(proj), 'schematic');
+      syncCanvases({ refit: true });
+      return {
+        loaded: true,
+        revision: store.currentRev().revision,
+        view_mode: store.state.viewMode,
+        status: summarizeProjectStatus(proj),
       };
     }
 
@@ -868,8 +882,8 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
     }
 
     if (name === 'export_files') {
-      if (!['board', 'fab', 'manifest'].includes(a.kind)) {
-        throw new Error('export_files kind must be "board", "fab", or "manifest".');
+      if (!['project', 'board', 'fab', 'manifest'].includes(a.kind)) {
+        throw new Error('export_files kind must be "project", "board", "fab", or "manifest".');
       }
       const target = a.target ?? 'current';
       if (target !== 'current' && target !== 'proposal') {
@@ -877,6 +891,25 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       }
       if (a.download !== undefined && typeof a.download !== 'boolean') {
         throw new Error('export_files download must be a boolean.');
+      }
+      if (a.kind === 'project') {
+        const { filename, text } = projectFile(requireProject());
+        const bytes = enc.encode(text);
+        const saved = {
+          kind: 'project',
+          revision: store.currentRev().revision,
+          filename,
+          bytes: bytes.length,
+          sha256: await sha256Hex(bytes),
+        };
+        if (a.download === true) {
+          triggerDownload(filename, bytes, 'application/json');
+          return { ...saved, downloaded: true };
+        }
+        if (bytes.length > INLINE_LIMIT_BYTES) {
+          throw new Error(`The inline export limit is 64 KiB (${filename} is ${bytes.length} bytes). Pass download: true.`);
+        }
+        return { ...saved, text };
       }
       const entry = store.active(target);
       if (!entry) throw new Error(target === 'proposal' ? 'No pending routing proposal.' : 'No board is loaded.');

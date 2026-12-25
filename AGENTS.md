@@ -155,6 +155,20 @@ non-obvious facts here in the same commit as the work.
   Generate only, leaving the disclosure and background exports alone.
   Use the resolved requirement label and value for history, Undo and
   Redo in both command queues. Align descriptions across Rev 9 and 10.
+- **Project files (`src/doc/project-file.js`)** hold the schematic of the current
+  revision: requirements, blocks, parts, nets and placements. The PCB, its
+  routing, the history and the ERC report are left out. Opening runs ERC again
+  and marks the PCB as not compiled. Both queues save with
+  `export_files({ kind: "project" })` and open with `load_project({ content })`.
+  `readProject` lists every field and runs on both saving and opening. A new
+  project field must be added there, or it is silently lost. Symbol and part
+  IDs are now stored in users' files, so renaming or removing one makes those
+  files impossible to open. A file replaces the current project only after it
+  has passed every check. Recognise it by `.json`, since a repeated download
+  becomes `zigbee-dongle.boardlab (1).json`. An opened project has
+  `demoId: null`, so choosing the Zigbee demo again starts it over.
+  The Save card stands below the fabrication files. Above them it pushed
+  Generate out of the panel at 390 × 844.
 - **Canvas rendering** receives `resize` calls from the store without any
   change in size. Assigning either canvas dimension clears its bitmap even
   at the same value. Redraw on data changes and actual size or pixel ratio

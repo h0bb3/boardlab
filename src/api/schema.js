@@ -66,6 +66,7 @@ export const INSTRUCTIONS =
   'Use search_parts (read-only LCSC/JLCPCB catalog — never places orders) and bind_part to bind real part numbers, footprints, stock snapshots, and price breaks, and estimate_cost to compute BOM + bare PCB estimates. ' +
   'Edit the schematic with add_symbol, connect_pins, and set_no_connect, then run check_schematic (ERC) to verify zero output conflicts (TX<->TX), undriven inputs (RX<->RX), missing power, voltage mismatches, or symbol-to-footprint pin-map errors. ' +
   'Once ERC passes, call compile_to_pcb to generate a real KiCad 9 .kicad_pcb + .kicad_pro (including RF antenna keepout zones), then route_board, inspect_diff, run_drc, apply_proposal, and export_files. ' +
+  'To save the schematic and continue in another session, use export_files with kind "project" and later pass its text to load_project as content. ' +
   'The user can mark tracks, vias, or an area on the PCB. For "reroute this", "make this shorter", or "move this away from the antenna" use reroute_selection, which replaces only the marked copper and leaves the rest of the board as it is. Never answer such a request with route_board. ' +
   'To route by hand, read positions and rules with get_copper, then use add_track, add_via, move_copper and remove_copper. Edits collect in one pending proposal. Apply it before route_board, which starts from the current revision and replaces the proposal. ' +
   'Every built-in ERC and DRC report explicitly lists unsupported checks — always surface those limits honestly before manufacturing. ' +
@@ -139,8 +140,9 @@ export const TOOLS = [
   ),
   tool(
     'load_project',
-    'Creates or resets a BoardLab requirements + block diagram + schematic project (such as the guided Zigbee 3.0 USB Dongle).',
+    'Creates or resets a BoardLab requirements + block diagram + schematic project (such as the guided Zigbee 3.0 USB Dongle), or opens a saved project file given as content. Replaces the current project and its revision history. A saved project has no PCB: call compile_to_pcb after opening it.',
     {
+      content: str('Text of a .boardlab.json file from export_files({ kind: "project" }). Leave out the other arguments.'),
       preset: str('Project preset to create ("zigbee_dongle").', { enum: ['zigbee_dongle'] }),
       usb_connector: str('Initial USB connector choice: "USB-C" (default) or "USB-A".', {
         enum: ['USB-C', 'USB-A'],
@@ -492,10 +494,10 @@ export const TOOLS = [
   ),
   tool(
     'export_files',
-    'Exports a board snapshot (.kicad_pcb or .ses) or a fabrication package (RS-274X Gerbers for copper, solder mask, board outline + Excellon .drl drill file + manifest). Reports open_connections for the exported target. Warn the user if nonzero. Copper zones may need refilling in KiCad. If pcb_stale is true, recompile before requesting fab or manifest. Inline text stops at 64 KiB. Pass download: true for larger exports.',
+    'Exports the editable schematic project (.boardlab.json, reopened with load_project), a board snapshot (.kicad_pcb or .ses) or a fabrication package (RS-274X Gerbers for copper, solder mask, board outline + Excellon .drl drill file + manifest). Reports open_connections for an exported board or fabrication target. Warn the user if nonzero. Copper zones may need refilling in KiCad. If pcb_stale is true, recompile before requesting fab or manifest. Inline text stops at 64 KiB. Pass download: true for larger exports.',
     {
-      kind: str('What to export: "board" (routed .kicad_pcb or .ses), "fab" (RS-274X Gerbers + Excellon drill + manifest), or "manifest" (fab summary only).', {
-        enum: ['board', 'fab', 'manifest'],
+      kind: str('What to export: "project" (requirements, blocks, parts and schematic of the current revision, without the PCB), "board" (routed .kicad_pcb or .ses), "fab" (RS-274X Gerbers + Excellon drill + manifest), or "manifest" (fab summary only).', {
+        enum: ['project', 'board', 'fab', 'manifest'],
       }),
       target: str('Which board state to export: "current" (default, approved revision) or "proposal".', {
         enum: ['current', 'proposal'],

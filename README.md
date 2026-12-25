@@ -29,6 +29,12 @@ and RS-274X Gerber + Excellon drill export.
   supply-to-GND shorts), symbol-to-footprint pin-map mismatches, and
   unconnected pins, alongside explicit unsupported rules. Every fix is undoable
   in one step.
+- **Save and reopen a project:** **Save project** in Export writes the
+  requirements, blocks, parts and schematic of the current revision to a
+  `.boardlab.json` file. Open it with **Import** in any tab to keep editing.
+  The PCB and its routing are not in the file, so compile again after opening.
+  Agents use `export_files` with `kind: "project"` and `load_project` with
+  `content`.
 - **Schematic → real KiCad 9 PCB compiler (`src/eda/pcb-compiler.js`):**
   Compiles the verified schematic + footprints + RF antenna keepout zones into
   real `.kicad_pcb` + `.kicad_pro` files ready for autorouting.

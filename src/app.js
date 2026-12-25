@@ -13,6 +13,7 @@ import {
   fmtMm, fmtOpenConnections, fmtVias, issueSeverity,
 } from './doc/explain.js';
 import { mergeCopper } from './doc/copper.js';
+import { MAX_PROJECT_FILE_BYTES } from './doc/project-file.js';
 import { createStore } from './doc/state.js';
 import { explainErcIssue, explainErcSummary } from './eda/erc.js';
 import { estimateProjectCost, searchParts } from './eda/library.js';
@@ -1118,14 +1119,20 @@ function renderAll() {
 
   // Header selector sync
   const matchingDemo = DEMO_BOARDS.find((d) => d.id === s.demoId);
+  let custom = '';
+  if (proj) {
+    if (!matchingDemo) custom = `Opened: ${proj.meta.name}`;
+  } else if (cur && cur.filename !== matchingDemo?.filename) {
+    custom = `Imported: ${cur.filename}`;
+  }
   let customOpt = demoSelect.querySelector('option[value="__custom__"]');
-  if (cur && !proj && (!matchingDemo || cur.filename !== matchingDemo.filename)) {
+  if (custom) {
     if (!customOpt) {
       customOpt = document.createElement('option');
       customOpt.value = '__custom__';
       demoSelect.appendChild(customOpt);
     }
-    customOpt.textContent = `Imported: ${cur.filename}`;
+    customOpt.textContent = custom;
     demoSelect.value = '__custom__';
   } else {
     if (customOpt) customOpt.remove();
@@ -1367,6 +1374,8 @@ function renderAll() {
   if (exportNotice.textContent !== notice) exportNotice.textContent = notice;
   $('dl-board-btn').textContent = pcbStale ? 'Download previous PCB (.kicad_pcb)' : 'Download board (.kicad_pcb / .ses)';
   $('dl-board-btn').disabled = !cur || s.busy;
+  $('project-file-card').hidden = !proj;
+  $('save-project-btn').disabled = s.busy;
   $('gen-fab-btn').disabled = !canExportFab || s.busy;
 
   // The cursor marks a project step, even when its PCB is out of date.
@@ -2033,6 +2042,11 @@ $('drc-issue-list').addEventListener('click', (e) => {
   if (btn) openIssue(btn, drcGroups.All.find(i => i.id === btn.dataset.issueId), false);
 });
 
+$('save-project-btn').addEventListener('click', async () => {
+  const res = await commands.run('export_files', { kind: 'project', download: true });
+  showToast(res.ok ? `Saved ${res.result.filename} · Rev ${res.result.revision}` : res.error);
+});
+
 $('dl-board-btn').addEventListener('click', async () => {
   const res = await commands.run('export_files', { kind: 'board', target: 'current', download: true });
   if (res.ok) showToast(`Downloaded ${res.result.filename}`);
@@ -2080,15 +2094,34 @@ $('fab-file-list').addEventListener('click', (e) => {
   }
 });
 
-// File import (.kicad_pcb + optional .kicad_pro/.kicad_dru, or .dsn)
+async function openProject(file) {
+  if (file.size > MAX_PROJECT_FILE_BYTES) return showToast('Cannot open the project: the file is larger than 2 MB.');
+  const res = await commands.run('load_project', { content: await file.text() });
+  if (!res.ok) return showToast(res.error);
+  const { status } = res.result;
+  store.addMessage({
+    role: 'designer',
+    tool: 'load_project',
+    badge: 'Opened project',
+    text: `Opened ${status.name} from ${file.name} with ${status.schematic.symbol_count} components and ${status.schematic.net_count} nets. ` +
+      'The file has no PCB: compile the schematic again when ERC passes.',
+  });
+  showToast(`Opened ${file.name}`);
+}
+
+// File import (.boardlab.json, .kicad_pcb + optional .kicad_pro/.kicad_dru, or .dsn)
 $('import-btn').addEventListener('click', () => $('file-input').click());
 $('file-input').addEventListener('change', async (e) => {
   const list = [...(e.target.files || [])];
   e.target.value = '';
   if (!list.length) return;
   const boardFile = list.find((f) => /\.(kicad_pcb|dsn)$/i.test(f.name));
+  // A repeated download can be named "zigbee-dongle.boardlab (1).json".
+  const projectFile = list.find((f) => /\.json$/i.test(f.name));
+  if (projectFile && list.length > 1) return showToast('Select a project file on its own.');
+  if (projectFile) return openProject(projectFile);
   if (!boardFile) {
-    showToast('Select a .kicad_pcb or .dsn file (you may select its .kicad_pro alongside it).');
+    showToast('Select a .boardlab.json, .kicad_pcb or .dsn file (you may select its .kicad_pro alongside it).');
     return;
   }
   const proFile = list.find((f) => /\.kicad_pro$/i.test(f.name));

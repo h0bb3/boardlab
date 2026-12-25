@@ -6,7 +6,7 @@
 import { estimateProjectCost, getPart, getSymbol } from './library.js';
 import { runErc } from './erc.js';
 
-const REF_RE = /^[A-Za-z][A-Za-z0-9_]{0,15}$/;
+export const REF_RE = /^[A-Za-z][A-Za-z0-9_]{0,15}$/;
 const USB_SYMBOL_IDS = new Set(['usb_c_6p', 'usb_a_4p']);
 
 export function cloneProject(proj) {
