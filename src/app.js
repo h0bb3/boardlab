@@ -1165,6 +1165,7 @@ function renderAll() {
   // Busy overlay
   $('busy-overlay').hidden = !s.busy;
   $('busy-text').textContent = s.busyLabel || 'Working…';
+  if (s.busy) hideDropOverlay();
 
   // Canvas mode visibility (Blocks / Schematic vs PCB)
   const isPcbMode = s.viewMode === 'pcb';
@@ -1449,6 +1450,7 @@ function renderAll() {
 }
 
 function openModal(title, mode, html) {
+  hideDropOverlay();
   $('modal-title').textContent = title;
   $('modal-dialog').dataset.mode = mode;
   $('modal-body').innerHTML = html;
@@ -1660,7 +1662,8 @@ $('modal-backdrop').addEventListener('click', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  if (!$('modal-backdrop').hidden) closeModal();
+  if (!dropOverlay.hidden) hideDropOverlay();
+  else if (!$('modal-backdrop').hidden) closeModal();
   else if (activeTab === 'route' && !$('clear-net-btn').hidden) highlightOpenNet('');
   else if (!e.target.closest('input, textarea')) clearMarking();
 });
@@ -2144,12 +2147,111 @@ async function openProject(file) {
 }
 
 // File import (.boardlab.json, .kicad_pcb + optional .kicad_pro/.kicad_dru, or .dsn)
+const workspaceEl = document.querySelector('.workspace');
+const dropOverlay = $('drop-overlay');
+let dragDepth = 0;
+
+function isFileDrag(e) {
+  const dt = e.dataTransfer;
+  if (!dt) return false;
+  if (dt.types && Array.from(dt.types).includes('Files')) return true;
+  return Boolean(dt.files && dt.files.length > 0);
+}
+
+function isDropBlocked() {
+  return !$('modal-backdrop').hidden || !$('busy-overlay').hidden || store.state.busy;
+}
+
+function showDropOverlay() {
+  if (isDropBlocked()) return hideDropOverlay();
+  dropOverlay.hidden = false;
+}
+
+function hideDropOverlay() {
+  dragDepth = 0;
+  dropOverlay.hidden = true;
+}
+
 $('import-btn').addEventListener('click', () => $('file-input').click());
 let importing = Promise.resolve();
+function queueImport(list) {
+  if (!list.length) return;
+  importing = importing
+    .catch(() => {})
+    .then(() => importFiles(list))
+    .catch((err) => showToast(String(err?.message || err)));
+}
+
 $('file-input').addEventListener('change', (e) => {
   const list = [...(e.target.files || [])];
   e.target.value = '';
-  if (list.length) importing = importFiles(list).catch((err) => showToast(String(err?.message || err)));
+  queueImport(list);
+});
+
+workspaceEl.addEventListener('dragenter', (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault();
+  if (isDropBlocked()) {
+    hideDropOverlay();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+    return;
+  }
+  dragDepth += 1;
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  showDropOverlay();
+});
+
+workspaceEl.addEventListener('dragover', (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault();
+  if (isDropBlocked()) {
+    hideDropOverlay();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+    return;
+  }
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  if (dropOverlay.hidden) {
+    dragDepth = Math.max(dragDepth, 1);
+    showDropOverlay();
+  }
+});
+
+workspaceEl.addEventListener('dragleave', (e) => {
+  if (!isFileDrag(e)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0 || (e.relatedTarget instanceof Node && !workspaceEl.contains(e.relatedTarget))) {
+    hideDropOverlay();
+  }
+});
+
+workspaceEl.addEventListener('drop', (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault();
+  hideDropOverlay();
+  if (isDropBlocked()) return;
+  queueImport([...(e.dataTransfer?.files || [])]);
+});
+
+// Keep browser file navigation blocked when dropping outside .workspace or while blocked.
+window.addEventListener('dragover', (e) => {
+  if (!isFileDrag(e) || e.defaultPrevented) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+});
+
+window.addEventListener('drop', (e) => {
+  hideDropOverlay();
+  if (!isFileDrag(e) || e.defaultPrevented) return;
+  e.preventDefault();
+});
+
+window.addEventListener('dragend', hideDropOverlay);
+window.addEventListener('blur', hideDropOverlay);
+window.addEventListener('pointerdown', () => {
+  if (!dropOverlay.hidden) hideDropOverlay();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hideDropOverlay();
 });
 
 async function importFiles(list) {

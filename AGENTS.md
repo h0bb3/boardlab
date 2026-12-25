@@ -184,6 +184,14 @@ non-obvious facts here in the same commit as the work.
   Startup loads the demo only if no file was opened while the router loaded.
   The Save card stands below the fabrication files. Above them it pushed
   Generate out of the panel at 390 × 844.
+- **Workspace drag-and-drop (`#drop-overlay`):** Dropping files onto `.workspace`
+  runs through the same `queueImport`/`importFiles` path as `#file-input` so
+  validation, error toasts, and slow-start protection stay identical.
+  `#drop-overlay` uses `pointer-events: none` with an enter/leave depth counter
+  so moving across child nodes never flickers. Drops are ignored while
+  `#modal-backdrop` or `#busy-overlay` is visible, and window-level `dragover` /
+  `drop` listeners still prevent browser file navigation when dropping outside
+  `.workspace` or while blocked.
 - **Canvas rendering** receives `resize` calls from the store without any
   change in size. Assigning either canvas dimension clears its bitmap even
   at the same value. Redraw on data changes and actual size or pixel ratio

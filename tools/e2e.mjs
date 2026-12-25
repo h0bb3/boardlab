@@ -1581,6 +1581,197 @@ async function checkProjectFile(cdp, shotDir, mobile, profileDir) {
   console.log(`  ${device} project file: USB-A saved, damaged file refused, opened in a new tab and during a slow start, edited, compiled and routed`);
 }
 
+async function checkDragDrop(cdp, sessionId, shotDir, mobile) {
+  const device = mobile ? 'mobile' : 'desktop';
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (tool, args = {}) => cdp.run(sessionId, tool, args);
+
+  // Prepare real file payloads: a saved USB-A project, a KiCad PCB + PRO pair, and a Specctra DSN.
+  await run('load_project', { usb_connector: 'USB-A' });
+  const projectJson = (await run('export_files', { kind: 'project' })).text;
+  await run('load_project', { usb_connector: 'USB-C' });
+  const eccPcb = fs.readFileSync(path.join(ROOT, 'assets', 'demos', 'ecc83.kicad_pcb'), 'utf8');
+  const eccPro = fs.readFileSync(path.join(ROOT, 'assets', 'demos', 'ecc83.kicad_pro'), 'utf8');
+  const eccDsn = fs.readFileSync(path.join(ROOT, 'assets', 'demos', 'ecc83.dsn'), 'utf8');
+
+  const dispatchDrag = (selector, type, files = null, extra = {}) => js(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    const dt = new DataTransfer();
+    if (${JSON.stringify(files === null)}) {
+      dt.setData('text/plain', 'plain text selection');
+    } else {
+      for (const f of ${JSON.stringify(files || [])}) {
+        dt.items.add(new File([f.content], f.name, { type: f.type || 'application/octet-stream' }));
+      }
+    }
+    const init = { bubbles: true, cancelable: true, dataTransfer: dt };
+    if (${JSON.stringify(extra.relatedSelector || '')}) {
+      init.relatedTarget = document.querySelector(${JSON.stringify(extra.relatedSelector || '')});
+    }
+    const ev = new DragEvent(${JSON.stringify(type)}, init);
+    el.dispatchEvent(ev);
+    return {
+      defaultPrevented: ev.defaultPrevented,
+      overlayHidden: document.getElementById('drop-overlay').hidden,
+      pointerEvents: getComputedStyle(document.getElementById('drop-overlay')).pointerEvents,
+    };
+  })()`);
+
+  // 1. Plain text drag must not trigger the file drop overlay or preventDefault.
+  const textEnter = await dispatchDrag('.workspace', 'dragenter', null);
+  assert.equal(textEnter.overlayHidden, true, 'Non-file drag must keep drop overlay hidden');
+  assert.equal(textEnter.defaultPrevented, false, 'Non-file drag must not preventDefault');
+
+  // 2. File dragenter shows the translucent overlay with all accepted extensions; child crossings do not flicker.
+  const probeFile = [{ name: 'zigbee-dongle.boardlab.json', content: projectJson, type: 'application/json' }];
+  const entered = await dispatchDrag('.workspace', 'dragenter', probeFile);
+  assert.equal(entered.defaultPrevented, true);
+  assert.equal(entered.overlayHidden, false, 'File dragenter must show #drop-overlay');
+  assert.equal(entered.pointerEvents, 'none', '#drop-overlay must not intercept pointer/drag events');
+
+  const overlayMetrics = await js(`(() => {
+    const overlay = document.getElementById('drop-overlay');
+    const card = overlay.querySelector('.drop-card');
+    const ws = document.querySelector('.workspace').getBoundingClientRect();
+    const ov = overlay.getBoundingClientRect();
+    const cr = card.getBoundingClientRect();
+    return {
+      text: card.textContent,
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      coversWorkspace: Math.abs(ov.left - ws.left) <= 1 && Math.abs(ov.top - ws.top) <= 1
+        && Math.abs(ov.width - ws.width) <= 1 && Math.abs(ov.height - ws.height) <= 1,
+      cardInBounds: cr.left >= ov.left && cr.right <= ov.right + 1 && cr.top >= ov.top && cr.bottom <= ov.bottom + 1,
+    };
+  })()`);
+  assert.equal(overlayMetrics.overflowX, false, `${device} drop overlay must not cause horizontal overflow`);
+  assert.equal(overlayMetrics.coversWorkspace, true, `${device} drop overlay must cover .workspace`);
+  assert.equal(overlayMetrics.cardInBounds, true, `${device} drop card must fit inside overlay`);
+  for (const ext of ['.boardlab.json', '.kicad_pcb', '.kicad_pro', '.dsn']) {
+    assert.ok(overlayMetrics.text.includes(ext), `Drop overlay must list ${ext}`);
+  }
+
+  // Capture light & dark screenshots of the drop overlay for visual verification.
+  const savedTheme = await js(`document.documentElement.style.colorScheme || ''`);
+  await js(`document.documentElement.style.colorScheme = 'light'`);
+  await sleep(60);
+  await cdp.shot(sessionId, shotDir, `${device}-drop-overlay-light.png`);
+  await js(`document.documentElement.style.colorScheme = 'dark'`);
+  await sleep(60);
+  await cdp.shot(sessionId, shotDir, `${device}-drop-overlay-dark.png`);
+  await js(`document.documentElement.style.colorScheme = ${JSON.stringify(savedTheme)}`);
+
+  // Crossing into child nodes and leaving them must not flicker or hide the overlay.
+  const childEnter = await dispatchDrag('.inspector-pane', 'dragenter', probeFile);
+  assert.equal(childEnter.overlayHidden, false);
+  const childLeave = await dispatchDrag('.viewport-pane', 'dragleave', probeFile, { relatedSelector: '.inspector-pane' });
+  assert.equal(childLeave.overlayHidden, false, 'dragleave between children must not flicker/hide overlay');
+
+  // Leaving .workspace to .appbar hides the overlay cleanly.
+  const leftWs = await dispatchDrag('.inspector-pane', 'dragleave', probeFile, { relatedSelector: '.appbar' });
+  assert.equal(leftWs.overlayHidden, true, 'dragleave out of .workspace must hide overlay');
+
+  // 3. Drop .boardlab.json -> opens the USB-A project identically to #file-input.
+  await dispatchDrag('.workspace', 'dragenter', probeFile);
+  const droppedProj = await dispatchDrag('.workspace', 'drop', probeFile);
+  assert.equal(droppedProj.defaultPrevented, true, 'drop must prevent browser navigation');
+  assert.equal(droppedProj.overlayHidden, true, 'drop must hide overlay');
+  await cdp.waitFor(sessionId, "boardlab.state().history[0]?.label?.startsWith('Opened') && boardlab.state().history[0]?.project?.requirements?.usb_connector?.value === 'USB-A'", 8_000);
+  assert.match(await js("document.getElementById('toast').textContent"), /Opened zigbee-dongle\.boardlab\.json/);
+
+  // 4. Invalid JSON and unsupported files show the exact same errors and keep the open project intact.
+  const brokenDrop = await dispatchDrag('.workspace', 'drop', [{ name: 'broken.json', content: '{"format":', type: 'application/json' }]);
+  assert.equal(brokenDrop.defaultPrevented, true);
+  await cdp.waitFor(sessionId, "/damaged/.test(document.getElementById('toast').textContent)", 5_000);
+  assert.equal(
+    await js("boardlab.state().history[boardlab.state().cursor]?.project?.requirements?.usb_connector?.value"),
+    'USB-A',
+    'Broken dropped JSON must leave the open project intact'
+  );
+
+  const badExtDrop = await dispatchDrag('.workspace', 'drop', [{ name: 'notes.txt', content: 'hello', type: 'text/plain' }]);
+  assert.equal(badExtDrop.defaultPrevented, true);
+  await cdp.waitFor(sessionId, "/Select a \\.boardlab\\.json/.test(document.getElementById('toast').textContent)", 5_000);
+  assert.equal(
+    await js("boardlab.state().history[boardlab.state().cursor]?.project?.requirements?.usb_connector?.value"),
+    'USB-A',
+    'Unsupported dropped file must leave the open project intact'
+  );
+
+  // 5. Drop .kicad_pcb + .kicad_pro together -> loads the board.
+  const pcbDrop = await dispatchDrag('.workspace', 'drop', [
+    { name: 'dropped-ecc83.kicad_pcb', content: eccPcb, type: 'text/plain' },
+    { name: 'dropped-ecc83.kicad_pro', content: eccPro, type: 'application/json' },
+  ]);
+  assert.equal(pcbDrop.defaultPrevented, true);
+  await cdp.waitFor(
+    sessionId,
+    "!boardlab.state().busy && boardlab.state().history[boardlab.state().cursor]?.board?.filename === 'dropped-ecc83.kicad_pcb'",
+    15_000
+  );
+  assert.match(await js("document.getElementById('toast').textContent"), /Loaded dropped-ecc83\.kicad_pcb/);
+
+  // 6. Drop .dsn -> loads the Specctra DSN board.
+  const dsnDrop = await dispatchDrag('.workspace', 'drop', [
+    { name: 'dropped-ecc83.dsn', content: eccDsn, type: 'text/plain' },
+  ]);
+  assert.equal(dsnDrop.defaultPrevented, true);
+  await cdp.waitFor(
+    sessionId,
+    "!boardlab.state().busy && boardlab.state().history[boardlab.state().cursor]?.board?.filename === 'dropped-ecc83.dsn'",
+    15_000
+  );
+  assert.match(await js("document.getElementById('toast').textContent"), /Loaded dropped-ecc83\.dsn/);
+
+  // 7. Ignore drops while #modal-backdrop is open, still preventing browser file navigation.
+  await js("document.getElementById('connect-btn').click()");
+  await cdp.waitFor(sessionId, "!document.getElementById('modal-backdrop').hidden", 3_000);
+  const modalEnter = await dispatchDrag('.workspace', 'dragenter', probeFile);
+  assert.equal(modalEnter.overlayHidden, true, 'Overlay must stay hidden while modal is open');
+  const modalOver = await dispatchDrag('.workspace', 'dragover', probeFile);
+  assert.equal(modalOver.defaultPrevented, true, 'dragover must still prevent navigation while modal is open');
+  const modalDrop = await dispatchDrag('.workspace', 'drop', probeFile);
+  assert.equal(modalDrop.defaultPrevented, true, 'drop must still prevent navigation while modal is open');
+  await sleep(150);
+  assert.equal(
+    await js("boardlab.state().history[boardlab.state().cursor]?.board?.filename"),
+    'dropped-ecc83.dsn',
+    'Drop while modal is open must be ignored'
+  );
+  await js("document.getElementById('modal-close').click()");
+  await cdp.waitFor(sessionId, "document.getElementById('modal-backdrop').hidden", 3_000);
+
+  // 8. Ignore drops while #busy-overlay is visible, still preventing browser file navigation.
+  await js("document.getElementById('busy-overlay').hidden = false");
+  const busyEnter = await dispatchDrag('.workspace', 'dragenter', probeFile);
+  assert.equal(busyEnter.overlayHidden, true, 'Overlay must stay hidden while #busy-overlay is visible');
+  const busyOver = await dispatchDrag('.workspace', 'dragover', probeFile);
+  assert.equal(busyOver.defaultPrevented, true, 'dragover must still prevent navigation while busy');
+  const busyDrop = await dispatchDrag('.workspace', 'drop', probeFile);
+  assert.equal(busyDrop.defaultPrevented, true, 'drop must still prevent navigation while busy');
+  await sleep(150);
+  assert.equal(
+    await js("boardlab.state().history[boardlab.state().cursor]?.board?.filename"),
+    'dropped-ecc83.dsn',
+    'Drop while busy must be ignored'
+  );
+  await js("document.getElementById('busy-overlay').hidden = true");
+
+  // 9. Dropping outside .workspace (on .appbar) prevents browser navigation without importing.
+  const barOver = await dispatchDrag('.appbar', 'dragover', probeFile);
+  assert.equal(barOver.defaultPrevented, true, 'dragover on .appbar must prevent browser file navigation');
+  const barDrop = await dispatchDrag('.appbar', 'drop', probeFile);
+  assert.equal(barDrop.defaultPrevented, true, 'drop on .appbar must prevent browser file navigation');
+  assert.equal(barDrop.overlayHidden, true);
+  await sleep(150);
+  assert.equal(
+    await js("boardlab.state().history[boardlab.state().cursor]?.board?.filename"),
+    'dropped-ecc83.dsn',
+    'Drop outside .workspace must not trigger import'
+  );
+
+  console.log(`  ${device} drag-and-drop: overlay (light/dark, no child flicker), .boardlab.json, invalid files, .kicad_pcb+.kicad_pro, .dsn, modal/busy/outside guards`);
+}
+
 async function generateFab(cdp, sessionId, mobile, historyOpen = false) {
   const js = expr => cdp.evalJs(sessionId, expr);
   // Measure from the top of Export, before scrolling to read the history.
@@ -2631,6 +2822,7 @@ async function main() {
     await checkRevisionHistory(cdp, sessionId, shotDir, false);
     await checkExportWarnings(cdp, sessionId, shotDir, false, profileDir);
     await checkProjectFile(cdp, shotDir, false, profileDir);
+    await checkDragDrop(cdp, sessionId, shotDir, false);
 
     // =========================================================================
     // 3. Mobile viewport (390x844) — Blocks, Parts, Schematic+ERC, Routed PCB
@@ -2741,6 +2933,7 @@ async function main() {
     await checkReroute(cdp, mobSession, shotDir, true);
     await checkManualRouting(cdp, mobSession, shotDir, true);
     await checkWorkspaceLayout(cdp, mobSession, shotDir);
+    await checkDragDrop(cdp, mobSession, shotDir, true);
 
     // =========================================================================
     // 4. Browser AI (BYOK / Local OpenAI-compatible mock) in real Chrome

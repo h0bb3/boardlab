@@ -25,6 +25,7 @@
   --back-dot: light-dark(#4482c4, #6cb0ee);
   --shadow: light-dark(#18303314, #00000045);
   --backdrop: light-dark(#10202255, #00000080);
+  --drop-scrim: light-dark(#eaf1f0cc, #102022cc);
   --focus: light-dark(#1e9a8a, #65cdb9);
   background: var(--paper);
   color: var(--ink);
@@ -220,6 +221,7 @@ code {
 
 /* Main split workspace (desktop) */
 .workspace {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: grid;
@@ -489,6 +491,75 @@ code {
   to {
     transform: rotate(360deg);
   }
+}
+
+.drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--drop-scrim);
+  backdrop-filter: blur(2px);
+  pointer-events: none;
+}
+
+.drop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: min(440px, 100%);
+  max-height: 100%;
+  overflow: hidden;
+  padding: 24px 28px;
+  border-radius: 14px;
+  border: 2px dashed var(--accent);
+  background: var(--surface);
+  color: var(--ink);
+  text-align: center;
+  box-shadow: 0 16px 40px var(--shadow);
+}
+
+.drop-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--soft);
+  color: var(--accent);
+  flex: none;
+}
+
+.drop-card strong {
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+
+.drop-types {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.drop-types code {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.drop-hint {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+  text-wrap: balance;
 }
 
 /* Right inspector / Designer panel */
@@ -1793,6 +1864,16 @@ code {
   .workspace {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(230px, 44dvh) minmax(0, 1fr);
+  }
+
+  .drop-card {
+    padding: 16px 18px;
+    gap: 8px;
+  }
+
+  .drop-icon {
+    width: 40px;
+    height: 40px;
   }
 
   .viewport-pane {
