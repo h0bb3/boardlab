@@ -20,7 +20,7 @@
 //   - Light and dark theme visual screenshots
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -1524,7 +1524,37 @@ async function generateFab(cdp, sessionId, mobile, historyOpen = false) {
   assert.deepEqual(visible, { open: historyOpen, overflow: false, beforeHistory: true, package: true, firstFile: true });
 }
 
-async function checkExportWarnings(cdp, sessionId, shotDir, mobile) {
+/** Save the ZIP with the button, then read it with Python's zipfile. */
+async function checkGerberZip(cdp, sessionId, shotDir, mobile, mode, profileDir) {
+  const device = mobile ? 'mobile' : 'desktop';
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const downloadPath = path.join(profileDir, `gerbers-${device}`);
+  const file = path.join(downloadPath, 'zigbee-dongle-gerbers.zip');
+  fs.rmSync(file, { force: true });
+  const target = "document.getElementById('dl-fab-zip-btn')";
+  assert.equal(await js(`${target}.getAttribute('aria-describedby')`), 'fab-warning');
+  await js(`${target}.scrollIntoView({ block: 'center' })`);
+  await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+  try {
+    if (mobile) await cdp.tap(sessionId, target);
+    else await cdp.click(sessionId, target);
+    for (let i = 0; i < 50 && !fs.existsSync(file); i++) await sleep(100);
+  } finally {
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'default' });
+  }
+  assert.equal(await js("document.getElementById('toast').textContent"), 'Downloaded zigbee-dongle-gerbers.zip');
+  await cdp.shot(sessionId, shotDir, `${device}-gerber-zip-${mode}.png`);
+  const packed = JSON.parse(execFileSync('python3', ['-I', '-c', `
+import json, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+assert z.testzip() is None
+print(json.dumps([[n, z.read(n).decode()] for n in z.namelist()]))`, file], { encoding: 'utf8' }));
+  const listed = await js("boardlab.state().fabCache.files.map(f => [f.name, f.text])");
+  assert.deepEqual(packed, listed.filter(([name]) => !name.endsWith('-manifest.json')));
+  assert.deepEqual(packed.map(([name]) => name.split('.').pop()).sort(), ['drl', 'gbl', 'gbs', 'gm1', 'gtl', 'gts']);
+}
+
+async function checkExportWarnings(cdp, sessionId, shotDir, mobile, profileDir) {
   const device = mobile ? 'mobile' : 'desktop';
   const js = expr => cdp.evalJs(sessionId, expr);
   const run = (name, args) => cdp.run(sessionId, name, args);
@@ -1568,6 +1598,7 @@ async function checkExportWarnings(cdp, sessionId, shotDir, mobile) {
     assert.equal(await warning('fab-warning'), pending.message);
     await run('apply_proposal', { base_revision: preview.base_revision });
     await generate(`routed-${mode}`, 0);
+    await checkGerberZip(cdp, sessionId, shotDir, mobile, mode, profileDir);
 
     await run('load_board', {
       filename: 'pair.kicad_pcb',
@@ -2515,7 +2546,7 @@ async function main() {
     await checkDrcIssues(cdp, sessionId, shotDir, false);
     await checkStalePcb(cdp, sessionId, shotDir, false, profileDir);
     await checkRevisionHistory(cdp, sessionId, shotDir, false);
-    await checkExportWarnings(cdp, sessionId, shotDir, false);
+    await checkExportWarnings(cdp, sessionId, shotDir, false, profileDir);
     await checkProjectFile(cdp, shotDir, false, profileDir);
 
     // =========================================================================
@@ -2622,7 +2653,7 @@ async function main() {
     await checkDrcIssues(cdp, mobSession, shotDir, true);
     await checkStalePcb(cdp, mobSession, shotDir, true, profileDir);
     await checkRevisionHistory(cdp, mobSession, shotDir, true);
-    await checkExportWarnings(cdp, mobSession, shotDir, true);
+    await checkExportWarnings(cdp, mobSession, shotDir, true, profileDir);
     await checkProjectFile(cdp, shotDir, true, profileDir);
     await checkReroute(cdp, mobSession, shotDir, true);
     await checkManualRouting(cdp, mobSession, shotDir, true);

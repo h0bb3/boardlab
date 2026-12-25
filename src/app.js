@@ -14,6 +14,7 @@ import {
 } from './doc/explain.js';
 import { mergeCopper } from './doc/copper.js';
 import { fileSlug, MAX_PROJECT_FILE_BYTES } from './doc/project-file.js';
+import { zipFiles } from './doc/zip.js';
 import { createStore } from './doc/state.js';
 import { bomCsv } from './eda/bom.js';
 import { explainErcIssue, explainErcSummary } from './eda/erc.js';
@@ -2078,6 +2079,16 @@ $('gen-fab-btn').addEventListener('click', async () => {
   $('fab-file-list').firstElementChild?.scrollIntoView({ block: 'nearest' });
   const { manifest, open_connections } = res.result;
   showFabToast(`Generated ${manifest.files.length} fabrication files`, open_connections);
+});
+
+$('dl-fab-zip-btn').addEventListener('click', () => {
+  const fab = store.state.fabCache;
+  if (!fab) return;
+  // Only what a manufacturer reads: the JSON manifest stays in the list and the bundle.
+  const files = fab.files.filter((f) => f.function !== 'Manifest');
+  const filename = `${fab.manifest.design_name.replace(/\.(kicad_pcb|dsn)$/i, '')}-gerbers.zip`;
+  triggerDownload(filename, zipFiles(files), 'application/zip');
+  showFabToast(`Downloaded ${filename}`, store.active('current')?.inspect.stats.open_connections);
 });
 
 $('dl-fab-bundle-btn').addEventListener('click', async () => {

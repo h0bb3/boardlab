@@ -139,6 +139,13 @@ non-obvious facts here in the same commit as the work.
   Copper zones may complete connections when refilled in KiCad.
   Both queues return `open_connections` for the requested export target
   as response metadata, leaving the router manifest and file bytes unchanged.
+- **Gerber ZIP (`src/doc/zip.js`)** packs the files shown in Export from
+  `fabCache`, byte for byte and uncompressed. It leaves out the JSON manifest,
+  which is not a file a manufacturer reads. The router names layers `.gtl`,
+  `.gbl`, `.gts`, `.gbs`, `.gm1` and `.g2` onwards, never `.gbr`, so select by
+  `function` and not by extension. The JSON bundle button stands below the
+  file list: a second button above it would push the first file out of view
+  at 390 × 844. MCP has no ZIP and keeps the JSON bundle.
 - **PCB comparisons** use net names across both inspections. A USB-C to
   USB-A recompile removes CC1 and CC2 and reduces GND's pin count. The drop
   from 30 to 26 open connections requires no copper. Keep revision summaries

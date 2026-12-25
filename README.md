@@ -38,6 +38,9 @@ and RS-274X Gerber + Excellon drill export.
 - **BOM as CSV:** Pick a batch size in **Parts** and press **Download BOM** for
   references, manufacturer and LCSC part numbers, quantities, unit prices and
   line totals.
+- **Gerber ZIP:** After **Generate Gerbers & Excellon drill** in Export,
+  **Download Gerber ZIP** packs the Gerber and drill files in one archive to
+  upload to a PCB manufacturer.
 - **Schematic → real KiCad 9 PCB compiler (`src/eda/pcb-compiler.js`):**
   Compiles the verified schematic + footprints + RF antenna keepout zones into
   real `.kicad_pcb` + `.kicad_pro` files ready for autorouting.
