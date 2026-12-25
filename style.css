@@ -1485,6 +1485,18 @@ code {
   color: var(--muted);
 }
 
+.part-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+}
+
+/* A part shared by many components lists them all, so let the label wrap. */
+.part-actions .mini-btn {
+  white-space: normal;
+}
+
 .jlc-tag {
   font-size: 10.5px;
   font-weight: 700;

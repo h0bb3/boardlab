@@ -297,6 +297,10 @@ non-obvious facts here in the same commit as the work.
     stock, Basic/Extended feeder tiers, unit price breaks, and explicit
     distributor-vs-assembly stock & cost exclusions disclaimers. **BoardLab
     never places component or PCB orders.**
+  - A catalog card in Parts takes its `Bound (R1, R2)` references from the
+    estimate's `bom_lines`, so it always agrees with the BOM row. A card
+    that is not bound offers one compatible symbol, so after a swap to USB-A
+    C23186 reads `Bind → R3`.
   - Build quantity is a view preference and must preserve both undo and redo.
     Compare BOM plus bare PCB using the estimator's two totals independently.
     For example, the Zigbee USB-C demo at 3× includes the full $2 PCB minimum

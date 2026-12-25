@@ -647,10 +647,13 @@ async function checkCosts(cdp, sessionId, shotDir, mobile) {
           row.querySelector('.bom-details > span').innerText,
           row.querySelector('.bom-cost > strong').innerText,
         ]),
+        catalog: all('#catalog-list .part-card').map(card => [
+          card.querySelector('.part-head .mono').innerText.slice(1, -1), card.querySelector('.mini-btn')?.innerText ?? '',
+        ]),
         warning: warning.checkVisibility() ? warning.innerText : '',
         disclaimer: document.getElementById('cost-disclaimer').innerText,
         overflow: all('html, #tab-parts, #parts-project-content, #tab-parts .section-card, .cost-comparison, ' +
-          '#cost-summary-strip, .bom-search, .bom-search .search-row, #bom-list, .bom-row')
+          '#cost-summary-strip, .part-card, .bom-search, .bom-search .search-row, #bom-list, .bom-row')
           .filter(el => el.scrollWidth > el.clientWidth).map(el => el.id || el.className || el.tagName),
       };
     })()`);
@@ -678,6 +681,16 @@ async function checkCosts(cdp, sessionId, shotDir, mobile) {
     assert.deepEqual(actual.bom, lines.map(line => [
       line.refs, `${line.jlc_type} · ${line.total_qty} pcs @ $${line.unit_usd.toFixed(3)}`, usd(line.batch_usd),
     ]));
+    // The catalog names every component that uses a part, exactly as its BOM row does.
+    const bound = Object.fromEntries(cost.bom_lines.map(line => [line.lcsc, `Bound (${line.refs.join(', ')})`]));
+    assert.ok(actual.catalog.length);
+    for (const [lcsc, label] of actual.catalog) {
+      if (bound[lcsc]) assert.equal(label, bound[lcsc], `${device} catalog ${lcsc}`);
+      else assert.doesNotMatch(label, /Bound/, `${device} catalog ${lcsc}`);
+    }
+    const labels = Object.fromEntries(actual.catalog);
+    if ('C15850' in labels) assert.equal(labels.C15850, 'Bound (C1, C2)');
+    if ('C23186' in labels) assert.equal(labels.C23186, usb === 'USB-C' ? 'Bound (R1, R2)' : 'Bind → R3');
     assert.equal(actual.disclaimer, `${cost.extended_feeder_note} ${cost.cost_disclaimer}`);
     assert.deepEqual(cost.unbound_refs, unpriced);
     if (unpriced.length) assert.ok(actual.warning.includes(unpriced.join(', ')), 'Identify all unpriced parts');
@@ -704,6 +717,9 @@ async function checkCosts(cdp, sessionId, shotDir, mobile) {
   }
 
   await check('USB-C', 5, 0, [1]);
+  assert.equal(await js("document.querySelectorAll('#catalog-list .part-card').length"), 12, 'C15850 and C23186 are listed');
+  await js("[...document.querySelectorAll('.part-card')].find(c => c.innerText.includes('C23186')).scrollIntoView({ block: 'center' })");
+  await cdp.shot(sessionId, shotDir, `${device}-catalog-bound.png`);
   await choose(3);
   await check('USB-C', 3, 0, [1]);
   await cdp.shot(sessionId, shotDir, `${device}-costs-usbc.png`);

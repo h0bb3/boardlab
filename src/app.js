@@ -883,28 +883,31 @@ function renderPartsTab(proj, s, cost) {
   $('catalog-list').innerHTML = res.parts.length
     ? res.parts
         .map((p) => {
-          // Find best compatible symbol ref in current schematic (prefer already-bound part_id, avoid hijacking CC pull-downs)
+          // The BOM groups by part, so a bound card lists the same references as its row.
+          const boundRefs = bomLines.find((line) => line.part_id === p.id)?.refs;
+          // Otherwise offer the best compatible symbol (avoid hijacking CC pull-downs)
           const matchSym =
-            symbols.find((sy) => sy.part_id === p.id) ||
             symbols.find((sy) => sy.symbol_id === p.symbol_id && (p.id === 'res_5k1' || sy.role !== 'usb_cc_pulldown')) ||
             symbols.find((sy) => sy.symbol_id === p.symbol_id) ||
             (p.category === 'usb_connector'
               ? symbols.find((sy) => sy.role === 'usb_connector' || sy.symbol_id === 'usb_c_6p' || sy.symbol_id === 'usb_a_4p')
               : null);
-          const isBound = matchSym && matchSym.part_id === p.id;
           const safeRef = matchSym ? escapeHtml(matchSym.ref) : '';
-          const bindBtn = matchSym
-            ? `<button type="button" class="mini-btn" data-bind-ref="${safeRef}" data-bind-part="${escapeHtml(
-                p.id
-              )}" ${isBound || s.busy ? 'disabled' : ''}>${isBound ? `Bound (${safeRef})` : `Bind → ${safeRef}`}</button>`
-            : '';
+          let bindBtn = '';
+          if (boundRefs) {
+            bindBtn = `<button type="button" class="mini-btn" disabled>Bound (${escapeHtml(boundRefs.join(', '))})</button>`;
+          } else if (matchSym) {
+            bindBtn = `<button type="button" class="mini-btn" data-bind-ref="${safeRef}" data-bind-part="${escapeHtml(
+              p.id
+            )}" ${s.busy ? 'disabled' : ''}>Bind → ${safeRef}</button>`;
+          }
           return (
             `<div class="part-card">` +
             `<div class="part-head"><strong>${escapeHtml(p.mpn)} <span class="mono">(${escapeHtml(p.lcsc)})</span></strong>` +
             `<span class="jlc-tag ${p.jlc_type === 'Extended' ? 'extended' : ''}">${escapeHtml(p.jlc_type)}</span></div>` +
             `<div class="part-meta"><span>${escapeHtml(p.title)}</span></div>` +
             `<div class="part-meta"><span class="mono">$${p.unit_price_at_qty_usd.toFixed(3)} ea · Stock ${p.stock.toLocaleString()}</span>` +
-            `<div style="display:flex;gap:5px;align-items:center"><a href="${escapeHtml(
+            `<div class="part-actions"><a href="${escapeHtml(
               p.datasheet_url
             )}" target="_blank" rel="noopener">LCSC</a>${bindBtn}</div></div>` +
             `</div>`
