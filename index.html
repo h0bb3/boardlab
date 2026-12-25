@@ -25,8 +25,8 @@
       <span id="rev-pill" class="rev-pill" title="Current revision">No project</span>
       <div class="app-actions">
         <button id="import-btn" type="button" title="Open a saved BoardLab project (.boardlab.json), or import a KiCad .kicad_pcb (+ .kicad_pro) or Specctra .dsn file">Import</button>
-        <button id="undo-btn" type="button" class="icon-btn" title="Undo revision" aria-label="Undo" disabled>↶</button>
-        <button id="redo-btn" type="button" class="icon-btn" title="Redo revision" aria-label="Redo" disabled>↷</button>
+        <button id="undo-btn" type="button" class="icon-btn" title="Undo revision (Ctrl+Z or ⌘Z)" aria-label="Undo" aria-keyshortcuts="Control+Z Meta+Z" disabled>↶</button>
+        <button id="redo-btn" type="button" class="icon-btn" title="Redo revision (Ctrl+Shift+Z, ⌘⇧Z or Ctrl+Y)" aria-label="Redo" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y" disabled>↷</button>
         <button id="connect-btn" type="button" class="connect-btn off" title="Connect an external AI agent (Claude, Codex, Cursor) over MCP">
           <i></i><span>Connect</span>
         </button>
@@ -63,9 +63,9 @@
             <span id="sch-status-chip" class="meta-chip" hidden></span>
           </div>
           <div class="chip-group">
-            <button type="button" id="fit-btn" class="chip" title="Fit view">Fit</button>
-            <button type="button" id="zoom-out-btn" class="chip icon-chip" aria-label="Zoom out">−</button>
-            <button type="button" id="zoom-in-btn" class="chip icon-chip" aria-label="Zoom in">+</button>
+            <button type="button" id="fit-btn" class="chip" title="Fit view (0)" aria-keyshortcuts="0">Fit</button>
+            <button type="button" id="zoom-out-btn" class="chip icon-chip" title="Zoom out (-)" aria-label="Zoom out" aria-keyshortcuts="-">−</button>
+            <button type="button" id="zoom-in-btn" class="chip icon-chip" title="Zoom in (+ or =)" aria-label="Zoom in" aria-keyshortcuts="Plus =">+</button>
           </div>
         </div>
 

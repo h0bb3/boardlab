@@ -1670,6 +1670,29 @@ document.addEventListener('keydown', (e) => {
   else if (activeTab === 'route' && !$('clear-net-btn').hidden) highlightOpenNet('');
   else if (!e.target.closest('input, textarea')) clearMarking();
 });
+
+// Shortcuts click the toolbar buttons, so a disabled button also disables its keys.
+function shortcutButton(e) {
+  if (e.altKey) return '';
+  if (e.ctrlKey || e.metaKey) {
+    const key = e.key.toLowerCase();
+    if (key === 'z') return e.shiftKey ? 'redo-btn' : 'undo-btn';
+    return key === 'y' && e.ctrlKey && !e.metaKey && !e.shiftKey ? 'redo-btn' : '';
+  }
+  return { '+': 'zoom-in-btn', '=': 'zoom-in-btn', '-': 'zoom-out-btn', 0: 'fit-btn' }[e.key] || '';
+}
+
+document.addEventListener('keydown', (e) => {
+  const id = shortcutButton(e);
+  if (!id || e.target.isContentEditable || e.target.closest('input, textarea')) return;
+  const inSelect = e.target.closest('select');
+  // A select keeps its own keys, such as 0 to find an option.
+  if (inSelect && !e.ctrlKey && !e.metaKey) return;
+  // Even when nothing is clicked below: Chromium would undo typing in a field that has lost focus.
+  e.preventDefault();
+  if (inSelect || isWorkspaceBlocked() || !dropOverlay.hidden) return;
+  $(id).click();
+});
 $('connect-btn').addEventListener('click', renderConnectModal);
 $('agent-banner').addEventListener('click', renderConnectModal);
 $('mode-mcp-btn').addEventListener('click', renderConnectModal);
@@ -2161,12 +2184,12 @@ function isFileDrag(e) {
   return Boolean(dt.files && dt.files.length > 0);
 }
 
-function isDropBlocked() {
+function isWorkspaceBlocked() {
   return !$('modal-backdrop').hidden || !$('busy-overlay').hidden || store.state.busy;
 }
 
 function showDropOverlay() {
-  if (isDropBlocked()) return hideDropOverlay();
+  if (isWorkspaceBlocked()) return hideDropOverlay();
   dropOverlay.hidden = false;
 }
 
@@ -2194,7 +2217,7 @@ $('file-input').addEventListener('change', (e) => {
 workspaceEl.addEventListener('dragenter', (e) => {
   if (!isFileDrag(e)) return;
   e.preventDefault();
-  if (isDropBlocked()) {
+  if (isWorkspaceBlocked()) {
     hideDropOverlay();
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
     return;
@@ -2207,7 +2230,7 @@ workspaceEl.addEventListener('dragenter', (e) => {
 workspaceEl.addEventListener('dragover', (e) => {
   if (!isFileDrag(e)) return;
   e.preventDefault();
-  if (isDropBlocked()) {
+  if (isWorkspaceBlocked()) {
     hideDropOverlay();
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
     return;
@@ -2232,7 +2255,7 @@ workspaceEl.addEventListener('drop', (e) => {
   if (!isFileDrag(e)) return;
   e.preventDefault();
   hideDropOverlay();
-  if (isDropBlocked()) return;
+  if (isWorkspaceBlocked()) return;
   queueImport([...(e.dataTransfer?.files || [])]);
 });
 

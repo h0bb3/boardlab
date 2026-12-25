@@ -304,8 +304,8 @@ class CdpSession {
     throw new Error(`Timed out waiting for: ${expr}`);
   }
 
-  async press(sessionId, key, code, windowsVirtualKeyCode, text = '') {
-    const params = { key, code, windowsVirtualKeyCode };
+  async press(sessionId, key, code, windowsVirtualKeyCode, text = '', modifiers = 0) {
+    const params = { key, code, windowsVirtualKeyCode, modifiers };
     await this.send('Input.dispatchKeyEvent', { type: 'keyDown', ...params, text }, sessionId);
     await this.send('Input.dispatchKeyEvent', { type: 'keyUp', ...params }, sessionId);
   }
@@ -493,6 +493,134 @@ async function checkCanvasGestures(cdp, sessionId, mode, mobile) {
   }
   await js(`delete ${canvas}.getContext('2d').fillText; delete ${canvas}.refs`);
   console.log(`  ${mode}: ${mobile ? 'pinch in both lift orders, cancel, lost capture, tap' : 'click, drag, wheel'} and Fit passed`);
+}
+
+/** Undo, Redo, zoom and Fit from the keyboard, and the places where the keys must do nothing. */
+async function checkShortcuts(cdp, sessionId, mode) {
+  const js = (expr) => cdp.evalJs(sessionId, expr);
+  const CTRL = 2, META = 4, SHIFT = 8;
+  const z = (modifiers) => cdp.press(sessionId, modifiers & SHIFT ? 'Z' : 'z', 'KeyZ', 90, '', modifiers);
+  const y = () => cdp.press(sessionId, 'y', 'KeyY', 89, '', CTRL);
+  const zoomKeys = {
+    '+': ['NumpadAdd', 107],
+    '=': ['Equal', 187],
+    '-': ['Minus', 189],
+    0: ['Digit0', 48],
+  };
+  const type = (key) => cdp.press(sessionId, key, ...zoomKeys[key], key);
+  const blur = () => js('document.activeElement?.blur()');
+  const cursor = () => js('boardlab.state().cursor');
+  // Commands run in order, so a read returns after any undo the keys started.
+  const settled = async () => {
+    await cdp.run(sessionId, 'get_board_state');
+    return cursor();
+  };
+  const canvas = `document.getElementById('${mode === 'pcb' ? 'board' : 'schematic'}-canvas')`;
+  const click = (id) => js(`document.getElementById('${id}').click()`);
+  // The distance between two labels follows the scale of the active view.
+  await js(`(() => {
+    const el = ${canvas}, ctx = el.getContext('2d'), fillText = ctx.fillText;
+    el.labels = {};
+    ctx.fillText = function (text, x, y, ...args) {
+      if (text === 'C2' || text === 'C3') el.labels[text] = { x, y };
+      fillText.call(this, text, x, y, ...args);
+    };
+  })()`);
+  const scale = () => js(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const { C2, C3 } = ${canvas}.labels;
+    resolve(Math.hypot(C2.x - C3.x, C2.y - C3.y));
+  })))`);
+  const near = (actual, expected, what) =>
+    assert.ok(Math.abs(actual / expected - 1) < 0.01, `${mode} ${what}: scale ${actual}, expected ${expected}`);
+
+  assert.equal(await js('boardlab.state().viewMode'), mode);
+  await blur();
+  const start = await cursor();
+  assert.ok(start > 0);
+  for (const [undo, redo, what] of [
+    [() => z(CTRL), () => z(CTRL | SHIFT), 'Ctrl+Z / Ctrl+Shift+Z'],
+    [() => z(META), () => z(META | SHIFT), 'Meta+Z / Meta+Shift+Z'],
+    [() => z(CTRL), y, 'Ctrl+Z / Ctrl+Y'],
+  ]) {
+    await undo();
+    assert.equal(await settled(), start - 1, `${mode}: undo with ${what}`);
+    await redo();
+    assert.equal(await settled(), start, `${mode}: redo with ${what}`);
+  }
+  // Nothing left to redo: the button is disabled, and so are its keys.
+  assert.equal(await js("document.getElementById('redo-btn').disabled"), true);
+  await y();
+  assert.equal(await settled(), start);
+  // A disabled button must stop its keys even when the command itself could run.
+  await js("document.getElementById('undo-btn').disabled = true");
+  await z(CTRL);
+  assert.equal(await settled(), start, `${mode}: Ctrl+Z must follow the disabled button`);
+  await js("document.getElementById('undo-btn').disabled = false");
+
+  await click('fit-btn');
+  const fit = await scale();
+  await type('+');
+  near(await scale(), fit * 1.25, '+');
+  await type('=');
+  near(await scale(), fit * 1.25 ** 2, '=');
+  await type('-');
+  near(await scale(), fit * 1.25, '-');
+  // The US keyboard has + on Shift and =.
+  await cdp.press(sessionId, '+', 'Equal', 187, '+', SHIFT);
+  near(await scale(), fit * 1.25 ** 2, 'Shift+Equal');
+  await type('0');
+  near(await scale(), fit, '0');
+  await cdp.press(sessionId, '+', 'NumpadAdd', 107, '', SHIFT | CTRL);
+  near(await scale(), fit, 'Ctrl++ belongs to the browser');
+
+  const ignored = async (what) => {
+    await z(CTRL);
+    await type('+');
+    assert.equal(await settled(), start, `${mode}: ${what} must ignore Ctrl+Z`);
+    near(await scale(), fit, `${what} must ignore +`);
+  };
+  await js("document.querySelector('[data-tab=\"designer\"]').click(); document.getElementById('chat-input').focus()");
+  for (const key of ['+', '=', '-', '0']) await type(key);
+  assert.equal(await js("document.getElementById('chat-input').value"), '+=-0');
+  await ignored('the chat field');
+  for (const tag of ['textarea', 'div']) {
+    await js(`(() => {
+      const el = document.createElement('${tag}');
+      el.id = 'editable-probe';
+      if ('${tag}' === 'div') el.contentEditable = 'true';
+      document.body.append(el);
+      el.focus();
+    })()`);
+    await ignored(`an editable ${tag}`);
+    await js("document.getElementById('editable-probe').remove()");
+  }
+  // From here on the field has lost focus, and its typed draft must survive every Ctrl+Z.
+  const draft = async (what) =>
+    assert.equal(await js("document.getElementById('chat-input').value"), 'draft', `${mode}: ${what} lost the chat draft`);
+  await js("document.getElementById('chat-input').value = ''; document.getElementById('chat-input').focus()");
+  for (const c of 'draft') await cdp.press(sessionId, c, `Key${c.toUpperCase()}`, c.toUpperCase().charCodeAt(0), c);
+  await draft('typing');
+  await js("document.getElementById('demo-select').focus()");
+  await ignored('a select');
+  await draft('a select');
+  await click('connect-btn');
+  assert.equal(await js("document.getElementById('modal-backdrop').hidden"), false);
+  await blur();
+  await ignored('an open modal');
+  await draft('an open modal');
+  await click('modal-close');
+  for (const id of ['drop-overlay', 'busy-overlay']) {
+    await js(`document.getElementById('${id}').hidden = false`);
+    await ignored(`#${id}`);
+    await draft(`#${id}`);
+    await js(`document.getElementById('${id}').hidden = true`);
+  }
+  // The guards must not outlast what caused them.
+  await type('+');
+  near(await scale(), fit * 1.25, '+ after the guards');
+  await type('0');
+  await js(`document.getElementById('chat-input').value = ''; delete ${canvas}.getContext('2d').fillText`);
+  console.log(`  ${mode} keyboard shortcuts: Undo, Redo, zoom, Fit; ignored in fields, modal, drop and busy overlays`);
 }
 
 async function searchBom(cdp, sessionId, mobile, text) {
@@ -2691,6 +2819,7 @@ async function main() {
     );
 
     await checkCanvasGestures(cdp, sessionId, 'schematic', false);
+    await checkShortcuts(cdp, sessionId, 'schematic');
 
     // Back to Designer -> Compile to KiCad 9 PCB -> Autoroute in WASM -> DRC + Apply -> Export Gerbers!
     await cdp.evalJs(sessionId, `document.querySelector('[data-tab="designer"]').click()`);
@@ -2744,6 +2873,7 @@ async function main() {
     await cdp.shot(sessionId, shotDir, 'desktop-04-zigbee-routed-pcb.png');
 
     await checkCanvasGestures(cdp, sessionId, 'pcb', false);
+    await checkShortcuts(cdp, sessionId, 'pcb');
 
     // Export RS-274X Gerbers & Excellon drill
     await cdp.evalJs(sessionId, `document.getElementById('guided-next-btn').click()`);

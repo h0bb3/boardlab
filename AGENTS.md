@@ -51,6 +51,13 @@ non-obvious facts here in the same commit as the work.
   a drag without a jump. Treat cancellation and capture loss as contact
   removal only. Browsers can send `lostpointercapture` for a pointer already
   removed by `pointerup` or `pointercancel`.
+- **Keyboard shortcuts** click the toolbar buttons, so a disabled Undo also
+  disables Ctrl+Z. They match `e.key` and never the key position: `+` needs no
+  Shift on a Swedish keyboard but does on a US one. Ctrl and ⌘ with `+`, `-` or
+  `0` stay the browser's own zoom. The keys do nothing in form fields, or while
+  a modal, the drop overlay or a job is open. Outside text fields, still
+  prevent the default of Ctrl+Z when it does nothing (disabled, blocked or in a
+  select), or Chromium undoes a chat draft in the field that lost focus.
 - **BOM navigation** identifies the symbol by reference, even on the PCB.
   Keep `kind: 'symbol'` so the Designer can resolve "this" to the component
   and its nets. `location` is the schematic symbol centre in grid units.
