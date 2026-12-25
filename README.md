@@ -35,6 +35,9 @@ and RS-274X Gerber + Excellon drill export.
   The PCB and its routing are not in the file, so compile again after opening.
   Agents use `export_files` with `kind: "project"` and `load_project` with
   `content`.
+- **BOM as CSV:** Pick a batch size in **Parts** and press **Download BOM** for
+  references, manufacturer and LCSC part numbers, quantities, unit prices and
+  line totals.
 - **Schematic → real KiCad 9 PCB compiler (`src/eda/pcb-compiler.js`):**
   Compiles the verified schematic + footprints + RF antenna keepout zones into
   real `.kicad_pcb` + `.kicad_pro` files ready for autorouting.

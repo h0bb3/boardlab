@@ -149,13 +149,17 @@ function readProject(raw) {
   };
 }
 
+/** The project's name in downloaded files. */
+export function fileSlug(id) {
+  return text(id).toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^[^a-z0-9]+/, '').slice(0, 80) || 'project';
+}
+
 /** The file for one project revision. */
 export function projectFile(project) {
   const saved = readProject(project);
-  const slug = saved.meta.id.toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^[^a-z0-9]+/, '').slice(0, 80);
   const content = `${JSON.stringify({ format: FORMAT, version: VERSION, project: saved }, null, 2)}\n`;
   if (tooLarge(content)) throw new Error('Cannot save the project: the file would be larger than 2 MB.');
-  return { filename: `${slug || 'project'}.boardlab.json`, text: content };
+  return { filename: `${fileSlug(saved.meta.id)}.boardlab.json`, text: content };
 }
 
 /** Reads a saved project. Throws, with a reason for the user, before anything is replaced. */

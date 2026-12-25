@@ -13,8 +13,9 @@ import {
   fmtMm, fmtOpenConnections, fmtVias, issueSeverity,
 } from './doc/explain.js';
 import { mergeCopper } from './doc/copper.js';
-import { MAX_PROJECT_FILE_BYTES } from './doc/project-file.js';
+import { fileSlug, MAX_PROJECT_FILE_BYTES } from './doc/project-file.js';
 import { createStore } from './doc/state.js';
+import { bomCsv } from './eda/bom.js';
 import { explainErcIssue, explainErcSummary } from './eda/erc.js';
 import { estimateProjectCost, searchParts } from './eda/library.js';
 import { createRouterClient } from './router/client.js';
@@ -941,6 +942,11 @@ function renderPartsTab(proj, s, cost) {
     `<div class="kpi"><strong>$${cost.pcb_bare_batch_usd.toFixed(2)}</strong><span>PCB (${cost.quantity}×)</span></div>` +
     `<div class="kpi"><strong>$${cost.total_batch_usd.toFixed(2)}</strong><span>Est. batch</span></div>` +
     `<div class="kpi"><strong>${cost.basic_part_lines}/${cost.extended_part_lines}</strong><span>Basic/Ext</span></div>`;
+
+  const bomButton = $('dl-bom-btn');
+  const boards = cost.quantity === 1 ? '1 board' : `${cost.quantity} boards`;
+  bomButton.textContent = `Download BOM for ${boards} (CSV)`;
+  bomButton.disabled = !cost.bom_lines.length && !cost.unbound_refs.length;
 
   $('cost-disclaimer').textContent = `${cost.extended_feeder_note} ${cost.cost_disclaimer}`;
 }
@@ -1872,6 +1878,15 @@ $('bom-clear-btn').addEventListener('click', () => {
   bomSearch.value = '';
   renderBom();
   bomSearch.focus();
+});
+$('dl-bom-btn').addEventListener('click', () => {
+  const project = store.currentProject();
+  if (!project) return;
+  const cost = estimateProjectCost(project, store.state.costQty);
+  const filename = `${fileSlug(project.meta.id)}-bom-${cost.quantity}x.csv`;
+  triggerDownload(filename, bomCsv(cost), 'text/csv');
+  const unpriced = cost.unbound_refs.length;
+  showToast(`Downloaded ${filename}${unpriced ? ` · ${unpriced} without price` : ''}`);
 });
 $('bom-list').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-bom-ref]');

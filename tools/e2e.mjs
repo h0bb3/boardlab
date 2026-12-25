@@ -619,7 +619,7 @@ async function checkBom(cdp, sessionId, shotDir, mobile, mode) {
 }
 
 /** Compare every batch to the local estimator, including the selected BOM and the undo stack. */
-async function checkCosts(cdp, sessionId, shotDir, mobile) {
+async function checkCosts(cdp, sessionId, shotDir, mobile, profileDir) {
   const js = (expr) => cdp.evalJs(sessionId, expr);
   const device = mobile ? 'mobile' : 'desktop';
   const button = qty => `document.querySelector('[data-qty="${qty}"]')`;
@@ -720,6 +720,45 @@ async function checkCosts(cdp, sessionId, shotDir, mobile) {
     await cdp.waitFor(sessionId, `boardlab.state().costQty === ${qty}`, 3000);
   }
 
+  /** Save the BOM with the button and compare the file to the rows of the estimate. */
+  async function download(qty, unpriced = []) {
+    const downloadPath = path.join(profileDir, `bom-${device}`);
+    const file = path.join(downloadPath, `zigbee-dongle-bom-${qty}x.csv`);
+    fs.rmSync(file, { force: true });
+    const target = "document.getElementById('dl-bom-btn')";
+    assert.equal(await js(`${target}.innerText`), `Download BOM for ${qty} boards (CSV)`);
+    await js(`${target}.scrollIntoView({ block: 'center' })`);
+    assert.ok(await js(`${target}.scrollWidth <= ${target}.clientWidth`));
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+    try {
+      if (mobile) {
+        await cdp.tap(sessionId, target);
+      } else {
+        await js(`${target}.focus()`);
+        await cdp.press(sessionId, 'Enter', 'Enter', 13, '\r');
+      }
+      for (let i = 0; i < 50 && !fs.existsSync(file); i++) await sleep(100);
+    } finally {
+      await cdp.send('Browser.setDownloadBehavior', { behavior: 'default' });
+    }
+    const csv = fs.readFileSync(file, 'utf8');
+    const project = await js('(() => { const s = boardlab.state(); return s.history[s.cursor].project; })()');
+    const { bom_lines: lines } = estimateProjectCost(project, qty);
+    assert.deepEqual(csv.split('\r\n'), [
+      'References,MPN,LCSC,Quantity,Unit price (USD),Line total (USD)',
+      ...lines.map(l => [
+        l.refs.length > 1 ? `"${l.refs.join(', ')}"` : l.refs[0], l.mpn, l.lcsc, l.total_qty, l.unit_usd,
+        Number((l.unit_usd * l.total_qty).toFixed(4)),
+      ].join(',')),
+      ...unpriced.map(ref => `${ref},,,${qty},,`),
+      '',
+    ]);
+    return csv;
+  }
+
+  await check('USB-C', 5, 0, [1]);
+  assert.ok((await download(5)).includes('"R1, R2",0805W8F5101T5E,C23186,10,0.008,0.08\r\n'));
+  await cdp.shot(sessionId, shotDir, `${device}-bom-download.png`);
   await check('USB-C', 5, 0, [1]);
   await js("[...document.querySelectorAll('.part-card')].find(c => c.innerText.includes('C23186')).scrollIntoView({ block: 'center' })");
   await cdp.shot(sessionId, shotDir, `${device}-catalog-bound.png`);
@@ -770,6 +809,9 @@ async function checkCosts(cdp, sessionId, shotDir, mobile) {
   await js("document.getElementById('undo-btn').click()");
   await cdp.waitFor(sessionId, 'boardlab.state().cursor === 0', 5000);
   await check('USB-C', 10, 0, [1, 2], resistors);
+  // The search narrows the list on screen, not the file.
+  assert.ok((await download(10)).includes('"R1, R2",0805W8F5101T5E,C23186,20,0.005,0.1\r\n'));
+  await check('USB-C', 10, 0, [1, 2], resistors);
   await choose(25);
   await check('USB-C', 25, 0, [1, 2], resistors);
   await search('');
@@ -783,11 +825,12 @@ async function checkCosts(cdp, sessionId, shotDir, mobile) {
   await showCosts();
   await check('USB-C', 5, 2, [1, 2, 3], { unpriced: ['R90', 'R91'] });
   await cdp.shot(sessionId, shotDir, `${device}-costs-unpriced.png`);
+  await download(5, ['R90', 'R91']);
   await js("boardlab.run('undo')");
   await check('USB-C', 5, 1, [1, 2, 3], { unpriced: ['R90'] });
   await js("boardlab.run('undo')");
   await check('USB-C', 5, 0, [1, 2, 3]);
-  console.log(`  ${device} costs: BOM search, 3/5/10/25×, USB swap + undo, unpriced parts, ${mobile ? 'touch' : 'keyboard'} and history passed`);
+  console.log(`  ${device} costs: BOM search and CSV, 3/5/10/25×, USB swap + undo, unpriced parts, ${mobile ? 'touch' : 'keyboard'} and history passed`);
 }
 
 async function checkOpenRows(cdp, sessionId, stage) {
@@ -2238,7 +2281,7 @@ async function main() {
     await checkBom(cdp, sessionId, shotDir, false, 'schematic');
 
     await cdp.evalJs(sessionId, `document.querySelector('[data-tab="parts"]').click()`);
-    await checkCosts(cdp, sessionId, shotDir, false);
+    await checkCosts(cdp, sessionId, shotDir, false, profileDir);
 
     // Back to Designer tab -> Step 2: inspect Schematic & run ERC (catches TX<->TX + RX<->RX)
     await cdp.evalJs(sessionId, `document.querySelector('[data-tab="designer"]').click()`);
@@ -2523,7 +2566,7 @@ async function main() {
     const mobPartsOverflow = await cdp.evalJs(mobSession, `document.documentElement.scrollWidth > window.innerWidth`);
     assert.equal(mobPartsOverflow, false, 'Mobile Parts tab must have zero horizontal overflow');
     await cdp.shot(mobSession, shotDir, 'mobile-02-parts.png');
-    await checkCosts(cdp, mobSession, shotDir, true);
+    await checkCosts(cdp, mobSession, shotDir, true, profileDir);
     await checkBom(cdp, mobSession, shotDir, true, 'schematic');
 
     // Mobile Schematic + Checks (ERC conflict)

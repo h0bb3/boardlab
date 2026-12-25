@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { runErc } from '../../src/eda/erc.js';
+import { bomCsv } from '../../src/eda/bom.js';
 import { estimateProjectCost, searchParts } from '../../src/eda/library.js';
 import { compileProjectToKicad } from '../../src/eda/pcb-compiler.js';
 import {
@@ -146,6 +147,24 @@ test('read-only LCSC/JLCPCB catalog search & BOM + bare PCB cost estimate', () =
   assert.ok(cost5.bom_per_board_usd > 0);
   assert.ok(cost5.pcb_bare_batch_usd >= 2.0);
   assert.ok(cost25.bom_per_board_usd <= cost5.bom_per_board_usd);
+});
+
+test('BOM CSV covers the batch, adds up to the estimate and keeps unpriced parts', () => {
+  const proj = createZigbeeProject();
+  const resistors = (qty) => bomCsv(estimateProjectCost(proj, qty)).split('\r\n').find((row) => row.includes('C23186'));
+  assert.equal(resistors(5), '"R1, R2",0805W8F5101T5E,C23186,10,0.008,0.08');
+  assert.equal(resistors(10), '"R1, R2",0805W8F5101T5E,C23186,20,0.005,0.1');
+
+  for (const qty of [1, 3, 5, 10, 25]) {
+    const cost = estimateProjectCost(proj, qty);
+    const rows = bomCsv(cost).trimEnd().split('\r\n').slice(1);
+    assert.equal(rows.length, cost.bom_lines.length);
+    const sum = rows.reduce((total, row) => total + Number(row.split(',').at(-1)), 0);
+    assert.equal(sum.toFixed(2), cost.bom_batch_usd.toFixed(2));
+  }
+
+  proj.schematic.symbols.push({ ...proj.schematic.symbols[0], ref: 'R90', part_id: null });
+  assert.ok(bomCsv(estimateProjectCost(proj, 5)).endsWith('\r\nR90,,,5,,\r\n'));
 });
 
 test('ERC catches TX<->TX, RX<->RX (even with capacitor attached), VDD-to-GND short, pin_map_mismatch, missing_power, over-voltage, dangling net, and allows multi-USB GND', () => {

@@ -69,6 +69,12 @@ non-obvious facts here in the same commit as the work.
   the other rows in estimate order. Short lists can clamp the Parts
   panel's scroll position as you type. Preserve up to one panel of
   results space, with the pricing disclaimer directly below the matches.
+- **BOM as CSV (`src/eda/bom.js`)** always holds every row for the selected
+  batch, whatever the BOM search shows. Line totals are unrounded. The
+  `batch_usd` on screen is rounded to cents per row, so a column of those
+  would not add up to the BOM total. Unbound symbols get a row each with the
+  quantity and no price, since `bom_lines` leaves them out. Commas separate
+  columns and the decimal mark is a point in every locale.
 - **Honest chat modes & optional browser-direct AI (`src/ai/`):**
   - When neither an external MCP agent nor Browser AI is active, the Designer
     panel clearly identifies itself as **`Demo · local commands`** (regex
@@ -388,6 +394,9 @@ so the normal suite can reject every error without filtering expected text.
 The caption check at 861 px depends on the system font. It passes with
 Liberation Sans (homarchy) and fails with only DejaVu Sans, which is wider
 (mira-ai). Run the unmodified suite on a machine with the former.
+On mira-ai Liberation Sans is installed but is not the default. Point
+`FONTCONFIG_FILE` at a file that includes `/etc/fonts/fonts.conf` and prepends
+it to `system-ui` and `sans-serif`, and the unmodified suite passes there too.
 
 The suite overwrites the tracked router WASM even on frontend-only changes.
 Match the Rust version in the binary's `producers` section to reproduce it
