@@ -20,7 +20,7 @@ function sameBytes(a, b) {
   return true;
 }
 
-function sameData(a, b) {
+export function sameData(a, b) {
   if (a === b) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
   if (a instanceof Uint8Array || b instanceof Uint8Array) {

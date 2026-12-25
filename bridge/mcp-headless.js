@@ -835,6 +835,9 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         if (target !== 'current' && target !== 'proposal') {
           return errText('export_files target must be "current" or "proposal".');
         }
+        if (a.download !== undefined && typeof a.download !== 'boolean') {
+          return errText('export_files download must be a boolean.');
+        }
         if (a.kind === 'project') {
           const { filename, text } = projectFile(requireProject());
           const bytes = Buffer.from(text, 'utf8');

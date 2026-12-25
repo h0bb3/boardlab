@@ -438,7 +438,6 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       let loaded;
       if (a.demo) {
         loaded = await fetchDemo(a.demo);
-        store.state.demoId = a.demo;
       } else if (a.filename && a.content) {
         loaded = {
           filename: String(a.filename),
@@ -452,6 +451,8 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       store.setBusy(true, `Inspecting ${loaded.filename}…`);
       try {
         const res = await routerClient.inspect(loaded);
+        // A user's own file can have the same name as a demo.
+        store.state.demoId = a.demo || null;
         store.loadInitial({
           label: `Loaded ${loaded.filename}`,
           filename: loaded.filename,

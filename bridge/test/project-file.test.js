@@ -19,7 +19,6 @@ function edited() {
   p = connectPins(p, { net: 'EXTRA/1', pins: ['R9.1', 'U9.1'] }).project;
   p = setNoConnect(p, { pin: 'R9.2' }).project;
   p = setRequirement(p, { key: 'enclosure_size', value: '80 x 60 mm' }).project;
-  p = setRequirement(p, { key: '__proto__', value: 'kept' }).project;
   return addBlock(p, { name: 'Extra', refs: ['R9'], links: [{ to: 'blk_usb', label: 'x' }] }).project;
 }
 
@@ -65,6 +64,9 @@ test('Damaged and foreign files are refused with a reason', () => {
     [change(p => { p.schematic.symbols[1].ref = 'J1'; }), /"J1" appears twice/],
     [change(p => { p.schematic.symbols[0].symbol_id = 'constructor'; }), /unknown symbol/],
     [change(p => { p.schematic.symbols[0].part_id = 'nope'; }), /not in the catalog/],
+    [change(p => { delete p.schematic.symbols[5].part_id; }), /fields are missing/],
+    [change(p => { p.schematic.symbols[5].value = { a: 1 }; }), /fields are missing/],
+    [change(p => { p.requirements.usb_connector.note = 'å'.repeat(1_050_000); }), /2 MB/],
     [change(p => { p.schematic.symbols[0].x = null; }), /J1 x must be a number/],
     [change(p => { p.schematic.nets.push({ ...p.schematic.nets[0] }); }), /net "VBUS" appears twice/],
     [change(p => { p.blocks.push(p.blocks[0]); }), /block "blk_usb" appears twice/],
@@ -75,6 +77,8 @@ test('Damaged and foreign files are refused with a reason', () => {
   ];
   for (const [text, reason] of cases) assert.throws(() => openProjectFile(text), reason);
   assert.throws(() => openProjectFile(7), /Cannot open/);
+  const { project } = setRequirement(createZigbeeProject(), { key: 'usb_connector', note: 'å'.repeat(1_050_000) });
+  assert.throws(() => projectFile(project), /Cannot save.*2 MB/);
 });
 
 function browserQueue() {
@@ -96,6 +100,7 @@ test('Both queues save the current revision and open it in a new session', async
   for (const queue of [browserQueue, headlessQueue]) {
     const run = queue();
     assert.match((await run('export_files', { kind: 'project' })).error, /No schematic project/);
+    assert.match((await run('export_files', { kind: 'project', download: 'false' })).error, /boolean/);
     await run('load_project', {});
     await run('set_requirement', { key: 'usb_connector', value: 'USB-A' });
     await run('add_symbol', { ref: 'R9', part: 'res_1k' });

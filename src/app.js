@@ -2111,10 +2111,14 @@ async function openProject(file) {
 
 // File import (.boardlab.json, .kicad_pcb + optional .kicad_pro/.kicad_dru, or .dsn)
 $('import-btn').addEventListener('click', () => $('file-input').click());
-$('file-input').addEventListener('change', async (e) => {
+let importing = Promise.resolve();
+$('file-input').addEventListener('change', (e) => {
   const list = [...(e.target.files || [])];
   e.target.value = '';
-  if (!list.length) return;
+  if (list.length) importing = importFiles(list).catch((err) => showToast(String(err?.message || err)));
+});
+
+async function importFiles(list) {
   const boardFile = list.find((f) => /\.(kicad_pcb|dsn)$/i.test(f.name));
   // A repeated download can be named "zigbee-dongle.boardlab (1).json".
   const projectFile = list.find((f) => /\.json$/i.test(f.name));
@@ -2147,7 +2151,7 @@ $('file-input').addEventListener('change', async (e) => {
   } else {
     showToast(res.error);
   }
-});
+}
 
 store.subscribe(renderAll);
 renderAll();
@@ -2184,7 +2188,9 @@ renderAll();
           warm.compileMs
         )} ms). Connect an external AI agent via MCP or enable Browser AI (BYOK / local LLM) above, or try the local guided demo commands below.`,
       });
-      await designer.stepLoad(startDemo);
+      // A file opened during a slow start must not be replaced by the demo.
+      await importing;
+      if (!store.currentRev()) await designer.stepLoad(startDemo);
     } else {
       $('status-text').textContent = `Ready (WASM compiled in ${Math.round(warm.compileMs)} ms)`;
     }

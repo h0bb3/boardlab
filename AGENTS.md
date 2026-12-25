@@ -163,10 +163,12 @@ non-obvious facts here in the same commit as the work.
   `readProject` lists every field and runs on both saving and opening. A new
   project field must be added there, or it is silently lost. Symbol and part
   IDs are now stored in users' files, so renaming or removing one makes those
-  files impossible to open. A file replaces the current project only after it
+  files impossible to open. A file whose fields do not survive `readProject`
+  unchanged is refused, so nothing is dropped silently. A file replaces the current project only after it
   has passed every check. Recognise it by `.json`, since a repeated download
   becomes `zigbee-dongle.boardlab (1).json`. An opened project has
   `demoId: null`, so choosing the Zigbee demo again starts it over.
+  Startup loads the demo only if no file was opened while the router loaded.
   The Save card stands below the fabrication files. Above them it pushed
   Generate out of the panel at 390 × 844.
 - **Canvas rendering** receives `resize` calls from the store without any

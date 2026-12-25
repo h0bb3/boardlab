@@ -1339,7 +1339,7 @@ async function checkProjectFile(cdp, shotDir, mobile, profileDir) {
   const baseUrl = `http://127.0.0.1:${srv.port}`;
   const device = mobile ? 'mobile' : 'desktop';
   const targets = [];
-  const openTab = async () => {
+  const openTab = async (prepare, ready = 'Boolean(window.boardlab?.state().history[0]?.project && !boardlab.state().busy)') => {
     const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
     targets.push(targetId);
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
@@ -1348,8 +1348,9 @@ async function checkProjectFile(cdp, shotDir, mobile, profileDir) {
       ? { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }
       : { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
     if (mobile) await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 }, sessionId);
+    await prepare?.(sessionId);
     await cdp.send('Page.navigate', { url: `${baseUrl}/` }, sessionId);
-    await cdp.waitFor(sessionId, 'Boolean(window.boardlab?.state().history[0]?.project && !boardlab.state().busy)');
+    await cdp.waitFor(sessionId, ready);
     return sessionId;
   };
   const press = async (tab, id) => {
@@ -1377,6 +1378,7 @@ async function checkProjectFile(cdp, shotDir, mobile, profileDir) {
   await cdp.run(first, 'bind_part', { ref: 'U1', part: 'ch340c' });
   await show(first, 'export');
   assert.equal(await cdp.evalJs(first, "document.getElementById('dl-board-btn').disabled"), true);
+  await cdp.evalJs(first, "document.getElementById('save-project-btn').scrollIntoView({ block: 'center' })");
   await cdp.shot(first, shotDir, `${device}-project-save.png`);
   const downloadPath = path.join(profileDir, `project-${device}`);
   const file = path.join(downloadPath, 'zigbee-dongle.boardlab.json');
@@ -1429,9 +1431,28 @@ async function checkProjectFile(cdp, shotDir, mobile, profileDir) {
   await cdp.run(second, 'route_board', { engine: 'wasm', apply: true });
   assert.equal((await cdp.run(second, 'get_board_state')).board.stats.open_connections, 0);
   await cdp.run(second, 'export_files', { kind: 'manifest' });
+
+  // The user's own PCB is named as such, even when a demo has the same file name.
+  const board = path.join(downloadPath, 'zigbee-dongle.kicad_pcb');
+  fs.writeFileSync(board, (await cdp.run(second, 'export_files', { kind: 'board' })).text);
+  await choose(first, board);
+  await cdp.waitFor(first, "document.getElementById('demo-select').selectedOptions[0].textContent === 'Imported: zigbee-dongle.kicad_pcb'");
+
+  // Hold the server check, which startup awaits, and open a file meanwhile.
+  const slow = await openTab(
+    tab => cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/BoardLab' }] }, tab),
+    "Boolean(window.boardlab) && document.getElementById('status-text').textContent !== ''"
+  );
+  assert.equal(await cdp.evalJs(slow, 'boardlab.state().history.length'), 0);
+  await choose(slow, file);
+  await cdp.waitFor(slow, "boardlab.state().history[0]?.label.startsWith('Opened')");
+  await cdp.send('Fetch.disable', {}, slow);
+  await cdp.waitFor(slow, "boardlab.state().messages.some(m => m.text.startsWith('Welcome'))");
+  await sleep(400);
+  assert.deepEqual(await saved(slow), expected, 'Startup must not replace an opened file with the demo');
   for (const targetId of targets) await cdp.send('Target.closeTarget', { targetId });
   await srv.close();
-  console.log(`  ${device} project file: USB-A saved, damaged file refused, opened in a new tab, edited, compiled and routed`);
+  console.log(`  ${device} project file: USB-A saved, damaged file refused, opened in a new tab and during a slow start, edited, compiled and routed`);
 }
 
 async function generateFab(cdp, sessionId, mobile, historyOpen = false) {

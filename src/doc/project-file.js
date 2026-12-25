@@ -5,10 +5,12 @@
 import { runErc } from '../eda/erc.js';
 import { getPart, getSymbol } from '../eda/library.js';
 import { REF_RE } from '../eda/project.js';
+import { sameData } from './revisions.js';
 
 const FORMAT = 'boardlab-project';
 const VERSION = 1;
 export const MAX_PROJECT_FILE_BYTES = 2 * 1024 * 1024;
+const tooLarge = (content) => new TextEncoder().encode(content).length > MAX_PROJECT_FILE_BYTES;
 
 function fail(message) {
   throw new Error(`Cannot open the project: ${message}`);
@@ -53,7 +55,6 @@ function readProject(raw) {
   const sch = object(src.schematic, 'The schematic');
   if (board.layers !== 2) fail('only 2-layer boards are supported.');
 
-  // fromEntries keeps a key such as "__proto__" as plain data.
   const requirements = Object.fromEntries(
     Object.entries(object(src.requirements, 'The requirement list')).map(([key, value]) => {
       const r = object(value, `Requirement "${key}"`);
@@ -152,15 +153,14 @@ function readProject(raw) {
 export function projectFile(project) {
   const saved = readProject(project);
   const slug = saved.meta.id.toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^[^a-z0-9]+/, '').slice(0, 80);
-  return {
-    filename: `${slug || 'project'}.boardlab.json`,
-    text: `${JSON.stringify({ format: FORMAT, version: VERSION, project: saved }, null, 2)}\n`,
-  };
+  const content = `${JSON.stringify({ format: FORMAT, version: VERSION, project: saved }, null, 2)}\n`;
+  if (tooLarge(content)) throw new Error('Cannot save the project: the file would be larger than 2 MB.');
+  return { filename: `${slug || 'project'}.boardlab.json`, text: content };
 }
 
 /** Reads a saved project. Throws, with a reason for the user, before anything is replaced. */
 export function openProjectFile(content) {
-  if (typeof content !== 'string' || content.length > MAX_PROJECT_FILE_BYTES) fail('the file is larger than 2 MB.');
+  if (typeof content !== 'string' || tooLarge(content)) fail('the file is larger than 2 MB.');
   let file;
   try {
     file = JSON.parse(content);
@@ -169,8 +169,11 @@ export function openProjectFile(content) {
   }
   if (file?.format !== FORMAT) fail('this is not a BoardLab project file (.boardlab.json).');
   if (file.version !== VERSION) fail('the file was saved by another version of BoardLab. Reload the page and try again.');
+  const saved = readProject(file.project);
+  // A missing part or a changed type would otherwise be dropped without a word.
+  if (!sameData(saved, file.project)) fail('some of its fields are missing or damaged.');
   const project = {
-    ...readProject(file.project),
+    ...saved,
     stale: { erc: false, pcb: true, drc: true, fab: true },
     erc: null,
   };
