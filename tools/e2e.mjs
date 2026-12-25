@@ -526,10 +526,11 @@ async function checkShortcuts(cdp, sessionId, mode) {
       fillText.call(this, text, x, y, ...args);
     };
   })()`);
-  const scale = () => js(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+  const scale = () => js(`(async () => {
+    for (let i = 0; i < 2; i++) await new Promise(resolve => requestAnimationFrame(resolve));
     const { C2, C3 } = ${canvas}.labels;
-    resolve(Math.hypot(C2.x - C3.x, C2.y - C3.y));
-  })))`);
+    return Math.hypot(C2.x - C3.x, C2.y - C3.y);
+  })()`);
   const near = (actual, expected, what) =>
     assert.ok(Math.abs(actual / expected - 1) < 0.01, `${mode} ${what}: scale ${actual}, expected ${expected}`);
 
