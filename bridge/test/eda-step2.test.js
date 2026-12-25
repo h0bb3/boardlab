@@ -16,7 +16,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { runErc } from '../../src/eda/erc.js';
 import { bomCsv } from '../../src/eda/bom.js';
-import { estimateProjectCost, searchParts } from '../../src/eda/library.js';
+import { estimateProjectCost, PARTS_CATALOG, searchParts } from '../../src/eda/library.js';
 import { compileProjectToKicad } from '../../src/eda/pcb-compiler.js';
 import {
   addBlock,
@@ -135,6 +135,14 @@ test('read-only LCSC/JLCPCB catalog search & BOM + bare PCB cost estimate', () =
   assert.ok(res.parts.length >= 2);
   assert.ok(res.parts.some((p) => p.lcsc === 'C2838502'));
   assert.ok(res.parts.some((p) => p.lcsc === 'C2909978'));
+
+  // A limited result still reports how many parts matched.
+  const limited = searchParts({ limit: 3 });
+  assert.equal(limited.parts.length, 3);
+  assert.equal(limited.total_matches, PARTS_CATALOG.length);
+  const zigbee = searchParts({ query: 'zigbee', limit: 1 });
+  assert.deepEqual([zigbee.parts.length, zigbee.total_matches], [1, 2]);
+  assert.equal(searchParts({ limit: PARTS_CATALOG.length }).parts.length, PARTS_CATALOG.length);
 
   // Regression m7: oversized query safely bounded
   const bounded = searchParts({ query: 'a '.repeat(500) });

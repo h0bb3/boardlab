@@ -18,7 +18,7 @@ import { zipFiles } from './doc/zip.js';
 import { createStore } from './doc/state.js';
 import { bomCsv } from './eda/bom.js';
 import { explainErcIssue, explainErcSummary } from './eda/erc.js';
-import { estimateProjectCost, searchParts } from './eda/library.js';
+import { estimateProjectCost, PARTS_CATALOG, searchParts } from './eda/library.js';
 import { createRouterClient } from './router/client.js';
 import { toggleTheme } from './theme.js';
 import { boardCaptionParts, drcSelection, ercSelection } from './view/issues.js';
@@ -29,6 +29,8 @@ const $ = (id) => document.getElementById(id);
 const quantityButtons = document.querySelectorAll('.qty-group [data-qty]');
 const drcFilters = document.querySelectorAll('[data-drc-filter]');
 const bomSearch = $('bom-search-input');
+const partSearch = $('part-search-input');
+const partCategory = $('part-cat-select');
 const compileButtons = [$('compile-pcb-btn'), $('banner-recompile-btn'), $('export-recompile-btn')];
 
 function escapeHtml(s) {
@@ -46,8 +48,6 @@ const store = createStore();
 const routerClient = createRouterClient();
 let activeTab = 'designer';
 let markMode = false;
-let partQuery = '';
-let partCategory = '';
 let bomLines = [];
 let renderedBom = '';
 let renderedRevisions = '';
@@ -881,7 +881,15 @@ function renderPartsTab(proj, s, cost) {
   }
 
   // Catalog search results (read-only LCSC/JLCPCB)
-  const res = searchParts({ query: partQuery, category: partCategory, quantity: s.costQty, limit: 12 });
+  const res = searchParts({
+    query: partSearch.value,
+    category: partCategory.value,
+    quantity: s.costQty,
+    limit: PARTS_CATALOG.length,
+  });
+  const count = `${res.parts.length} of ${PARTS_CATALOG.length} parts`;
+  if ($('part-count').textContent !== count) $('part-count').textContent = count;
+  $('part-clear-btn').disabled = !partSearch.value && !partCategory.value;
   const symbols = proj.schematic?.symbols || [];
   $('catalog-list').innerHTML = res.parts.length
     ? res.parts
@@ -1894,13 +1902,13 @@ $('bom-list').addEventListener('click', (e) => {
   if (btn) locatePart(btn.dataset.bomRef);
 });
 
-$('part-search-input').addEventListener('input', (e) => {
-  partQuery = e.target.value;
+partSearch.addEventListener('input', renderAll);
+partCategory.addEventListener('change', renderAll);
+$('part-clear-btn').addEventListener('click', () => {
+  partSearch.value = '';
+  partCategory.value = '';
   renderAll();
-});
-$('part-cat-select').addEventListener('change', (e) => {
-  partCategory = e.target.value;
-  renderAll();
+  partSearch.focus();
 });
 $('catalog-list').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-bind-ref]');

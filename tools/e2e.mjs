@@ -27,7 +27,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { estimateProjectCost } from '../src/eda/library.js';
+import { estimateProjectCost, PARTS_CATALOG, searchParts } from '../src/eda/library.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -618,6 +618,84 @@ async function checkBom(cdp, sessionId, shotDir, mobile, mode) {
   console.log(`  BOM → ${mode}: R1 and R2 centred via ${mobile ? 'touch' : 'keyboard'}, costs and history intact`);
 }
 
+/** Search and category narrow the catalog together. Clear resets both and nothing else. */
+async function checkCatalog(cdp, sessionId, shotDir, mobile) {
+  const js = (expr) => cdp.evalJs(sessionId, expr);
+  const device = mobile ? 'mobile' : 'desktop';
+  const input = "document.getElementById('part-search-input')";
+  const select = "document.getElementById('part-cat-select')";
+  const clear = "document.getElementById('part-clear-btn')";
+  const all = PARTS_CATALOG.map(p => p.lcsc);
+  const others = () => js(`(() => {
+    const s = boardlab.state();
+    return [s.cursor, s.history.map(r => r.revision), s.costQty, s.selection,
+      ...['bom-search-input', 'bom-count', 'bom-list', 'cost-summary-strip'].map(id => {
+        const el = document.getElementById(id);
+        return el.value ?? el.innerText;
+      })];
+  })()`);
+  const type = async (text) => {
+    await js(`${input}.focus(); ${input}.select()`);
+    await cdp.send('Input.insertText', { text }, sessionId);
+  };
+  const pick = (value) => js(`${select}.value = '${value}'; ${select}.dispatchEvent(new Event('change', { bubbles: true }))`);
+  const check = async (parts) => {
+    assert.deepEqual(await js(`[...document.querySelectorAll('#catalog-list .part-head .mono')].map(el => el.innerText.slice(1, -1))`), parts);
+    assert.equal(await js("document.getElementById('part-count').innerText"), `${parts.length} of ${all.length} parts`);
+    assert.equal(await js("document.getElementById('part-count').getAttribute('role')"), 'status');
+    assert.equal(await js(`${clear}.disabled`), !(await js(`${input}.value || ${select}.value`)));
+    assert.equal(await js("document.querySelector('#catalog-list .hint')?.innerText"), parts.length ? undefined : 'No matching catalog entries.');
+  };
+  const reset = async () => {
+    if (mobile) {
+      await cdp.tap(sessionId, clear);
+    } else {
+      await js(`${select}.focus()`);
+      await cdp.press(sessionId, 'Tab', 'Tab', 9);
+      assert.equal(await js('document.activeElement.id'), 'part-clear-btn');
+      await cdp.press(sessionId, 'Enter', 'Enter', 13, '\r');
+    }
+    await cdp.waitFor(sessionId, `${clear}.disabled`, 3000);
+    assert.deepEqual(await js(`[${input}.value, ${select}.value, document.activeElement.id]`), ['', '', 'part-search-input']);
+    await check(all);
+  };
+
+  await searchBom(cdp, sessionId, mobile, 'r2');
+  const before = await others();
+  await js(`${input}.closest('.section-card').scrollIntoView()`);
+  await check(all);
+  await cdp.shot(sessionId, shotDir, `${device}-catalog.png`);
+  await js("document.querySelector('#catalog-list .part-card:last-child').scrollIntoView({ block: 'end' })");
+  await cdp.shot(sessionId, shotDir, `${device}-catalog-end.png`);
+  await js(`${input}.closest('.section-card').scrollIntoView()`);
+  for (const category of new Set(PARTS_CATALOG.map(p => p.category))) {
+    await pick(category);
+    await check(PARTS_CATALOG.filter(p => p.category === category).map(p => p.lcsc));
+  }
+  // The closed select clips a long name without reporting overflow.
+  assert.ok(await js(`(() => {
+    const auto = ${select}.cloneNode(true);
+    auto.removeAttribute('id');
+    auto.style.cssText = 'position: absolute; width: max-content';
+    ${select}.after(auto);
+    const natural = auto.getBoundingClientRect().width;
+    auto.remove();
+    return ${select}.getBoundingClientRect().width >= natural - 0.5;
+  })()`), `${device} category names fit`);
+  await pick('usb_connector');
+  await cdp.shot(sessionId, shotDir, `${device}-catalog-category.png`);
+  await reset();
+  await type('zigbee');
+  await check(searchParts({ query: 'zigbee' }).parts.map(p => p.lcsc));
+  await cdp.shot(sessionId, shotDir, `${device}-catalog-filtered.png`);
+  await pick('led');
+  await check([]);
+  await cdp.shot(sessionId, shotDir, `${device}-catalog-empty.png`);
+  await reset();
+  assert.deepEqual(await others(), before, 'Catalog search leaves the BOM search, prices and history alone');
+  await searchBom(cdp, sessionId, mobile, '');
+}
+
 /** Compare every batch to the local estimator, including the selected BOM and the undo stack. */
 async function checkCosts(cdp, sessionId, shotDir, mobile, profileDir) {
   const js = (expr) => cdp.evalJs(sessionId, expr);
@@ -649,13 +727,14 @@ async function checkCosts(cdp, sessionId, shotDir, mobile, profileDir) {
           row.querySelector('.bom-cost > strong').innerText,
         ]),
         catalogQuery: document.getElementById('part-search-input').value,
+        catalogCount: document.getElementById('part-count').innerText,
         catalog: all('#catalog-list .part-card').map(card => [
           card.querySelector('.part-head .mono').innerText.slice(1, -1), card.querySelector('.mini-btn')?.innerText ?? '',
         ]),
         warning: warning.checkVisibility() ? warning.innerText : '',
         disclaimer: document.getElementById('cost-disclaimer').innerText,
         overflow: all('html, #tab-parts, #parts-project-content, #tab-parts .section-card, .cost-comparison, ' +
-          '#cost-summary-strip, .part-card, .bom-search, .bom-search .search-row, #bom-list, .bom-row')
+          '#cost-summary-strip, .part-card, .catalog-search, .bom-search, .bom-search .search-row, #bom-list, .bom-row')
           .filter(el => el.scrollWidth > el.clientWidth).map(el => el.id || el.className || el.tagName),
       };
     })()`);
@@ -686,12 +765,14 @@ async function checkCosts(cdp, sessionId, shotDir, mobile, profileDir) {
     // The catalog names every component that uses a part, exactly as its BOM row does.
     const bound = Object.fromEntries(cost.bom_lines.map(line => [line.lcsc, `Bound (${line.refs.join(', ')})`]));
     assert.ok(actual.catalog.length);
+    assert.equal(actual.catalogCount, `${actual.catalog.length} of ${PARTS_CATALOG.length} parts`);
     for (const [lcsc, label] of actual.catalog) {
       if (bound[lcsc]) assert.equal(label, bound[lcsc], `${device} catalog ${lcsc}`);
       else assert.doesNotMatch(label, /Bound/, `${device} catalog ${lcsc}`);
     }
     const labels = Object.fromEntries(actual.catalog);
     if (!actual.catalogQuery) {
+      assert.equal(actual.catalog.length, PARTS_CATALOG.length);
       assert.equal(labels.C15850, 'Bound (C1, C2)');
       assert.equal(labels.C23186, usb === 'USB-C' ? 'Bound (R1, R2)' : 'Bind → R3');
     }
@@ -829,6 +910,8 @@ async function checkCosts(cdp, sessionId, shotDir, mobile, profileDir) {
   await js("boardlab.run('undo')");
   await check('USB-C', 5, 1, [1, 2, 3], { unpriced: ['R90'] });
   await js("boardlab.run('undo')");
+  await check('USB-C', 5, 0, [1, 2, 3]);
+  await checkCatalog(cdp, sessionId, shotDir, mobile);
   await check('USB-C', 5, 0, [1, 2, 3]);
   console.log(`  ${device} costs: BOM search and CSV, 3/5/10/25×, USB swap + undo, unpriced parts, ${mobile ? 'touch' : 'keyboard'} and history passed`);
 }

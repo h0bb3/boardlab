@@ -203,8 +203,13 @@
                 Curated LCSC/JLCPCB snapshot with stock, price breaks, and Basic/Extended feeder tiers.
                 BoardLab never places component or PCB orders.
               </p>
-              <div class="search-row">
-                <input id="part-search-input" type="text" placeholder="Search MPN, LCSC (C165948), Zigbee, Basic…" />
+              <div class="card-head">
+                <label for="part-search-input">Search catalog</label>
+                <span id="part-count" class="search-count" role="status"></span>
+              </div>
+              <div class="search-row catalog-search">
+                <input id="part-search-input" type="text" role="searchbox" aria-controls="catalog-list"
+                  placeholder="MPN or LCSC" autocomplete="off" spellcheck="false" />
                 <select id="part-cat-select" aria-label="Part category">
                   <option value="">All types</option>
                   <option value="usb_connector">USB connector</option>
@@ -216,6 +221,7 @@
                   <option value="led">LED</option>
                   <option value="header">Header</option>
                 </select>
+                <button type="button" id="part-clear-btn" class="btn-secondary" aria-label="Clear catalog search" disabled>Clear</button>
               </div>
               <div id="catalog-list" class="catalog-list"></div>
             </div>
@@ -254,7 +260,7 @@
               <div class="bom-search">
                 <div class="card-head">
                   <label for="bom-search-input">Search BOM</label>
-                  <span id="bom-count" role="status"></span>
+                  <span id="bom-count" class="search-count" role="status"></span>
                 </div>
                 <div class="search-row">
                   <input id="bom-search-input" type="text" role="searchbox" aria-controls="bom-list"

@@ -657,7 +657,7 @@ export function searchParts({
   const cat = String(category || '').trim().slice(0, 64).toLowerCase();
   const jt = String(jlc_type || '').trim().slice(0, 32).toLowerCase();
   const qty = Math.max(1, Math.min(10000, Math.round(Number(quantity) || 5)));
-  const lim = Math.max(1, Math.min(50, Math.round(Number(limit) || 20)));
+  const lim = Math.max(1, Math.min(PARTS_CATALOG.length, Math.round(Number(limit) || 20)));
 
   const tokens = q ? q.split(/\s+/).filter(Boolean).slice(0, 12) : [];
 
@@ -670,7 +670,7 @@ export function searchParts({
       if (!tokens.every((t) => hay.includes(t))) return false;
     }
     return true;
-  }).slice(0, lim);
+  });
 
   return {
     provider: CATALOG_META.provider,
@@ -679,7 +679,7 @@ export function searchParts({
     stock_disclaimer: CATALOG_META.stock_disclaimer,
     quantity: qty,
     total_matches: matches.length,
-    parts: matches.map((p) => ({
+    parts: matches.slice(0, lim).map((p) => ({
       ...p,
       unit_price_at_qty_usd: Number(unitPriceForQty(p, qty).toFixed(4)),
       extended_total_usd: Number((unitPriceForQty(p, qty) * qty).toFixed(3)),

@@ -1515,15 +1515,19 @@ code {
   margin-top: 12px;
 }
 
-.bom-search label {
+.card-head label {
   font-size: 13px;
   font-weight: 600;
 }
 
-#bom-count {
+.search-count {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
+}
+
+.catalog-search {
+  grid-template-columns: minmax(0, 1fr) auto auto;
 }
 
 .bom-search .search-row {

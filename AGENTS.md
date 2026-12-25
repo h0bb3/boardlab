@@ -330,6 +330,10 @@ non-obvious facts here in the same commit as the work.
     estimate's `bom_lines`, so it always agrees with the BOM row. A card
     that is not bound offers one compatible symbol, so after a swap to USB-A
     C23186 reads `Bind → R3`.
+  - The Parts catalog shows every match and counts against the whole catalog
+    (`2 of 14 parts`). `searchParts` limits only the returned `parts`, so
+    `total_matches` tells an MCP client when its `limit` cut the list. Clear
+    resets text and category together and leaves the BOM search alone.
   - Build quantity is a view preference and must preserve both undo and redo.
     Compare BOM plus bare PCB using the estimator's two totals independently.
     For example, the Zigbee USB-C demo at 3× includes the full $2 PCB minimum
