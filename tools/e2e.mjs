@@ -647,6 +647,7 @@ async function checkCosts(cdp, sessionId, shotDir, mobile) {
           row.querySelector('.bom-details > span').innerText,
           row.querySelector('.bom-cost > strong').innerText,
         ]),
+        catalogQuery: document.getElementById('part-search-input').value,
         catalog: all('#catalog-list .part-card').map(card => [
           card.querySelector('.part-head .mono').innerText.slice(1, -1), card.querySelector('.mini-btn')?.innerText ?? '',
         ]),
@@ -689,8 +690,10 @@ async function checkCosts(cdp, sessionId, shotDir, mobile) {
       else assert.doesNotMatch(label, /Bound/, `${device} catalog ${lcsc}`);
     }
     const labels = Object.fromEntries(actual.catalog);
-    if ('C15850' in labels) assert.equal(labels.C15850, 'Bound (C1, C2)');
-    if ('C23186' in labels) assert.equal(labels.C23186, usb === 'USB-C' ? 'Bound (R1, R2)' : 'Bind → R3');
+    if (!actual.catalogQuery) {
+      assert.equal(labels.C15850, 'Bound (C1, C2)');
+      assert.equal(labels.C23186, usb === 'USB-C' ? 'Bound (R1, R2)' : 'Bind → R3');
+    }
     assert.equal(actual.disclaimer, `${cost.extended_feeder_note} ${cost.cost_disclaimer}`);
     assert.deepEqual(cost.unbound_refs, unpriced);
     if (unpriced.length) assert.ok(actual.warning.includes(unpriced.join(', ')), 'Identify all unpriced parts');
@@ -717,7 +720,6 @@ async function checkCosts(cdp, sessionId, shotDir, mobile) {
   }
 
   await check('USB-C', 5, 0, [1]);
-  assert.equal(await js("document.querySelectorAll('#catalog-list .part-card').length"), 12, 'C15850 and C23186 are listed');
   await js("[...document.querySelectorAll('.part-card')].find(c => c.innerText.includes('C23186')).scrollIntoView({ block: 'center' })");
   await cdp.shot(sessionId, shotDir, `${device}-catalog-bound.png`);
   await choose(3);
