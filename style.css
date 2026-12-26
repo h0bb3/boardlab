@@ -289,6 +289,15 @@ code {
   pointer-events: none;
 }
 
+#board-caption:has(strong) {
+  column-gap: 1ch;
+}
+
+#board-caption strong {
+  color: var(--accent);
+  font-family: system-ui, sans-serif;
+}
+
 #selection-pill {
   display: flex;
   gap: 0.3em;
@@ -2134,6 +2143,11 @@ code {
   .bottom-bar:has(#board-caption:not([hidden])) #selection-pill {
     display: flex;
   }
+
+  /* Wrap the DRC count before it can squeeze out the selection. */
+  #board-caption:has(strong) {
+    max-width: max(192px, 50%);
+  }
 }
 
 @media (max-width: 1024px) and (height > 500px) {
@@ -2142,9 +2156,13 @@ code {
   }
 }
 
-@media (max-width: 374px) and (height > 500px) {
+@media (max-width: 389px) and (height > 500px) {
   .top-bar:has(#mark-chips:not([hidden])) .chip-group {
     gap: 2px;
+  }
+
+  .top-bar:has(#mark-chips:not([hidden])) .chip {
+    padding-inline: 3px;
   }
 }
 

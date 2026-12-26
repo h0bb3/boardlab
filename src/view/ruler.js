@@ -57,8 +57,8 @@ export function drawRuler(g, pal, w, [top, bottom], project, start, tip, locked)
 
     // Offset the card along the screen normal, on the side with more room.
     const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
-    const length = Math.hypot(dx, dy);
-    const nx = length ? dy / length : 0, ny = length ? dx / length : 1;
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const nx = length ? (a[1] - b[1]) / length : 0, ny = length ? (b[0] - a[0]) / length : 1;
     const gap = 14 + (Math.abs(nx) * width + Math.abs(ny) * height) / 2;
     const side = nx * (w / 2 - mx) + ny * ((top + bottom) / 2 - my) > 0 ? 1 : -1;
     const x = Math.round(Math.max(6, Math.min(w - width - 6, mx + side * nx * gap - width / 2)));

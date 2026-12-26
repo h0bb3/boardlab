@@ -10,7 +10,7 @@
 //       -> Stale PCB after a connector swap, previous board download, undo/redo and recompile
 //       -> Fabrication warnings on the approved board, including copper zones and pending proposals
 //       -> Save the schematic project, open it in a new tab and continue
-//       -> Download the live Blocks, zoomed Schematic and measured PCB canvases as PNGs
+//       -> Flip the PCB, select a mirrored pad, measure and download the visible canvas as a PNG
 //       -> Read-only revision history in Export, including redo branches and pending proposals
 //   - Manual routing over MCP: track, via, layer change, move, remove, apply + undo/redo
 //   - Marked copper on PIC Programmer: tap, area, pinch, reroute, discard, chat, apply + undo/redo, MCP
@@ -399,11 +399,12 @@ async function checkCanvasGestures(cdp, sessionId, mode, mobile) {
     assert.deepEqual(after.selection, before.selection, `${mode}: gesture changed the selection`);
   }
 
-  async function select(ref) {
+  async function select(ref, flipped = false) {
     const frame = await read();
     const p = frame[ref];
     // Zigbee C2 and C3 are 6 mm apart vertically. Pin 1 is 1 mm left of each PCB label.
-    const point = mode === 'pcb' ? { x: p.x - (frame.C3.y - frame.C2.y) / 6, y: p.y } : { x: p.x + 5, y: p.y + 8 };
+    const offset = (frame.C3.y - frame.C2.y) / 6;
+    const point = mode === 'pcb' ? { x: p.x + (flipped ? offset : -offset), y: p.y } : { x: p.x + 5, y: p.y + 8 };
     if (mobile) {
       await touch('touchStart', { id: 1, ...point });
       await touch('touchEnd');
@@ -414,11 +415,40 @@ async function checkCanvasGestures(cdp, sessionId, mode, mobile) {
     const { selection } = await read();
     assert.equal(selection?.kind, mode === 'pcb' ? 'pad' : 'symbol', `${mode}: missed ${ref}`);
     assert.equal(selection.component ?? selection.ref, ref);
+    if (mode === 'pcb') assert.equal(selection.pin, '1');
   }
 
   await fit();
   await select('C2');
   const initial = await read();
+  if (mode === 'pcb') {
+    const side = () => js(`[document.getElementById('flip-btn').ariaPressed, document.getElementById('board-caption').innerText.includes('Bottom view')]`);
+    const history = () => js('([boardlab.state().cursor, boardlab.state().history.map(r => r.label)])');
+    const before = await history();
+    assert.deepEqual(await side(), ['false', false]);
+    await (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, "document.getElementById('flip-btn')");
+    assert.deepEqual(await side(), ['true', true]);
+    const bottom = await read();
+    for (const ref of ['C2', 'C3']) {
+      assert.ok(Math.abs(initial[ref].x + bottom[ref].x - 2 * x) < 0.1, ref + ' must mirror about the centre');
+      assert.equal(initial[ref].y, bottom[ref].y);
+    }
+    assert.deepEqual(bottom.selection, initial.selection);
+    await select('C3', true);
+    const coords = () => js("document.getElementById('coords-pill').textContent.split(',').map(parseFloat)");
+    if (!mobile) await mouse('mouseMoved', bottom.C3);
+    const [bx, by] = await coords();
+    await cdp.press(sessionId, 'f', 'KeyF', 70, 'f');
+    assert.deepEqual(await side(), ['false', false]);
+    if (!mobile) {
+      const [tx, ty] = await coords();
+      assert.equal(ty, by);
+      assert.ok(bx > 26 && Math.abs(bx + tx - 52) < 0.02, 'F must update coordinates under a stationary mouse');
+    }
+    await select('C2');
+    checkPan(initial, await read(), 0, 0);
+    assert.deepEqual(await history(), before);
+  }
   if (mobile) {
     const a = { id: 1, x: x - 50, y };
     const b = { id: 2, x: x + 50, y };
@@ -578,6 +608,8 @@ async function checkShortcuts(cdp, sessionId, mode) {
   const ignored = async (what) => {
     await z(CTRL);
     await type('+');
+    await cdp.press(sessionId, 'f', 'KeyF', 70, 'f');
+    assert.equal(await js("document.getElementById('flip-btn').ariaPressed"), 'false', what + ' must ignore F');
     assert.equal(await settled(), start, `${mode}: ${what} must ignore Ctrl+Z`);
     near(await scale(), fit, `${what} must ignore +`);
   };
@@ -1953,7 +1985,7 @@ async function checkRuler(cdp, sessionId, shotDir, mobile) {
   const canvas = "document.getElementById('board-canvas')";
   const bitmap = () => js(`${canvas}.toDataURL()`);
   const plain = await bitmap();
-  const { fits, a, b, via } = await js(`(() => {
+  const { fits, a, b, via, centre } = await js(`(() => {
     const bar = document.querySelector('.top-bar'), box = bar.getBoundingClientRect();
     const fits = bar.scrollWidth <= bar.clientWidth && [...bar.querySelectorAll('button')].every(button => {
       const r = button.getBoundingClientRect();
@@ -1981,7 +2013,7 @@ async function checkRuler(cdp, sessionId, shotDir, mobile) {
       fillText.call(this, text, x, y, ...args);
     };
     // Deliberately miss both centres. C2.1 and C3.2 are 5.6 mm right and 6 mm down.
-    return { fits, a: at(pin('C2', '1'), 1, -4), b: at(pin('C3', '2'), 3, -2), via: at(vias[0], 1, -1) };
+    return { fits, a: at(pin('C2', '1'), 1, -4), b: at(pin('C3', '2'), 3, -2), via: at(vias[0], 1, -1), centre: r.left + w / 2 };
   })()`);
   assert.ok(fits, 'PCB tools, layers and zoom must all be reachable without scrolling');
   const tap = async point => {
@@ -2022,9 +2054,14 @@ async function checkRuler(cdp, sessionId, shotDir, mobile) {
   assert.deepEqual(await tools(), ['false', 'true']);
   assert.ok(plain === await bitmap(), 'Changing tools must clear the ruler');
   await press('measure-btn');
-  await tap(a);
-  await tap(b);
+  await press('flip-btn');
+  await press('fit-btn');
+  const mirror = p => ({ x: 2 * centre - p.x, y: p.y });
+  await tap(mirror(a));
+  await tap(mirror(b));
   assert.deepEqual(await read(), expected);
+  await cdp.run(sessionId, 'set_view', { back: true });
+  assert.deepEqual(await read(), expected, 'Showing B.Cu must keep the locked ruler in board mm');
   assert.deepEqual(await history(), before, 'Ruler must preserve history and selection');
   await js(`delete ${canvas}.getContext('2d').fillText; delete ${canvas}.readout`);
 }
@@ -2038,6 +2075,7 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir) {
   const downloadPath = path.join(profileDir, `views-${device}`);
   const download = async (mode, label, design = 'zigbee-dongle') => {
     assert.equal(await js("document.getElementById('measure-btn').checkVisibility()"), mode === 'pcb');
+    assert.equal(await js("document.getElementById('flip-btn').checkVisibility()"), mode === 'pcb');
     const filename = `${design}-${mode}.png`;
     const file = path.join(downloadPath, filename);
     assert.equal(await js(`${button}.disabled`), false);
@@ -2088,10 +2126,9 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir) {
     await run('set_view', { back: false, fit: true });
     await checkRuler(cdp, sessionId, shotDir, mobile);
     await download('pcb', 'PCB preview');
-    await js("document.getElementById('measure-btn').click()");
+    await js("document.getElementById('measure-btn').click(); document.getElementById('flip-btn').click()");
     assert.equal(await js('boardlab.state().proposal?.baseRevision'), 2);
     await js("document.getElementById('theme-btn').click()");
-    await run('set_view', { back: true });
     await run('load_board', { demo: 'sonde_xilinx-dsn' });
     await download('pcb', 'PCB', 'sonde_xilinx');
   } finally {

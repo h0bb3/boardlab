@@ -1185,6 +1185,8 @@ function renderAll() {
   $('board-canvas').hidden = !isPcbMode;
   $('pcb-layer-chips').hidden = !isPcbMode;
   $('mark-chips').hidden = !isPcbMode;
+  $('flip-btn').hidden = !isPcbMode;
+  $('flip-btn').setAttribute('aria-pressed', String(board2d.flipped));
 
   document.querySelectorAll('[data-mode]').forEach((btn) => {
     const m = btn.dataset.mode;
@@ -1238,10 +1240,15 @@ function renderAll() {
     span.textContent = text;
     return span;
   }));
+  if (!caption.hidden && board2d.flipped) {
+    const side = document.createElement('strong');
+    side.textContent = 'Bottom view';
+    caption.insertBefore(side, caption.lastChild);
+  }
 
   // Selection pill
   $('selection-this').hidden = !s.selection;
-  const pcbHint = board2d.tool === 'measure' ? 'Tap two points to measure · Clear to reset'
+  const pcbHint = board2d.tool === 'measure' ? 'Tap two points · Clear to reset'
     : board2d.tool === 'mark' ? 'Tap tracks and vias, or drag an area'
     : 'Tap a pad, trace, via, or DRC ring';
   $('selection-label').textContent = s.selection ? s.selection.label
@@ -1700,6 +1707,7 @@ function shortcutButton(e) {
     if (key === 'z') return e.shiftKey ? 'redo-btn' : 'undo-btn';
     return key === 'y' && e.ctrlKey && !e.metaKey && !e.shiftKey ? 'redo-btn' : '';
   }
+  if (store.state.viewMode === 'pcb' && e.key.toLowerCase() === 'f' && !e.repeat) return 'flip-btn';
   return { '+': 'zoom-in-btn', '=': 'zoom-in-btn', '-': 'zoom-out-btn', 0: 'fit-btn' }[e.key] || '';
 }
 
@@ -1851,6 +1859,10 @@ $('theme-btn').addEventListener('click', () => {
   showToast(`Theme switched to ${next}`);
 });
 
+$('flip-btn').addEventListener('click', () => {
+  board2d.flip();
+  renderAll();
+});
 $('fit-btn').addEventListener('click', () => {
   if (store.state.viewMode === 'pcb') board2d.fit();
   else schematic2d.fit();

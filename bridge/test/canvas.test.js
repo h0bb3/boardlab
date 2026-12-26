@@ -20,7 +20,7 @@ function mockCanvas() {
     stroke() { strokes.push(this.strokeStyle); },
     fillText(text) { labels.push(text); },
     measureText(text) { return { width: text.length * 7 }; },
-    setLineDash() {}, closePath() {}, roundRect() {},
+    setLineDash() {}, closePath() {}, roundRect() {}, strokeRect() {},
     save() {}, restore() {}, fillRect() {}, beginPath() {},
     moveTo() {}, lineTo() {}, arc() {}, fill() {},
   };
@@ -35,6 +35,12 @@ function mockCanvas() {
       const point = { pointerId: 1, clientX, clientY, button: 0 };
       events.pointerdown(point);
       events.pointerup({ ...point, type: 'pointerup' });
+    },
+    drag(x, y, clientX, clientY) {
+      events.pointerdown({ pointerId: 1, clientX: x, clientY: y, button: 0 });
+      const end = { pointerId: 1, clientX, clientY, button: 0 };
+      events.pointermove({ ...end, buttons: 1 });
+      events.pointerup({ ...end, type: 'pointerup' });
     },
     toDataURL: () => 'data:image/png;base64,',
   };
@@ -121,6 +127,115 @@ test('Pads on hidden layers cannot intercept a tap on visible copper', () => {
   view.setData({ ...pcb, pads: [through] }, null, { front: false, back: false, pads: true });
   canvas.tap();
   assert.equal(hit.kind, 'pad');
+});
+
+test('Flip paints whole layers in depth order and picks the exposed copper at overlaps', () => {
+  const canvas = mockCanvas();
+  const { ctx } = canvas;
+  const pal = canvasPalette();
+  const paint = [], boxes = [];
+  ctx.fill = () => paint.push(ctx.fillStyle);
+  ctx.stroke = () => paint.push(ctx.strokeStyle);
+  ctx.fillRect = ctx.roundRect = (x, y, w, h) => {
+    if (![pal.padTop, pal.padBot].includes(ctx.fillStyle)) return;
+    boxes.push([x, y, w, h].map(Math.round));
+    if (ctx.fillStyle === pal.padTop) paint.push(ctx.fillStyle);
+  };
+  let hit;
+  const view = createBoard2D(canvas, { onSelect: p => { hit = p; }, onMark: p => { hit = p; } });
+  const pcb = {
+    ...board,
+    zones: [0, 1].map(layer => ({ layer, pts: [[0, 0], [100, 0], [100, 100]] })),
+    traces: [1, 0].map(layer => ({ layer, net_id: layer + 1, width_mm: 1, pts: [[10, 50], [80, 50]] })),
+    pads: [0, 1].map(layer => ({
+      id: layer, is_smd: true, x_mm: 25, y_mm: 50, net_id: layer + 1, layers: [layer],
+      shape: { kind: layer ? 'oval' : 'rect', lx: -3, rx: 3, ly: -1, uy: 1, ax: -2, ay: 0, bx: 2, by: 0, r: 1 },
+    })),
+  };
+  const original = structuredClone(pcb);
+  const front = [pal.zoneTop, pal.topCopper, pal.padTop];
+  const back = [pal.zoneBot, pal.botCopper, pal.padBot];
+  const colors = () => paint.splice(0).filter(c => front.includes(c) || back.includes(c));
+  view.setData(pcb);
+  assert.deepEqual(colors(), [...back, ...front]);
+  assert.deepEqual(boxes.splice(0), Array(2).fill([106, 197, 20, 7]));
+  canvas.tap(116, 200);
+  assert.equal(hit.net, 'A');
+  view.flip();
+  assert.deepEqual(colors(), [...front, ...back]);
+  assert.deepEqual(boxes.splice(0), Array(2).fill([274, 197, 20, 7]));
+  canvas.tap(284, 200);
+  assert.deepEqual([hit.kind, hit.net, hit.point_mm], ['pad', 'B', [25, 50]]);
+  canvas.tap(116, 200);
+  assert.deepEqual([hit.layer, hit.point_mm], ['B.Cu', [75, 50]]);
+  const frontPadOnly = { ...pcb, pads: [pcb.pads[0]] };
+  view.setData(frontPadOnly);
+  canvas.tap(284, 200);
+  assert.equal(hit.layer, 'B.Cu', 'The back trace crosses a front pad');
+  view.setData(pcb);
+  view.setTool('mark');
+  canvas.tap(284, 200);
+  assert.equal(hit.layer, 'B.Cu');
+  view.setData(pcb, null, { back: false });
+  canvas.drag(322, 190, 314, 210); // Only the mirrored trace reaches this box.
+  assert.deepEqual(hit.tracks.map(t => t.layer), ['F.Cu']);
+  assert.deepEqual(pcb, original);
+});
+
+test('A direct hit on a long pad beats a closer centre and follows layer order on either side', () => {
+  const canvas = mockCanvas();
+  let hit;
+  const view = createBoard2D(canvas, { onSelect: p => { hit = p; } });
+  const front = { id: 1, is_smd: true, x_mm: 25, y_mm: 50, layers: [0],
+    shape: { kind: 'rect', lx: -1, rx: 1, ly: -1, uy: 1 } };
+  for (const shape of [
+    { kind: 'rect', lx: -11, rx: 11, ly: -1, uy: 1 },
+    { kind: 'oval', lx: -11, rx: 11, ly: -1, uy: 1, ax: -10, ay: 0, bx: 10, by: 0, r: 1 },
+    { kind: 'circle', cx: -10, cy: 0, r: 4 },
+    { kind: 'poly', pts: [[-11, -1], [11, -1], [11, 1], [-11, 1]] },
+    { kind: 'path', pts: [[-10, 0], [10, 0]], w: 2 },
+  ]) {
+    const back = { ...front, id: 2, x_mm: 35, layers: [1], shape };
+    view.setData({ ...board, pads: [front, back] });
+    canvas.tap(116, 200); // x = 25 mm, both pads
+    assert.equal(hit?.id, 1, shape.kind);
+    canvas.tap(126, 200); // x ≈ 28 mm, only the far pad, outside its centre tolerance
+    assert.equal(hit?.id, 2, shape.kind);
+    view.flip();
+    canvas.tap(284, 200);
+    assert.equal(hit?.id, 2, shape.kind);
+    view.flip();
+  }
+});
+
+test('Bottom view keeps the zoom anchor, pan direction, DRC focus and signed ruler offsets', () => {
+  const canvas = mockCanvas();
+  let hit;
+  const view = createBoard2D(canvas, { onSelect: p => { hit = p; } });
+  const pcb = {
+    ...board,
+    pads: [{ x_mm: 25, y_mm: 50, is_smd: true, layers: [1] }],
+    vias: [{ x_mm: 40, y_mm: 70 }],
+  };
+  view.setData(pcb, { issues: [{ id: 'drc-1', location_mm: [25, 50] }] });
+  view.flip();
+  view.zoomBy(4, 284, 200);
+  canvas.tap(284, 200);
+  assert.equal(hit?.id, 'drc-1');
+  canvas.drag(284, 200, 320, 160);
+  canvas.tap(320, 160);
+  assert.equal(hit?.id, 'drc-1');
+  view.focusPoint(40, 70);
+  canvas.tap();
+  assert.equal(hit?.kind, 'via');
+  view.fit();
+  view.setTool('measure');
+  canvas.tap(283, 202);
+  canvas.tap(236, 135);
+  const expected = ['Δx 15.000   Δy 20.000', '25.000 mm'];
+  assert.deepEqual(canvas.labels, expected);
+  view.flip();
+  assert.deepEqual(canvas.labels, expected);
 });
 
 test('Zoom skips offscreen traces but retains crossings, bends and wide edges in layer order', () => {

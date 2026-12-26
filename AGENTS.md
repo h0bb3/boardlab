@@ -206,6 +206,17 @@ non-obvious facts here in the same commit as the work.
   at the same value. Redraw on data changes and actual size or pixel ratio
   changes. Treat inspections as immutable and key drawing indexes by object
   identity. A preview and the approved board may share a design name.
+- **Flip (F)** belongs to the live PCB camera. Mirror X around the current
+  centre and keep all picks, markings and signed ruler offsets in board mm.
+  Use the projected endpoints for the ruler label's screen normal. Draw
+  each layer's zones, traces and SMD pads together from far to near and
+  break overlapping hits in paint order. On Sonde Xilinx the long J1 and J2
+  pads can overlap a closer centre on the far side. Check the actual pad
+  shape before falling back to centre distance. The ruler still snaps to
+  the nearest centre. Through holes remain visible from
+  both sides. Download view PNG keeps the side. MCP previews still refit
+  from the top. At 390 px Flip fits beside Fit on the second toolbar row.
+  Let the PIC Programmer DRC count wrap above the side and dimensions.
 - **PCB ruler** measures in board mm with positive Y up. Compare all visible
   pad and via centres within 12 CSS pixels together. The normal hit test
   prioritises DRC and vias, so it can choose a more distant point. Keep taps

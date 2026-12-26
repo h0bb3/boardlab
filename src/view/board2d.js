@@ -8,14 +8,7 @@ import { canvasPalette } from '../theme.js';
 import { bindCanvasPointers } from './canvas-pointers.js';
 import { drawRuler } from './ruler.js';
 import { copperIn, copperSelection, trackRun } from '../doc/copper.js';
-
-function padVisible(pad, view, layerCount) {
-  if (view.pads === false) return false;
-  if (!pad.is_smd || pad.layers?.length !== 1) return true;
-  const layer = pad.layers[0];
-  if (layer === 0) return view.front !== false;
-  return layer !== layerCount - 1 || view.back !== false;
-}
+import { gap, padShape } from '../doc/geometry.js';
 
 // Reject only when every point is beyond the same edge. An entire trace
 // can cross the viewport without a single vertex inside it.
@@ -32,8 +25,23 @@ function outside(pts, left, right, bottom, top) {
   return true;
 }
 
-function tracesByLayer(inspect) {
-  return [...(inspect?.traces || [])].sort((a, b) => b.layer - a.layer);
+// Keep each layer's zones, traces and surface pads together. Through holes
+// are visible from either side, even with both outer layers switched off.
+function copperByLayer(inspect) {
+  const group = () => ({ zones: [], traces: [], pads: [] });
+  const layers = Array.from({ length: inspect?.layers?.length || 1 }, group);
+  const shared = group();
+  for (const z of inspect?.zones || []) layers[z.layer].zones.push(z);
+  for (const tr of inspect?.traces || []) layers[tr.layer].traces.push(tr);
+  for (const p of inspect?.pads || []) {
+    const target = p.is_smd && p.layers?.length === 1 ? layers[p.layers[0]] : shared;
+    target.pads.push(p);
+  }
+  return { layers, shared };
+}
+
+function traceWidthPx(trace, scale) {
+  return Math.max(1.3, (trace.width_mm || 0.2) * scale);
 }
 
 export function createBoard2D(canvas, {
@@ -59,19 +67,20 @@ export function createBoard2D(canvas, {
   let selection = null;
   let tool = '';
   let markBox = null;
+  let pointer = null;
   // Only taps fix points in board mm. The floating end follows the cursor in CSS pixels.
   let start = null, end = null, cursor = null;
   let rulerBase = null;
 
   // Camera state in board Y-up mm coordinates
-  const cam = { cx: 0, cy: 0, scale: 8, minScale: 0.5, maxScale: 160 };
+  const cam = { cx: 0, cy: 0, scale: 8, minScale: 0.5, maxScale: 160, flipped: false };
   let cssW = 800;
   let cssH = 500;
   let measured = false;
   let dpr = Math.min(window.devicePixelRatio || 1, 2);
   const netNameById = new Map();
   const netIdByName = new Map();
-  let orderedTraces = [];
+  let copper = copperByLayer(null);
 
   function resize() {
     const rect = canvas.getBoundingClientRect();
@@ -91,12 +100,17 @@ export function createBoard2D(canvas, {
     else draw();
   }
 
-  function toScreen(xMm, yMm) {
-    return [cssW * 0.5 + (xMm - cam.cx) * cam.scale, cssH * 0.5 - (yMm - cam.cy) * cam.scale];
+  // Reflect positions about the camera centre. Text and lengths stay in screen space.
+  function scaleX(camera) {
+    return camera.flipped ? -camera.scale : camera.scale;
+  }
+
+  function toScreen(xMm, yMm, camera = cam, w = cssW, h = cssH) {
+    return [w * 0.5 + (xMm - camera.cx) * scaleX(camera), h * 0.5 - (yMm - camera.cy) * camera.scale];
   }
 
   function toBoard(sx, sy) {
-    return [cam.cx + (sx - cssW * 0.5) / cam.scale, cam.cy - (sy - cssH * 0.5) / cam.scale];
+    return [cam.cx + (sx - cssW * 0.5) / scaleX(cam), cam.cy - (sy - cssH * 0.5) / cam.scale];
   }
 
   function fit() {
@@ -125,7 +139,7 @@ export function createBoard2D(canvas, {
     const [bx, by] = toBoard(anchorX, anchorY);
     cam.scale = Math.max(cam.minScale, Math.min(cam.maxScale, cam.scale * factor));
     const [nx, ny] = toScreen(bx, by);
-    cam.cx += (nx - anchorX) / cam.scale;
+    cam.cx += (nx - anchorX) / scaleX(cam);
     cam.cy -= (ny - anchorY) / cam.scale;
     draw();
   }
@@ -135,7 +149,7 @@ export function createBoard2D(canvas, {
     // View changes share one immutable inspection. Keep only its indexes.
     if (nextInspect !== inspect) {
       resetMeasure();
-      orderedTraces = tracesByLayer(nextInspect);
+      copper = copperByLayer(nextInspect);
       netNameById.clear();
       netIdByName.clear();
       for (const net of nextInspect?.nets || []) {
@@ -162,10 +176,7 @@ export function createBoard2D(canvas, {
     const { rings, focus } = opts.markers || markers;
     const useCam = opts.cam || cam;
 
-    const proj = (xMm, yMm) => [
-      w * 0.5 + (xMm - useCam.cx) * useCam.scale,
-      h * 0.5 - (yMm - useCam.cy) * useCam.scale,
-    ];
+    const proj = (x, y) => toScreen(x, y, useCam, w, h);
 
     g.save();
     g.fillStyle = pal.bg;
@@ -175,8 +186,9 @@ export function createBoard2D(canvas, {
     // Subtle technical dot grid
     const gridPx = Math.max(14, Math.min(36, useCam.scale * 2.54));
     g.fillStyle = pal.grid;
-    const ox = ((w * 0.5 - useCam.cx * useCam.scale) % gridPx + gridPx) % gridPx;
-    const oy = ((h * 0.5 + useCam.cy * useCam.scale) % gridPx + gridPx) % gridPx;
+    const [gx, gy] = proj(0, 0);
+    const ox = (gx % gridPx + gridPx) % gridPx;
+    const oy = (gy % gridPx + gridPx) % gridPx;
     for (let x = ox; x < w; x += gridPx) {
       for (let y = oy; y < h; y += gridPx) {
         g.fillRect(x, y, 1.3, 1.3);
@@ -206,15 +218,9 @@ export function createBoard2D(canvas, {
       g.fill();
     }
 
-    // 2. Copper pour zones
-    const layerCount = Math.max(1, (useInspect.layers || []).length);
-    if (useView.zones !== false && useInspect.zones?.length) {
-      for (const z of useInspect.zones) {
+    function drawZones(zones) {
+      for (const z of zones) {
         if (!z.pts?.length) continue;
-        const isTop = z.layer === 0;
-        const isBot = z.layer === layerCount - 1 && layerCount > 1;
-        if (isTop && useView.front === false) continue;
-        if (isBot && useView.back === false) continue;
         g.beginPath();
         z.pts.forEach(([x, y], i) => {
           const [sx, sy] = proj(x, y);
@@ -232,8 +238,7 @@ export function createBoard2D(canvas, {
       }
     }
 
-    // 3. Keepout zones
-    if (useView.keepouts !== false && useInspect.keepouts?.length) {
+    function drawKeepouts() {
       const labeledKeepouts = new Set();
       for (const k of useInspect.keepouts) {
         if (!k.pts?.length) continue;
@@ -279,48 +284,43 @@ export function createBoard2D(canvas, {
     const hlComp = useView.highlight_component || '';
     const netSelected = hlNetId > 0 && selection?.kind === 'net' && selection.net === useView.highlight_net;
 
-    // 4. Copper traces (back/inner first, top on top)
-    const traces = active ? orderedTraces : tracesByLayer(useInspect);
+    const stack = active ? copper : copperByLayer(useInspect);
     const halfW = w / (2 * useCam.scale);
     const halfH = h / (2 * useCam.scale);
-    g.lineCap = 'round';
-    g.lineJoin = 'round';
-    for (const tr of traces) {
-      const isTop = tr.layer === 0;
-      const isBot = tr.layer === layerCount - 1 && layerCount > 1;
-      if (isTop && useView.front === false) continue;
-      if (isBot && useView.back === false) continue;
-      if (!tr.pts || tr.pts.length < 2) continue;
-      const width = Math.max(1.3, (tr.width_mm || 0.2) * useCam.scale);
-      const margin = (width / 2 + 1) / useCam.scale;
-      if (outside(tr.pts, useCam.cx - halfW - margin, useCam.cx + halfW + margin,
-          useCam.cy - halfH - margin, useCam.cy + halfH + margin)) continue;
 
-      const isHl = hlNetId > 0 && tr.net_id === hlNetId;
-      g.globalAlpha = hlNetId > 0 && !isHl ? 0.25 : 0.94;
-      g.strokeStyle = isHl
-        ? pal.highlight
-        : isTop
-          ? pal.topCopper
-          : isBot
-            ? pal.botCopper
-            : pal.innerCopper;
-      g.lineWidth = width;
-      g.beginPath();
-      for (let i = 0; i < tr.pts.length; i++) {
-        const sx = w * 0.5 + (tr.pts[i][0] - useCam.cx) * useCam.scale;
-        const sy = h * 0.5 - (tr.pts[i][1] - useCam.cy) * useCam.scale;
-        if (i === 0) g.moveTo(sx, sy);
-        else g.lineTo(sx, sy);
+    function drawTraces(traces) {
+      for (const tr of traces) {
+        const isTop = tr.layer === 0;
+        const isBot = tr.layer === stack.layers.length - 1;
+        if (!tr.pts || tr.pts.length < 2) continue;
+        const width = traceWidthPx(tr, useCam.scale);
+        const margin = (width / 2 + 1) / useCam.scale;
+        if (outside(tr.pts, useCam.cx - halfW - margin, useCam.cx + halfW + margin,
+            useCam.cy - halfH - margin, useCam.cy + halfH + margin)) continue;
+
+        const isHl = hlNetId > 0 && tr.net_id === hlNetId;
+        g.globalAlpha = hlNetId > 0 && !isHl ? 0.25 : 0.94;
+        g.strokeStyle = isHl
+          ? pal.highlight
+          : isTop
+            ? pal.topCopper
+            : isBot
+              ? pal.botCopper
+              : pal.innerCopper;
+        g.lineWidth = width;
+        g.beginPath();
+        for (let i = 0; i < tr.pts.length; i++) {
+          const [sx, sy] = proj(tr.pts[i][0], tr.pts[i][1]);
+          if (i === 0) g.moveTo(sx, sy);
+          else g.lineTo(sx, sy);
+        }
+        g.stroke();
       }
-      g.stroke();
+      g.globalAlpha = 1;
     }
-    g.globalAlpha = 1;
 
-    // 5. Pads & drills
-    if (useView.pads !== false && useInspect.pads?.length) {
-      for (const p of useInspect.pads) {
-        if (!padVisible(p, useView, layerCount)) continue;
+    function drawPads(pads) {
+      for (const p of pads) {
         const [px, py] = proj(p.x_mm, p.y_mm);
         const isHl =
           (hlNetId > 0 && p.net_id === hlNetId) ||
@@ -340,19 +340,19 @@ export function createBoard2D(canvas, {
           g.beginPath();
           g.arc(cx, cy, Math.max(1.4, (sh.r || 0.4) * useCam.scale), 0, Math.PI * 2);
           g.fill();
-        } else if (sh.kind === 'rect') {
+        } else if (sh.kind === 'rect' || sh.kind === 'oval') {
           const [x0, y0] = proj(p.x_mm + sh.lx, p.y_mm + sh.uy);
           const [x1, y1] = proj(p.x_mm + sh.rx, p.y_mm + sh.ly);
-          g.fillRect(x0, y0, Math.max(2, x1 - x0), Math.max(2, y1 - y0));
-        } else if (sh.kind === 'oval') {
-          const [x0, y0] = proj(p.x_mm + sh.lx, p.y_mm + sh.uy);
-          const [x1, y1] = proj(p.x_mm + sh.rx, p.y_mm + sh.ly);
-          const rw = Math.max(2, x1 - x0);
+          const left = Math.min(x0, x1);
+          const rw = Math.max(2, Math.abs(x1 - x0));
           const rh = Math.max(2, y1 - y0);
-          const rad = Math.min(rw, rh) * 0.5;
-          g.beginPath();
-          g.roundRect(x0, y0, rw, rh, rad);
-          g.fill();
+          if (sh.kind === 'rect') {
+            g.fillRect(left, y0, rw, rh);
+          } else {
+            g.beginPath();
+            g.roundRect(left, y0, rw, rh, Math.min(rw, rh) * 0.5);
+            g.fill();
+          }
         } else if (sh.kind === 'poly' && sh.pts?.length >= 3) {
           g.beginPath();
           sh.pts.forEach(([dx, dy], i) => {
@@ -386,6 +386,17 @@ export function createBoard2D(canvas, {
       }
       g.globalAlpha = 1;
     }
+
+    // 2–5. Draw the far side first, including its pads, then the side facing us.
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    for (const layer of visibleLayers(stack, useCam, useView)) {
+      if (useView.zones !== false) drawZones(layer.zones);
+      drawTraces(layer.traces);
+      if (useView.pads !== false) drawPads(layer.pads);
+    }
+
+    if (useView.keepouts !== false && useInspect.keepouts?.length) drawKeepouts();
 
     // 6. Vias
     for (const v of useInspect.vias || []) {
@@ -445,7 +456,7 @@ export function createBoard2D(canvas, {
       g.restore();
     }
 
-    // 8. Board outline edge + dimensions
+    // 8. Board outline edge
     if (outline.length >= 3) {
       g.beginPath();
       outline.forEach(([x, y], i) => {
@@ -567,7 +578,6 @@ export function createBoard2D(canvas, {
   // Unlike selection, the ruler compares all visible centres together, ignoring DRC rings.
   function measurePoint(sx, sy) {
     const [x, y] = toBoard(sx, sy);
-    const layers = inspect.layers?.length || 1;
     let best = null, radius = 12 / cam.scale;
     function consider(p) {
       const d = Math.hypot(p.x_mm - x, p.y_mm - y);
@@ -576,7 +586,9 @@ export function createBoard2D(canvas, {
         radius = d;
       }
     }
-    for (const p of inspect.pads || []) if (padVisible(p, view, layers)) consider(p);
+    if (view.pads !== false) {
+      for (const layer of visibleLayers()) for (const p of layer.pads) consider(p);
+    }
     for (const v of inspect.vias || []) consider(v);
     return best ? { x: best.x_mm, y: best.y_mm, snapped: true } : { x, y };
   }
@@ -585,10 +597,16 @@ export function createBoard2D(canvas, {
     return inspect.layers.findIndex(l => l.name === name);
   }
 
-  function layerShown(index, useView = view) {
-    const last = Math.max(1, (inspect.layers || []).length) - 1;
+  function layerShown(index, useView = view, last = copper.layers.length - 1) {
     if (index === 0) return useView.front !== false;
     return index !== last || useView.back !== false;
+  }
+
+  function visibleLayers(stack = copper, camera = cam, useView = view) {
+    const shown = stack.layers.filter((_, i) => layerShown(i, useView, stack.layers.length - 1));
+    if (!camera.flipped) shown.reverse();
+    shown.push(stack.shared);
+    return shown;
   }
 
   function hitTest(sx, sy, { copperOnly = false } = {}) {
@@ -623,15 +641,40 @@ export function createBoard2D(canvas, {
       }
     }
 
-    // Priority 3: Pads
-    const layerCount = Math.max(1, (inspect.layers || []).length);
-    let bestPad = null;
-    for (const p of copperOnly ? [] : inspect.pads || []) {
-      if (!padVisible(p, view, layerCount)) continue;
-      const d = Math.hypot(p.x_mm - bx, p.y_mm - by);
-      if (d <= tolMm * 1.1 && (!bestPad || d < bestPad.d)) bestPad = { d, p };
+    // At an overlap the last painted shape wins. Use centre distance only
+    // for the tap tolerance outside the pads, especially on long edge fingers.
+    const point = { pts: [[bx, by]], r: 0 };
+    let bestPad = null, bestTrace = null;
+    for (const [order, layer] of visibleLayers().entries()) {
+      if (!copperOnly && view.pads !== false) {
+        for (const p of layer.pads) {
+          const d = Math.hypot(p.x_mm - bx, p.y_mm - by);
+          const direct = p.shape && gap(padShape(p), point) <= 0;
+          if (direct || (!bestPad?.direct && d <= tolMm * 1.1 && (!bestPad || d <= bestPad.d))) {
+            bestPad = { d, p, order, direct };
+          }
+        }
+      }
+      for (const tr of layer.traces) {
+        if (!tr.pts || tr.pts.length < 2) continue;
+        for (let i = 0; i + 1 < tr.pts.length; i++) {
+          const [x1, y1] = tr.pts[i];
+          const [x2, y2] = tr.pts[i + 1];
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          const l2 = dx * dx + dy * dy;
+          const t = l2 > 1e-8 ? Math.max(0, Math.min(1, ((bx - x1) * dx + (by - y1) * dy) / l2)) : 0;
+          const d = Math.hypot(bx - (x1 + t * dx), by - (y1 + t * dy));
+          if (d > Math.max(tolMm * 0.7, (tr.width_mm || 0.25) * 1.5)) continue;
+          const onStroke = d * cam.scale <= traceWidthPx(tr, cam.scale) / 2;
+          if (!bestTrace || d < bestTrace.d || (order > bestTrace.order && onStroke)) {
+            bestTrace = { d, tr, i, order, onStroke };
+          }
+        }
+      }
     }
-    if (bestPad) {
+    // A trace drawn across a pad on the far side is directly under the pointer.
+    if (bestPad && !(bestTrace?.onStroke && bestTrace.order > bestPad.order)) {
       const p = bestPad.p;
       const net = netNameById.get(p.net_id) || '';
       return {
@@ -645,23 +688,6 @@ export function createBoard2D(canvas, {
       };
     }
 
-    // Priority 4: The nearest trace on a visible layer
-    let bestTrace = null;
-    for (const tr of inspect.traces || []) {
-      if (!tr.pts || tr.pts.length < 2 || !layerShown(tr.layer)) continue;
-      for (let i = 0; i + 1 < tr.pts.length; i++) {
-        const [x1, y1] = tr.pts[i];
-        const [x2, y2] = tr.pts[i + 1];
-        const dx = x2 - x1;
-        const dy = y2 - y1;
-        const l2 = dx * dx + dy * dy;
-        const t = l2 > 1e-8 ? Math.max(0, Math.min(1, ((bx - x1) * dx + (by - y1) * dy) / l2)) : 0;
-        const d = Math.hypot(bx - (x1 + t * dx), by - (y1 + t * dy));
-        if (d <= Math.max(tolMm * 0.7, (tr.width_mm || 0.25) * 1.5) && (!bestTrace || d < bestTrace.d)) {
-          bestTrace = { d, tr, i };
-        }
-      }
-    }
     if (bestTrace) {
       const { tr, i } = bestTrace;
       const net = netNameById.get(tr.net_id) || '';
@@ -681,20 +707,26 @@ export function createBoard2D(canvas, {
     return null;
   }
 
+  function showCoordinates() {
+    if (!pointer) return;
+    const [bx, by] = toBoard(...pointer);
+    onHover([Number(bx.toFixed(2)), Number(by.toFixed(2))]);
+  }
+
   bindCanvasPointers(canvas, {
     zoomBy,
     hover(sx, sy, e) {
       if (!inspect) return;
-      const [bx, by] = toBoard(sx, sy);
-      onHover([Number(bx.toFixed(2)), Number(by.toFixed(2))]);
+      pointer = [sx, sy];
+      showCoordinates();
       if (tool === 'measure' && !end) {
         if (e.buttons) return leaveMeasure();
-        cursor = [sx, sy];
+        cursor = pointer;
         paintMeasure();
       }
     },
     panBy(dx, dy) {
-      cam.cx -= dx / cam.scale;
+      cam.cx -= dx / scaleX(cam);
       cam.cy += dy / cam.scale;
       draw();
     },
@@ -736,7 +768,10 @@ export function createBoard2D(canvas, {
     paintMeasure();
     rulerBase = null;
   }
-  canvas.addEventListener('pointerleave', leaveMeasure);
+  canvas.addEventListener('pointerleave', () => {
+    pointer = null;
+    leaveMeasure();
+  });
 
   canvas.addEventListener(
     'wheel',
@@ -765,7 +800,8 @@ export function createBoard2D(canvas, {
     const useDrc = targetDrc ?? drc;
     const useView = viewOverride ? { ...view, ...viewOverride } : view;
     const preview = issueRings(useDrc, useView);
-    let useCam = { ...cam };
+    // MCP previews have a separate, top-down camera. Download view PNG uses the live bitmap.
+    const useCam = { ...cam, flipped: false };
     if (useInspect?.bounds_mm) {
       const b = useInspect.bounds_mm;
       useCam.cx = (b.min_x + b.max_x) * 0.5;
@@ -788,6 +824,12 @@ export function createBoard2D(canvas, {
 
   return {
     setData,
+    get flipped() { return cam.flipped; },
+    flip() {
+      cam.flipped = !cam.flipped;
+      showCoordinates(); // F can flip the board under a stationary mouse.
+      draw();
+    },
     get tool() { return tool; },
     get hasMeasurement() { return !!start; },
     setTool(next) {

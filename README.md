@@ -38,14 +38,19 @@ and RS-274X Gerber + Excellon drill export.
 - **BOM as CSV:** Pick a batch size in **Parts** and press **Download BOM** for
   references, manufacturer and LCSC part numbers, quantities, unit prices and
   line totals.
+- **Inspect the underside** — In **PCB**, choose **Flip** or press **F**.
+  **Bottom view** mirrors the board horizontally and puts **B.Cu** above
+  **F.Cu**. Labels stay readable. Flip again to return to the top. Both
+  views keep your zoom, layer visibility, selection and measurement.
 - **Measure on the PCB** — Choose **Measure** and tap two points. A diamond
   marks a snap to the centre of a visible pad or via. The ruler shows the
-  distance in mm and the signed offsets Δx (right) and Δy (up). Pan or zoom
+  distance in mm and signed offsets in board coordinates. Positive Δx points
+  right from the top and left from the bottom. Positive Δy points up. Pan or zoom
   with the result locked. Tap again to start over, or use **Clear** or
   **Esc** to remove the ruler. Measurements stay out of project history.
 - **Save a view as PNG** — Choose **Blocks**, **Schematic** or **PCB**, then
   open **Export** and select **Download view PNG**. The image keeps the current
-  zoom, theme, highlights, visible layers and ruler. You can save a PCB preview
+  side, zoom, theme, highlights, visible layers and ruler. You can save a PCB preview
   before applying it. Use **Fit** first to include the whole design.
 - **Gerber ZIP:** After **Generate Gerbers & Excellon drill** in Export,
   **Download Gerber ZIP** packs the Gerber and drill files in one archive to
