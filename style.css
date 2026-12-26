@@ -353,6 +353,22 @@ code {
   justify-content: center;
 }
 
+#mask-control {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-left: 8px;
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#mask-select {
+  color: var(--ink);
+}
+
 .dot {
   display: inline-block;
   width: 8px;
@@ -2206,13 +2222,15 @@ code {
   }
 }
 
-@media (max-width: 389px) and (height > 500px) {
+/* Keep Fab, Flip and zoom on the layer row at phone widths. */
+@media (max-width: 425px) and (height > 500px) {
   .top-bar:has(#mark-chips:not([hidden])) .chip-group {
     gap: 2px;
   }
 
   .top-bar:has(#mark-chips:not([hidden])) .chip {
     padding-inline: 3px;
+    gap: 2px;
   }
 }
 

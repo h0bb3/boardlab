@@ -217,6 +217,16 @@ non-obvious facts here in the same commit as the work.
   both sides. Download view PNG keeps the side. MCP previews still refit
   from the top. At 390 px Flip fits beside Fit on the second toolbar row.
   Let the PIC Programmer DRC count wrap above the side and dimensions.
+- **Fab preview** belongs to the live camera alongside Flip. Keep CAD layer
+  choices intact and use only the facing copper and through holes for Fab
+  drawing, taps, area marking and ruler snaps. DRC stays shared. Download
+  view PNG keeps Fab, while MCP previews use top-down CAD. The inspection
+  has no silk artwork. Estimate the legend from pad bounds on the component
+  side only. A DSN origin can be pin 1, and Sonde Xilinx J1 and J2 have
+  fingers on both faces. In Fab, Locate turns to the part. Route keeps
+  the side and offers Flip to net if the copper is on the other face.
+  The mask colour, ENIG finish and printed legend
+  are visual estimates and never enter the Gerber package.
 - **PCB ruler** measures in board mm with positive Y up. Compare all visible
   pad and via centres within 12 CSS pixels together. The normal hit test
   prioritises DRC and vias, so it can choose a more distant point. Keep taps

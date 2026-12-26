@@ -4,8 +4,9 @@
 
 import { displayPcbText } from '../doc/explain.js';
 import { boardCaptionParts, drcSelection, issueRings } from './issues.js';
-import { canvasPalette } from '../theme.js';
+import { canvasPalette, solderMasks } from '../theme.js';
 import { bindCanvasPointers } from './canvas-pointers.js';
+import { drawLaminate, drawMaskTexture, drawSilkscreen, padFinish, silkFootprints } from './fab.js';
 import { drawRuler } from './ruler.js';
 import { copperIn, copperSelection, trackRun } from '../doc/copper.js';
 import { gap, padShape } from '../doc/geometry.js';
@@ -73,7 +74,7 @@ export function createBoard2D(canvas, {
   let rulerBase = null;
 
   // Camera state in board Y-up mm coordinates
-  const cam = { cx: 0, cy: 0, scale: 8, minScale: 0.5, maxScale: 160, flipped: false };
+  const cam = { cx: 0, cy: 0, scale: 8, minScale: 0.5, maxScale: 160, flipped: false, fab: false, mask: 'green' };
   let cssW = 800;
   let cssH = 500;
   let measured = false;
@@ -179,6 +180,9 @@ export function createBoard2D(canvas, {
     const useInspect = opts.inspect || inspect;
     const { rings, focus } = opts.markers || markers;
     const useCam = opts.cam || cam;
+    const mask = useCam.fab && solderMasks[useCam.mask];
+    const white = useCam.mask === 'white';
+    const highlight = mask ? (white ? '#2544cb' : '#53faff') : pal.highlight;
 
     const proj = (x, y) => toScreen(x, y, useCam, w, h);
 
@@ -210,6 +214,7 @@ export function createBoard2D(canvas, {
 
     // 1. Board outline substrate
     const outline = useInspect.outline_mm || [];
+    if (mask) g.save();
     if (outline.length >= 3) {
       g.beginPath();
       outline.forEach(([x, y], i) => {
@@ -218,8 +223,11 @@ export function createBoard2D(canvas, {
         else g.lineTo(sx, sy);
       });
       g.closePath();
-      g.fillStyle = pal.boardFill;
-      g.fill();
+      if (mask) drawLaminate(g, mask, useInspect.bounds_mm, proj, useCam.scale);
+      else {
+        g.fillStyle = pal.boardFill;
+        g.fill();
+      }
     }
 
     function drawZones(zones) {
@@ -232,6 +240,13 @@ export function createBoard2D(canvas, {
           else g.lineTo(sx, sy);
         });
         g.closePath();
+        if (mask) {
+          g.fillStyle = hlNetId > 0 && z.net_id === hlNetId ? highlight : mask.copper;
+          g.globalAlpha = 0.42;
+          g.fill();
+          g.globalAlpha = 1;
+          continue;
+        }
         g.fillStyle = z.layer === 0 ? pal.zoneTop : pal.zoneBot;
         g.fill();
         g.strokeStyle = z.layer === 0 ? 'rgba(235,180,87,0.45)' : 'rgba(107,174,233,0.45)';
@@ -304,13 +319,8 @@ export function createBoard2D(canvas, {
 
         const isHl = hlNetId > 0 && tr.net_id === hlNetId;
         g.globalAlpha = hlNetId > 0 && !isHl ? 0.25 : 0.94;
-        g.strokeStyle = isHl
-          ? pal.highlight
-          : isTop
-            ? pal.topCopper
-            : isBot
-              ? pal.botCopper
-              : pal.innerCopper;
+        const color = isTop ? pal.topCopper : isBot ? pal.botCopper : pal.innerCopper;
+        g.strokeStyle = isHl ? highlight : mask ? mask.copper : color;
         g.lineWidth = width;
         g.beginPath();
         for (let i = 0; i < tr.pts.length; i++) {
@@ -323,6 +333,23 @@ export function createBoard2D(canvas, {
       g.globalAlpha = 1;
     }
 
+    function drill(x, y, diameter, minimum) {
+      g.beginPath();
+      const radius = Math.max(minimum, diameter * 0.5 * useCam.scale);
+      g.arc(x, y, radius, 0, Math.PI * 2);
+      if (mask) {
+        g.globalAlpha = 1; // Dimming a net must leave the drill open.
+        const barrel = g.createLinearGradient(x, y - radius, x, y + radius);
+        barrel.addColorStop(0, '#2b2118');
+        barrel.addColorStop(1, '#bb904c');
+        g.strokeStyle = barrel;
+        g.lineWidth = Math.max(1, 0.11 * useCam.scale);
+        g.stroke();
+      }
+      g.fillStyle = mask ? '#0c1416' : pal.drill;
+      g.fill();
+    }
+
     function drawPads(pads) {
       for (const p of pads) {
         const [px, py] = proj(p.x_mm, p.y_mm);
@@ -331,62 +358,45 @@ export function createBoard2D(canvas, {
           (hlComp && p.comp_ref === hlComp) ||
           (selection?.kind === 'pad' && selection.id === p.id);
         g.globalAlpha = hlNetId > 0 && !isHl ? 0.42 : 1;
-        g.fillStyle = isHl
-          ? pal.highlight
-          : p.is_smd
-            ? p.layers?.[0] === 0
-              ? pal.padTop
-              : pal.padBot
-            : pal.padTht;
+        const color = p.is_smd ? (p.layers?.[0] === 0 ? pal.padTop : pal.padBot) : pal.padTht;
+        g.fillStyle = isHl ? highlight : mask ? padFinish(g, p, proj) : color;
         const sh = p.shape || { kind: 'circle', r: 0.4 };
+        const path = sh.kind === 'path' && sh.pts?.length >= 2;
+        g.beginPath();
         if (sh.kind === 'circle') {
           const [cx, cy] = proj(p.x_mm + (sh.cx || 0), p.y_mm + (sh.cy || 0));
-          g.beginPath();
           g.arc(cx, cy, Math.max(1.4, (sh.r || 0.4) * useCam.scale), 0, Math.PI * 2);
-          g.fill();
         } else if (sh.kind === 'rect' || sh.kind === 'oval') {
           const [x0, y0] = proj(p.x_mm + sh.lx, p.y_mm + sh.uy);
           const [x1, y1] = proj(p.x_mm + sh.rx, p.y_mm + sh.ly);
           const left = Math.min(x0, x1);
           const rw = Math.max(2, Math.abs(x1 - x0));
           const rh = Math.max(2, y1 - y0);
-          if (sh.kind === 'rect') {
-            g.fillRect(left, y0, rw, rh);
-          } else {
-            g.beginPath();
-            g.roundRect(left, y0, rw, rh, Math.min(rw, rh) * 0.5);
-            g.fill();
-          }
-        } else if (sh.kind === 'poly' && sh.pts?.length >= 3) {
-          g.beginPath();
+          if (sh.kind === 'rect') g.rect(left, y0, rw, rh);
+          else g.roundRect(left, y0, rw, rh, Math.min(rw, rh) * 0.5);
+        } else if (path || (sh.kind === 'poly' && sh.pts?.length >= 3)) {
           sh.pts.forEach(([dx, dy], i) => {
             const [sx, sy] = proj(p.x_mm + dx, p.y_mm + dy);
             if (i === 0) g.moveTo(sx, sy);
             else g.lineTo(sx, sy);
           });
-          g.closePath();
-          g.fill();
-        } else if (sh.kind === 'path' && sh.pts?.length >= 2) {
+          if (!path) g.closePath();
+        } else {
+          g.arc(px, py, Math.max(1.4, 0.4 * useCam.scale), 0, Math.PI * 2);
+        }
+        if (path) {
           g.strokeStyle = g.fillStyle;
           g.lineWidth = Math.max(2, (sh.w || 0.4) * useCam.scale);
-          g.beginPath();
-          sh.pts.forEach(([dx, dy], i) => {
-            const [sx, sy] = proj(p.x_mm + dx, p.y_mm + dy);
-            if (i === 0) g.moveTo(sx, sy);
-            else g.lineTo(sx, sy);
-          });
           g.stroke();
         } else {
-          g.beginPath();
-          g.arc(px, py, Math.max(1.4, 0.4 * useCam.scale), 0, Math.PI * 2);
+          if (mask) {
+            g.strokeStyle = '#281c0e99';
+            g.lineWidth = Math.max(1, 0.12 * useCam.scale);
+            g.stroke();
+          }
           g.fill();
         }
-        if (p.drill_mm > 0) {
-          g.fillStyle = pal.drill;
-          g.beginPath();
-          g.arc(px, py, Math.max(0.9, p.drill_mm * 0.5 * useCam.scale), 0, Math.PI * 2);
-          g.fill();
-        }
+        if (p.drill_mm > 0) drill(px, py, p.drill_mm, 0.9);
       }
       g.globalAlpha = 1;
     }
@@ -394,13 +404,21 @@ export function createBoard2D(canvas, {
     // 2–5. Draw the far side first, including its pads, then the side facing us.
     g.lineCap = 'round';
     g.lineJoin = 'round';
-    for (const layer of visibleLayers(stack, useCam, useView)) {
-      if (useView.zones !== false) drawZones(layer.zones);
+    const layers = visibleLayers(stack, useCam, useView);
+    for (const layer of layers) {
+      if (mask || useView.zones !== false) drawZones(layer.zones);
       drawTraces(layer.traces);
-      if (useView.pads !== false) drawPads(layer.pads);
+      if (!mask && useView.pads !== false) drawPads(layer.pads);
+    }
+    if (mask) {
+      if (outline.length >= 3) drawMaskTexture(g, w, h);
+      stack.silk ??= silkFootprints(useInspect);
+      drawSilkscreen(g, stack.silk, useCam, proj, useInspect.bounds_mm,
+        white ? '#222733' : '#fffef3', highlight, hlComp);
+      for (const layer of layers) drawPads(layer.pads);
     }
 
-    if (useView.keepouts !== false && useInspect.keepouts?.length) drawKeepouts();
+    if (!mask && useView.keepouts !== false && useInspect.keepouts?.length) drawKeepouts();
 
     // 6. Vias
     for (const v of useInspect.vias || []) {
@@ -408,19 +426,18 @@ export function createBoard2D(canvas, {
       const isHl =
         (hlNetId > 0 && v.net_id === hlNetId) ||
         (selection?.kind === 'via' && selection.id === v.id);
-      g.fillStyle = isHl ? pal.highlight : pal.viaRing;
+      g.fillStyle = isHl ? highlight : mask ? mask.ring : pal.viaRing;
       g.beginPath();
       g.arc(vx, vy, Math.max(2.2, (v.radius_mm || 0.35) * useCam.scale), 0, Math.PI * 2);
       g.fill();
-      g.fillStyle = pal.drill;
-      g.beginPath();
-      g.arc(vx, vy, Math.max(1.1, (v.drill_mm || 0.3) * 0.5 * useCam.scale), 0, Math.PI * 2);
-      g.fill();
+      drill(vx, vy, v.drill_mm || 0.3, 1.1);
     }
+    if (mask) g.restore(); // End the outline clip before painting inspection overlays.
 
     // Marked copper is exactly what "reroute this" lifts, so it stands out from its net.
     if (active && selection?.tracks) {
-      const shown = selection.tracks.filter(t => layerShown(layerIndex(t.layer), useView));
+      g.lineCap = 'round';
+      const shown = selection.tracks.filter(t => layerShown(layerIndex(t.layer), useView, useCam));
       for (const [color, grow, minimum] of [[pal.drill, 5, 8], [pal.mark, 1, 4]]) {
         g.strokeStyle = color;
         for (const t of shown) {
@@ -442,7 +459,7 @@ export function createBoard2D(canvas, {
     }
 
     // 7. Ratsnest airwires
-    if (useView.ratsnest !== false && useInspect.ratsnest?.length) {
+    if (!mask && useView.ratsnest !== false && useInspect.ratsnest?.length) {
       g.save();
       g.setLineDash([4, 4]);
       for (const wire of useInspect.ratsnest) {
@@ -461,7 +478,7 @@ export function createBoard2D(canvas, {
     }
 
     // 8. Board outline edge
-    if (outline.length >= 3) {
+    if (!mask && outline.length >= 3) {
       g.beginPath();
       outline.forEach(([x, y], i) => {
         const [sx, sy] = proj(x, y);
@@ -475,7 +492,7 @@ export function createBoard2D(canvas, {
     }
 
     // 9. Component reference labels (when zoomed enough to remain legible)
-    if (useCam.scale >= 3.2 && useInspect.components?.length) {
+    if (!mask && useCam.scale >= 3.2 && useInspect.components?.length) {
       g.fillStyle = pal.label;
       g.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
       g.textAlign = 'center';
@@ -515,13 +532,18 @@ export function createBoard2D(canvas, {
         g.arc(ix, iy, isFocused ? 16 : 9, 0, Math.PI * 2);
         g.fillStyle = iss.severity === 'error' ? 'rgba(242, 96, 88, 0.22)' : 'rgba(245, 184, 68, 0.22)';
         g.fill();
+        if (mask) {
+          g.strokeStyle = pal.drill;
+          g.lineWidth = isFocused ? 5 : 3.5;
+          g.stroke();
+        }
         g.strokeStyle = col;
         g.lineWidth = isFocused ? 3 : 1.8;
         g.stroke();
         if (isFocused) {
           g.beginPath();
           g.arc(ix, iy, 23, 0, Math.PI * 2);
-          g.strokeStyle = pal.highlight;
+          g.strokeStyle = highlight;
           g.lineWidth = 1.4;
           g.stroke();
         }
@@ -590,7 +612,7 @@ export function createBoard2D(canvas, {
         radius = d;
       }
     }
-    if (view.pads !== false) {
+    if (cam.fab || view.pads !== false) {
       for (const layer of visibleLayers()) for (const p of layer.pads) consider(p);
     }
     for (const v of inspect.vias || []) consider(v);
@@ -601,15 +623,21 @@ export function createBoard2D(canvas, {
     return inspect.layers.findIndex(l => l.name === name);
   }
 
-  function layerShown(index, useView = view, last = copper.layers.length - 1) {
+  function layerShown(index, useView = view, camera = cam, last = copper.layers.length - 1) {
+    if (camera.fab) return index === (camera.flipped ? last : 0);
     if (index === 0) return useView.front !== false;
     return index !== last || useView.back !== false;
   }
 
   function visibleLayers(stack = copper, camera = cam, useView = view) {
-    const shown = stack.layers.filter((_, i) => layerShown(i, useView, stack.layers.length - 1));
+    const shown = stack.layers.filter((_, i) => layerShown(i, useView, camera, stack.layers.length - 1));
     if (!camera.flipped) shown.reverse();
-    shown.push(stack.shared);
+    // A multi-layer SMD land can reach one face and an inner layer only.
+    const shared = stack.shared;
+    if (camera.fab) {
+      const face = camera.flipped ? stack.layers.length - 1 : 0;
+      shown.push({ ...shared, pads: shared.pads.filter(p => !p.is_smd || p.layers?.includes(face)) });
+    } else shown.push(shared);
     return shown;
   }
 
@@ -650,7 +678,7 @@ export function createBoard2D(canvas, {
     const point = { pts: [[bx, by]], r: 0 };
     let bestPad = null, bestTrace = null;
     for (const [order, layer] of visibleLayers().entries()) {
-      if (!copperOnly && view.pads !== false) {
+      if (!copperOnly && (cam.fab || view.pads !== false)) {
         for (const p of layer.pads) {
           const d = Math.hypot(p.x_mm - bx, p.y_mm - by);
           const direct = p.shape && gap(padShape(p), point) <= 0;
@@ -805,7 +833,7 @@ export function createBoard2D(canvas, {
     const useView = viewOverride ? { ...view, ...viewOverride } : view;
     const preview = issueRings(useDrc, useView);
     // MCP previews have a separate, top-down camera. Download view PNG uses the live bitmap.
-    const useCam = { ...cam, flipped: false };
+    const useCam = { ...cam, flipped: false, fab: false };
     if (useInspect?.bounds_mm) {
       const b = useInspect.bounds_mm;
       useCam.cx = (b.min_x + b.max_x) * 0.5;
@@ -828,6 +856,13 @@ export function createBoard2D(canvas, {
 
   return {
     setData,
+    get fab() { return cam.fab; },
+    get mask() { return cam.mask; },
+    setFab(enabled, mask = cam.mask) {
+      cam.fab = enabled;
+      cam.mask = Object.hasOwn(solderMasks, mask) ? mask : 'green';
+      draw();
+    },
     get flipped() { return cam.flipped; },
     flip() {
       cam.flipped = !cam.flipped;

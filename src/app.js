@@ -24,6 +24,7 @@ import { createRouterClient } from './router/client.js';
 import { toggleTheme } from './theme.js';
 import { boardCaptionParts, drcSelection, ercSelection } from './view/issues.js';
 import { createBoard2D } from './view/board2d.js';
+import { fabFlipHint } from './view/fab.js';
 import { createSchematic2D, symbolSelection } from './view/schematic2d.js';
 
 const $ = (id) => document.getElementById(id);
@@ -843,7 +844,10 @@ function locatePart(ref) {
     ? store.active()?.inspect.components?.find((c) => c.ref_des === ref)
     : null;
   const selection = symbolSelection(sym);
-  if (component) selection.point_mm = [component.x_mm, component.y_mm];
+  if (component) {
+    selection.point_mm = [component.x_mm, component.y_mm];
+    if (board2d.fab && board2d.flipped !== (component.side === 'back')) board2d.flip();
+  }
   store.setSelection(selection, {
     mode: component ? 'pcb' : 'schematic',
     highlight_component: ref,
@@ -1089,6 +1093,7 @@ function renderNetLists(inspect, s, stale, canCompile) {
     ? 'PCB out of date. Recompile to update these counts and enable routing.'
     : 'PCB out of date. Fix schematic errors in Checks, then recompile before routing.';
   else if (!count) message = 'All nets connected.';
+  else if (board2d.fab && s.viewMode === 'pcb') message = 'Fab preview hides airwires. Select a net to highlight its visible copper.';
   else if (!s.view.ratsnest) message = 'Airwires are hidden. Turn them on to see dashed lines.';
   else message = `${size} net${size === 1 ? '' : 's'} · Select a net to highlight it on the PCB.`;
   if (s.proposal) message = 'Proposal preview · ' + message;
@@ -1240,7 +1245,13 @@ function renderAll() {
   $('board-canvas').hidden = !isPcbMode;
   $('pcb-layer-chips').hidden = !isPcbMode;
   $('mark-chips').hidden = !isPcbMode;
+  $('fab-btn').hidden = !isPcbMode;
+  $('fab-btn').setAttribute('aria-pressed', String(board2d.fab));
+  $('mask-control').hidden = !isPcbMode || !board2d.fab;
+  $('mask-select').value = board2d.mask;
   $('flip-btn').hidden = !isPcbMode;
+  const flipHint = isPcbMode && board2d.fab && act && fabFlipHint(act.inspect, s.view, board2d.flipped);
+  $('flip-btn').textContent = flipHint || 'Flip';
   $('flip-btn').setAttribute('aria-pressed', String(board2d.flipped));
 
   document.querySelectorAll('[data-mode]').forEach((btn) => {
@@ -1270,6 +1281,7 @@ function renderAll() {
   // Layer chips (PCB mode)
   document.querySelectorAll('[data-layer]').forEach((btn) => {
     const k = btn.dataset.layer;
+    btn.hidden = board2d.fab && k !== 'issues';
     btn.setAttribute('aria-pressed', String(s.view[k] !== false));
   });
 
@@ -1295,9 +1307,9 @@ function renderAll() {
     span.textContent = text;
     return span;
   }));
-  if (!caption.hidden && board2d.flipped) {
+  if (!caption.hidden && (board2d.flipped || board2d.fab)) {
     const side = document.createElement('strong');
-    side.textContent = 'Bottom view';
+    side.textContent = board2d.flipped ? 'Bottom view' : 'Top view';
     caption.insertBefore(side, caption.lastChild);
   }
 
@@ -1914,6 +1926,13 @@ $('theme-btn').addEventListener('click', () => {
   showToast(`Theme switched to ${next}`);
 });
 
+$('fab-btn').addEventListener('click', () => {
+  board2d.setFab(!board2d.fab);
+  renderAll();
+});
+$('mask-select').addEventListener('change', (event) => {
+  board2d.setFab(true, event.target.value);
+});
 $('flip-btn').addEventListener('click', () => {
   board2d.flip();
   renderAll();

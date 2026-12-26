@@ -47,6 +47,12 @@ and RS-274X Gerber + Excellon drill export.
   **Bottom view** mirrors the board horizontally and puts **B.Cu** above
   **F.Cu**. Labels stay readable. Flip again to return to the top. Both
   views keep your zoom, layer visibility, selection and measurement.
+- **Preview a finished board** — In **PCB**, choose **Fab** and pick a solder
+  mask colour. **Flip** shows the other face. Only the facing copper, plated
+  holes and vias are visible. Turn off **DRC** to hide the issue rings.
+  The gold finish and silkscreen are simulated from the pads and component
+  references. They do not change the Gerber files or specify a finish for
+  the manufacturer. Choose **Fab** again to restore your CAD layers.
 - **Measure on the PCB** — Choose **Measure** and tap two points. A diamond
   marks a snap to the centre of a visible pad or via. The ruler shows the
   distance in mm and signed offsets in board coordinates. Positive Δx points
@@ -55,7 +61,7 @@ and RS-274X Gerber + Excellon drill export.
   **Esc** to remove the ruler. Measurements stay out of project history.
 - **Save a view as PNG** — Choose **Blocks**, **Schematic** or **PCB**, then
   open **Export** and select **Download view PNG**. The image keeps the current
-  side, zoom, theme, highlights, visible layers and ruler. You can save a PCB preview
+  side, zoom, theme, Fab colours, highlights, visible layers and ruler. You can save a PCB preview
   before applying it. Use **Fit** first to include the whole design.
 - **Gerber ZIP:** After **Generate Gerbers & Excellon drill** in Export,
   **Download Gerber ZIP** packs the Gerber and drill files in one archive to

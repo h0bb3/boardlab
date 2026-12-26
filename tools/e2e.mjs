@@ -12,6 +12,7 @@
 //       -> Fabrication warnings on the approved board, including copper zones and pending proposals
 //       -> Save the schematic project, open it in a new tab and continue
 //       -> Flip the PCB, select a mirrored pad, measure and download the visible canvas as a PNG
+//       -> Fab preview on both faces, five solder masks and a pixel-identical PNG
 //       -> Read-only revision history in Export, including redo branches and pending proposals
 //   - Manual routing over MCP: track, via, layer change, move, remove, apply + undo/redo
 //   - Marked copper on PIC Programmer: tap, area, pinch, reroute, discard, chat, apply + undo/redo, MCP
@@ -2151,16 +2152,84 @@ async function checkRuler(cdp, sessionId, shotDir, mobile) {
   await js(`delete ${canvas}.getContext('2d').fillText; delete ${canvas}.readout`);
 }
 
+/** Inspect pixels on the real routed Zigbee board, before and after mirroring it. */
+async function checkFabPreview(cdp, sessionId, shotDir, mobile, download) {
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const press = id => (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, `document.getElementById('${id}')`);
+  const device = mobile ? 'mobile' : 'desktop';
+  const select = "document.getElementById('mask-select')";
+  const state = () => js('([boardlab.state().cursor, boardlab.state().history.map(r => r.label), boardlab.state().view, boardlab.state().proposal.sha256])');
+  const sample = () => js(`(() => {
+    const canvas = document.getElementById('board-canvas');
+    const face = document.getElementById('flip-btn').ariaPressed === 'true' ? -1 : 1;
+    const { pads, bounds_mm: b } = boardlab.state().proposal.inspect;
+    const { width, height } = canvas, ctx = canvas.getContext('2d');
+    const scale = 0.84 * Math.min(width / b.width, height / b.height);
+    const rgb = (x, y) => Array.from(ctx.getImageData(
+      width / 2 + face * (x - b.width / 2) * scale, height / 2 - (y + b.height / 2) * scale, 1, 1
+    ).data).slice(0, 3);
+    const pin = ref => pads.find(p => p.comp_ref === ref && p.pin_name === '1');
+    const smd = pin('C1'), hole = pin('J2');
+    return {
+      mask: rgb(48, -12), pad: rgb(smd.x_mm, smd.y_mm), drill: rgb(hole.x_mm, hole.y_mm),
+      label: document.getElementById('board-caption').innerText,
+    };
+  })()`);
+  await cdp.run(sessionId, 'set_view', { fit: true, highlight_net: '', highlight_component: '' });
+  const before = await state();
+  const cad = await js("document.getElementById('board-canvas').toDataURL()");
+  await press('fab-btn');
+  assert.equal(await js(`${select}.checkVisibility() && ${select}.value`), 'green');
+  assert.deepEqual(await js(`[...document.querySelectorAll('[data-layer]')].filter(e => e.checkVisibility()).map(e => e.dataset.layer)`), ['issues']);
+  const top = await sample();
+  const gold = ([r, g, b]) => r > 190 && g > 140 && r > b + 60;
+  assert.match(top.label, /Top view/);
+  assert.ok(top.mask[1] > top.mask[0] + 30 && gold(top.pad) && Math.max(...top.drill) < 40, JSON.stringify(top));
+  await cdp.shot(sessionId, shotDir, `${device}-fab-top.png`);
+  const colors = [top.mask];
+  for (const mask of ['black', 'red', 'white', 'blue']) {
+    await js(`${select}.value = '${mask}'; ${select}.dispatchEvent(new Event('change'))`);
+    const surface = await sample();
+    assert.ok(gold(surface.pad), 'Exposed pad stays gold on ' + mask);
+    colors.push(surface.mask);
+  }
+  assert.equal(new Set(colors.map(c => c.join())).size, 5);
+  await press('flip-btn');
+  const bottom = await sample();
+  assert.match(bottom.label, /Bottom view/);
+  assert.ok(bottom.mask[2] > bottom.mask[0] + 30 && !gold(bottom.pad) && Math.max(...bottom.drill) < 40, JSON.stringify(bottom));
+  await download('pcb', 'PCB preview', 'zigbee-dongle', 'fab');
+  await cdp.run(sessionId, 'set_view', { highlight_net: 'VBUS' });
+  assert.equal(await js("document.getElementById('flip-btn').textContent"), 'Flip to net');
+  await cdp.run(sessionId, 'set_view', { highlight_net: '' });
+  await press('flip-btn');
+  await press('fab-btn');
+  assert.equal(await js(`${select}.checkVisibility()`), false);
+  assert.deepEqual(await state(), before);
+  assert.ok(cad === await js("document.getElementById('board-canvas').toDataURL()"), 'CAD bitmap must be restored');
+  await press('fab-btn');
+  assert.equal(await js(`${select}.value`), 'blue');
+  await press('flip-btn');
+  await js("document.querySelector('[data-tab=parts]').click(); document.querySelector('[data-bom-ref=C1]').click()");
+  assert.equal(await js("document.getElementById('flip-btn').ariaPressed"), 'false', 'Locate must show C1 on top');
+  assert.equal(await js('boardlab.state().selection.ref'), 'C1');
+  await press('fab-btn');
+  await js("document.querySelector('[data-tab=export]').click()");
+  console.log(`  ${device} Fab: five masks, top SMD, mirrored through hole and bottom PNG passed`);
+}
+
 /** Decode the actual download and compare it with the displayed canvas, including high-DPI pixels. */
 async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir) {
   const device = mobile ? 'mobile' : 'desktop';
   const js = expr => cdp.evalJs(sessionId, expr);
   const run = (name, args) => cdp.run(sessionId, name, args);
   const button = "document.getElementById('dl-view-png-btn')";
-  const downloadPath = path.join(profileDir, `views-${device}`);
-  const download = async (mode, label, design = 'zigbee-dongle') => {
+  const download = async (mode, label, design = 'zigbee-dongle', view = 'cad') => {
+    const downloadPath = path.join(profileDir, `views-${device}`, view);
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
     assert.equal(await js("document.getElementById('measure-btn').checkVisibility()"), mode === 'pcb');
     assert.equal(await js("document.getElementById('flip-btn').checkVisibility()"), mode === 'pcb');
+    assert.equal(await js("document.getElementById('fab-btn').checkVisibility()"), mode === 'pcb');
     const filename = `${design}-${mode}.png`;
     const file = path.join(downloadPath, filename);
     assert.equal(await js(`${button}.disabled`), false);
@@ -2194,11 +2263,10 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir) {
     })()`);
     assert.deepEqual(result, { size: true, same: true, opaque: true, drawn: true }, filename);
     assert.ok(before === await js(`${canvas}.toDataURL()`), 'Download must preserve the view');
-    await cdp.shot(sessionId, shotDir, `${device}-png-${design}-${mode}.png`);
+    await cdp.shot(sessionId, shotDir, `${device}-png-${design}-${mode}${view === 'fab' ? '-fab' : ''}.png`);
   };
 
   await js(`document.querySelector('[data-tab="export"]').click()`);
-  await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
   try {
     await run('load_project');
     await download('blocks', 'Blocks');
@@ -2213,6 +2281,7 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir) {
     await checkRuler(cdp, sessionId, shotDir, mobile);
     await download('pcb', 'PCB preview');
     await js("document.getElementById('measure-btn').click(); document.getElementById('flip-btn').click()");
+    await checkFabPreview(cdp, sessionId, shotDir, mobile, download);
     assert.equal(await js('boardlab.state().proposal?.baseRevision'), 2);
     await js("document.getElementById('theme-btn').click()");
     await run('load_board', { demo: 'sonde_xilinx-dsn' });
@@ -2963,6 +3032,23 @@ async function checkWorkspaceLayout(cdp, sessionId, shotDir) {
   }
   await run('set_view', { fit: true });
   await checkCaption('compiled');
+  await js("document.getElementById('fab-btn').click(); document.getElementById('flip-btn').click()");
+  for (const [w, h] of [[1440, 900], [861, 750], [390, 844]]) {
+    await resize(w, h);
+    const toolbar = await js(`(() => {
+      const bar = document.querySelector('.top-bar'), box = bar.getBoundingClientRect();
+      const caption = document.getElementById('board-caption');
+      const buttons = [...bar.querySelectorAll('button, select')].filter(e => e.checkVisibility());
+      const buttonsFit = buttons.every(el => {
+        const r = el.getBoundingClientRect();
+        return r.left >= box.left && r.right <= box.right && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      });
+      return buttonsFit && bar.scrollWidth <= bar.clientWidth && caption.getBoundingClientRect().top >= box.bottom &&
+        caption.scrollWidth <= caption.clientWidth && caption.innerText.includes('Bottom view') && caption.innerText.includes('52.0 × 24.0 mm');
+    })()`);
+    assert.ok(toolbar, `Fab controls and bottom dimensions at ${w}px`);
+  }
+  await js("document.getElementById('flip-btn').click(); document.getElementById('fab-btn').click()");
   await run('set_requirement', { key: 'usb_connector', value: 'USB-A' });
   await run('set_view', { mode: 'pcb' });
   await checkCaption('stale');

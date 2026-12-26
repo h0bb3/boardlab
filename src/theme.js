@@ -3,6 +3,15 @@
 
 const KEY = 'boardlab.theme';
 
+// Physical finishes keep their colour under both application themes.
+export const solderMasks = {
+  green: { light: '#147653', dark: '#064632', copper: '#359a66', ring: '#68ae7d' },
+  black: { light: '#353a40', dark: '#16191e', copper: '#50565c', ring: '#7d8587' },
+  blue:  { light: '#185da4', dark: '#102d62', copper: '#357fc0', ring: '#68a0c9' },
+  red:   { light: '#b52832', dark: '#6b111e', copper: '#db5450', ring: '#ea8872' },
+  white: { light: '#fffef5', dark: '#dbded8', copper: '#c6c6b8', ring: '#adafa2' },
+};
+
 export function currentTheme() {
   try {
     const saved = localStorage.getItem(KEY);

@@ -21,7 +21,8 @@ function mockCanvas() {
     fillText(text) { labels.push(text); },
     measureText(text) { return { width: text.length * 7 }; },
     setLineDash() {}, closePath() {}, roundRect() {}, strokeRect() {},
-    save() {}, restore() {}, fillRect() {}, beginPath() {},
+    save() {}, restore() {}, fillRect() {}, rect() {}, beginPath() {}, clip() {},
+    createLinearGradient() { return { addColorStop() {} }; },
     moveTo() {}, lineTo() {}, arc() {}, fill() {},
   };
   return {
@@ -153,10 +154,9 @@ test('Flip paints whole layers in depth order and picks the exposed copper at ov
   const paint = [], boxes = [];
   ctx.fill = () => paint.push(ctx.fillStyle);
   ctx.stroke = () => paint.push(ctx.strokeStyle);
-  ctx.fillRect = ctx.roundRect = (x, y, w, h) => {
+  ctx.rect = ctx.roundRect = (x, y, w, h) => {
     if (![pal.padTop, pal.padBot].includes(ctx.fillStyle)) return;
     boxes.push([x, y, w, h].map(Math.round));
-    if (ctx.fillStyle === pal.padTop) paint.push(ctx.fillStyle);
   };
   let hit;
   const view = createBoard2D(canvas, { onSelect: p => { hit = p; }, onMark: p => { hit = p; } });
@@ -286,4 +286,101 @@ test('Zoom skips offscreen traces but retains crossings, bends and wide edges in
   canvas.strokes.length = 0;
   view.setData(other, null, { front: true });
   assert.deepEqual(canvas.strokes, [pal.highlight]);
+});
+
+test('Fab uses the exposed face for silk, copper, picking, area marks and ruler snaps', () => {
+  const pcb = {
+    ...board,
+    outline_mm: [[0, 0], [100, 0], [100, 100], [0, 100]],
+    layers: [{ name: 'F.Cu' }, { name: 'In1.Cu' }, { name: 'B.Cu' }],
+    components: [
+      { ref_des: 'J{slash}1', side: 'front', x_mm: 25, y_mm: 50 },
+      { ref_des: 'U2', side: 'back', x_mm: 75, y_mm: 50 },
+    ],
+    pads: [
+      { id: 1, x_mm: 25, is_smd: true, layers: [0], net_id: 1, comp_ref: 'J{slash}1' },
+      { id: 2, x_mm: 75, is_smd: true, layers: [2], net_id: 2, comp_ref: 'U2' },
+      { id: 3, x_mm: 50, is_smd: false, drill_mm: 1, layers: [0, 1, 2] },
+      { id: 4, x_mm: 10, is_smd: true, layers: [1, 2] },
+    ].map(p => ({ ...p, y_mm: 50, shape: { kind: 'circle', cx: 0, cy: 0, r: 1 } })),
+    traces: [0, 1, 2].map(layer => ({ layer, net_id: 1, width_mm: 1, pts: [[10, 30], [90, 30]] })),
+    vias: [{ id: 5, x_mm: 50, y_mm: 80, net_id: 2, radius_mm: 1, drill_mm: 0.5 }],
+    ratsnest: [{ from: [25, 50], to: [75, 50] }],
+  };
+  const original = structuredClone(pcb);
+  const canvas = mockCanvas();
+  let hit;
+  const view = createBoard2D(canvas, { onSelect: p => { hit = p; }, onMark: p => { hit = p; } });
+  // CAD visibility choices must survive entering and leaving the physical view.
+  view.setData(pcb, null, { front: false, back: false, pads: false });
+  assert.equal(view.fab, false);
+  view.setFab(true);
+  assert.equal(view.mask, 'green');
+  assert.deepEqual(canvas.labels, ['J/1']);
+  const pick = (x, y = 200) => { canvas.tap(x, y); return hit; };
+  assert.equal(pick(116).component, 'J{slash}1');
+  assert.equal(pick(284), null);
+  assert.equal(pick(66), null);
+  assert.equal(pick(200).id, 3);
+  assert.equal(pick(200, 99).id, 5);
+  assert.equal(pick(116, 267).layer, 'F.Cu');
+  view.flip();
+  assert.deepEqual(canvas.labels, ['U2']);
+  assert.equal(pick(116).id, 2);
+  assert.equal(pick(284), null);
+  assert.equal(pick(334).id, 4);
+  assert.equal(pick(200).id, 3);
+  assert.equal(pick(200, 99).id, 5);
+  assert.equal(pick(116, 267).layer, 'B.Cu');
+  view.setTool('mark');
+  canvas.drag(110, 255, 130, 275);
+  assert.deepEqual(hit.tracks.map(t => t.layer), ['B.Cu']);
+  view.setTool('measure');
+  canvas.tap(281, 200); // The front pad is 3 px away, hidden under the laminate.
+  canvas.tap(118, 200); // Snap to the back pad at 116.
+  assert.equal(canvas.labels.at(-1), '49.107 mm');
+  view.setFab(true, 'white');
+  assert.equal(canvas.labels.at(-1), '49.107 mm');
+  view.setTool('');
+  view.setFab(false);
+  assert.equal(pick(116), null);
+  assert.equal(pick(116, 267).layer, 'In1.Cu');
+  assert.equal(view.flipped, true);
+  assert.deepEqual(pcb, original);
+});
+
+test('Fab shares DRC and net highlights, follows a new inspection and leaves MCP previews in CAD', () => {
+  const canvas = mockCanvas();
+  const pal = canvasPalette();
+  const pcb = {
+    ...board,
+    components: [{ ref_des: 'C1', side: 'front', x_mm: 20, y_mm: 40 }],
+    traces: [0, 1].map(layer => ({ layer, net_id: layer + 1, pts: [[0, 50], [100, 50]] })),
+    ratsnest: [{ from: [45, 50], to: [55, 50] }],
+  };
+  const drc = { issues: [{ id: 'drc-1', severity: 'error', location_mm: [50, 50] }] };
+  let hit;
+  const view = createBoard2D(canvas, { onSelect: p => { hit = p; } });
+  view.setFab(true);
+  view.setData(pcb, drc);
+  assert.deepEqual(canvas.labels, ['C1']);
+  assert.ok(canvas.strokes.includes(pal.issueError));
+  assert.ok(!canvas.strokes.includes(pal.ratsnest));
+  canvas.tap();
+  assert.equal(hit.id, 'drc-1');
+  const normal = canvas.strokes[0];
+  canvas.strokes.length = 0;
+  view.setData(pcb, drc, { issues: false, highlight_net: 'A' });
+  assert.equal(canvas.strokes.length, 1);
+  assert.notEqual(canvas.strokes[0], normal, 'Visible trace should light up');
+  canvas.tap();
+  assert.equal(hit.net, 'A');
+  view.setData({ ...pcb, components: [{ ...pcb.components[0], ref_des: 'R3' }] }, drc);
+  assert.deepEqual(canvas.labels, ['R3']);
+  view.flip();
+  const preview = mockCanvas();
+  globalThis.document = { createElement: () => preview };
+  view.screenshot({ viewOverride: { highlight_net: '' } });
+  assert.deepEqual(preview.strokes, [pal.botCopper, pal.topCopper, pal.ratsnest]);
+  assert.equal(view.fab && view.flipped, true);
 });
