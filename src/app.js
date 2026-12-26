@@ -24,6 +24,7 @@ import { createRouterClient } from './router/client.js';
 import { toggleTheme } from './theme.js';
 import { boardCaptionParts, drcSelection, ercSelection } from './view/issues.js';
 import { createBoard2D } from './view/board2d.js';
+import { createBoard3D } from './view/board3d.js';
 import { fabFlipHint } from './view/fab.js';
 import { createSchematic2D, symbolSelection } from './view/schematic2d.js';
 
@@ -84,20 +85,22 @@ function showToast(msg) {
   }, 2800);
 }
 
+function visibleBounds(id) {
+  // On desktop the controls and banners float over the canvas. On phones they sit outside it.
+  const canvas = $(id).getBoundingClientRect();
+  let top = canvas.top, bottom = canvas.bottom;
+  for (const el of document.querySelectorAll('.top-bar, #stale-banner, #proposal-banner, #board-caption, #selection-pill')) {
+    const r = el.getBoundingClientRect();
+    if (r.bottom <= canvas.top || r.top >= canvas.bottom) continue;
+    if (r.top < canvas.top + canvas.height / 2) top = Math.max(top, r.bottom);
+    else bottom = Math.min(bottom, r.top);
+  }
+  return [top - canvas.top, bottom - canvas.top];
+}
+
 const board2d = createBoard2D($('board-canvas'), {
   onMeasureChange: renderPcbTools,
-  visibleBounds() {
-    // On desktop the controls and banners float over the canvas. On phones they sit outside it.
-    const canvas = $('board-canvas').getBoundingClientRect();
-    let top = canvas.top, bottom = canvas.bottom;
-    for (const el of document.querySelectorAll('.top-bar, #stale-banner, #proposal-banner, #board-caption, #selection-pill')) {
-      const r = el.getBoundingClientRect();
-      if (r.bottom <= canvas.top || r.top >= canvas.bottom) continue;
-      if (r.top < canvas.top + canvas.height / 2) top = Math.max(top, r.bottom);
-      else bottom = Math.min(bottom, r.top);
-    }
-    return [top - canvas.top, bottom - canvas.top];
-  },
+  visibleBounds: () => visibleBounds('board-canvas'),
   onHover([x, y]) {
     if (store.state.viewMode === 'pcb') {
       $('coords-pill').textContent = `${x.toFixed(2)}, ${y.toFixed(2)} mm`;
@@ -122,6 +125,21 @@ const board2d = createBoard2D($('board-canvas'), {
   },
 });
 
+let in3d = false;
+const board3d = createBoard3D($('board-3d-canvas'), {
+  paintFace: board2d.paintFace,
+  visibleBounds: () => visibleBounds('board-3d-canvas'),
+  onSide(bottom) {
+    $('flip-btn').setAttribute('aria-pressed', String(bottom));
+    $('board-caption').querySelector('strong').textContent = bottom ? 'Bottom view' : 'Top view';
+  },
+  onUnavailable() {
+    in3d = false;
+    renderAll();
+    showToast('3D preview needs WebGL2. You can still inspect both sides in Fab.');
+  },
+});
+
 const schematic2d = createSchematic2D($('schematic-canvas'), {
   onHover([gx, gy]) {
     if (store.state.viewMode !== 'pcb') {
@@ -137,7 +155,10 @@ const schematic2d = createSchematic2D($('schematic-canvas'), {
   },
 });
 
-const commands = createCommands({ store, routerClient, board2d, schematic2d });
+const commands = createCommands({
+  store, routerClient, board2d, schematic2d,
+  onView2D() { in3d = false; },
+});
 const designer = createDesigner({ store, commands });
 const aiConfig = createAiConfigStore({ keySuffix: isTestMode ? '.test' : '' });
 let aiRunning = false;
@@ -843,6 +864,7 @@ function locatePart(ref) {
   const component = store.state.viewMode === 'pcb' && !proj.stale?.pcb
     ? store.active()?.inspect.components?.find((c) => c.ref_des === ref)
     : null;
+  in3d = false;
   const selection = symbolSelection(sym);
   if (component) {
     selection.point_mm = [component.x_mm, component.y_mm];
@@ -1093,6 +1115,7 @@ function renderNetLists(inspect, s, stale, canCompile) {
     ? 'PCB out of date. Recompile to update these counts and enable routing.'
     : 'PCB out of date. Fix schematic errors in Checks, then recompile before routing.';
   else if (!count) message = 'All nets connected.';
+  else if (in3d) message = 'Select a net to inspect it in 2D.';
   else if (board2d.fab && s.viewMode === 'pcb') message = 'Fab preview hides airwires. Select a net to highlight its visible copper.';
   else if (!s.view.ratsnest) message = 'Airwires are hidden. Turn them on to see dashed lines.';
   else message = `${size} net${size === 1 ? '' : 's'} · Select a net to highlight it on the PCB.`;
@@ -1101,6 +1124,7 @@ function renderNetLists(inspect, s, stale, canCompile) {
 }
 
 function highlightNet(name, bounds) {
+  in3d = false;
   const selection = name ? { kind: 'net', net: name, label: `Net ${displayPcbText(name)}` } : null;
   store.setSelection(selection, { mode: 'pcb', highlight_net: name, highlight_component: '', focus_issue: '' });
   commands.syncCanvases();
@@ -1241,18 +1265,25 @@ function renderAll() {
 
   // Canvas mode visibility (Blocks / Schematic vs PCB)
   const isPcbMode = s.viewMode === 'pcb';
+  const was3d = !$('board-3d-canvas').hidden;
+  if (!isPcbMode || !act) in3d = false;
+  const flipped = in3d ? board3d.flipped : board2d.flipped;
   $('schematic-canvas').hidden = isPcbMode;
-  $('board-canvas').hidden = !isPcbMode;
+  $('board-canvas').hidden = !isPcbMode || in3d;
+  $('board-3d-canvas').hidden = !in3d;
   $('pcb-layer-chips').hidden = !isPcbMode;
-  $('mark-chips').hidden = !isPcbMode;
+  $('mark-chips').hidden = !isPcbMode || in3d;
+  $('pcb-3d-btn').hidden = !isPcbMode;
+  $('pcb-3d-btn').disabled = !act;
+  $('pcb-3d-btn').setAttribute('aria-pressed', String(in3d));
   $('fab-btn').hidden = !isPcbMode;
-  $('fab-btn').setAttribute('aria-pressed', String(board2d.fab));
-  $('mask-control').hidden = !isPcbMode || !board2d.fab;
+  $('fab-btn').setAttribute('aria-pressed', String(!in3d && board2d.fab));
+  $('mask-control').hidden = !isPcbMode || !(in3d || board2d.fab);
   $('mask-select').value = board2d.mask;
   $('flip-btn').hidden = !isPcbMode;
-  const flipHint = isPcbMode && board2d.fab && act && fabFlipHint(act.inspect, s.view, board2d.flipped);
+  const flipHint = !in3d && isPcbMode && board2d.fab && act && fabFlipHint(act.inspect, s.view, board2d.flipped);
   $('flip-btn').textContent = flipHint || 'Flip';
-  $('flip-btn').setAttribute('aria-pressed', String(board2d.flipped));
+  $('flip-btn').setAttribute('aria-pressed', String(flipped));
 
   document.querySelectorAll('[data-mode]').forEach((btn) => {
     const m = btn.dataset.mode;
@@ -1281,7 +1312,7 @@ function renderAll() {
   // Layer chips (PCB mode)
   document.querySelectorAll('[data-layer]').forEach((btn) => {
     const k = btn.dataset.layer;
-    btn.hidden = board2d.fab && k !== 'issues';
+    btn.hidden = in3d || (board2d.fab && k !== 'issues');
     btn.setAttribute('aria-pressed', String(s.view[k] !== false));
   });
 
@@ -1301,24 +1332,26 @@ function renderAll() {
 
   const caption = $('board-caption');
   caption.hidden = !isPcbMode || !act;
-  const parts = caption.hidden ? [] : boardCaptionParts(act.inspect, act.drc, s.view, s.selection);
+  const parts = caption.hidden ? [] : boardCaptionParts(act.inspect, in3d ? null : act.drc, s.view, s.selection);
   caption.replaceChildren(...parts.map(text => {
     const span = document.createElement('span');
     span.textContent = text;
     return span;
   }));
-  if (!caption.hidden && (board2d.flipped || board2d.fab)) {
+  if (!caption.hidden && (in3d || flipped || board2d.fab)) {
     const side = document.createElement('strong');
-    side.textContent = board2d.flipped ? 'Bottom view' : 'Top view';
+    side.textContent = flipped ? 'Bottom view' : 'Top view';
     caption.insertBefore(side, caption.lastChild);
   }
 
   // Selection pill
-  $('selection-this').hidden = !s.selection;
+  $('coords-pill').hidden = in3d;
+  $('selection-this').hidden = in3d || !s.selection;
   const pcbHint = board2d.tool === 'measure' ? 'Tap two points · Clear to reset'
     : board2d.tool === 'mark' ? 'Tap tracks and vias, or drag an area'
     : 'Tap a pad, trace, via, or DRC ring';
-  $('selection-label').textContent = s.selection ? s.selection.label
+  $('selection-label').textContent = in3d ? 'Drag to rotate'
+    : s.selection ? s.selection.label
     : isPcbMode && act ? pcbHint
     : proj ? `${proj.meta.name} (${s.viewMode}) · tap any block, symbol, or ERC ring`
     : 'No project loaded';
@@ -1345,8 +1378,20 @@ function renderAll() {
 
   // On mobile the caption and banners take space. Size the bitmap after all of them
   // have switched, before a tool or PNG download can read the newly visible canvas.
-  if (isPcbMode) board2d.resize();
-  else schematic2d.resize();
+  if (in3d) {
+    // When the retained board is stale, use the symbols that produced it.
+    const source = pcbStale ? s.history.find(r => r.board === rev.board && !r.project?.stale?.pcb)?.project : proj;
+    board3d.show(act.inspect, {
+      root: s.history[0], symbols: source?.schematic.symbols, colour: board2d.mask, flipped: board2d.flipped,
+    });
+    if (!in3d) return; // WebGL failed and onUnavailable has already restored 2D.
+  } else {
+    board3d.close();
+    if (isPcbMode) {
+      board2d.resize();
+      if (was3d) board2d.draw();
+    } else schematic2d.resize();
+  }
 
   // KPI strip in Designer tab (adapts smoothly to Blocks/Schematic vs PCB!)
   const cost = proj && estimateProjectCost(proj, s.costQty);
@@ -1487,6 +1532,7 @@ function renderAll() {
   if (s.viewMode === 'blocks' && proj?.blocks.length) pngLabel = 'Blocks';
   if (s.viewMode === 'schematic' && proj?.schematic.symbols.length) pngLabel = 'Schematic';
   if (isPcbMode && act?.inspect) pngLabel = prop ? 'PCB preview' : pcbStale ? 'Previous PCB' : 'PCB';
+  if (in3d) pngLabel += ' · 3D';
   $('view-png-label').textContent = pngLabel || 'No active view';
   $('dl-view-png-btn').disabled = !pngLabel || s.busy;
 
@@ -1761,6 +1807,7 @@ document.addEventListener('keydown', (e) => {
   if (!dropOverlay.hidden) hideDropOverlay();
   else if (!$('modal-backdrop').hidden) closeModal();
   else if (isWorkspaceBlocked() || e.target.isContentEditable || e.target.closest('input, textarea, select')) return;
+  else if (in3d) $('pcb-3d-btn').click();
   else if (store.state.viewMode === 'pcb' && board2d.tool === 'measure') board2d.clearMeasure();
   else if (activeTab === 'route' && !$('clear-net-btn').hidden) highlightNet('');
   else clearMarking();
@@ -1922,33 +1969,36 @@ new ResizeObserver(() => {
 $('theme-btn').addEventListener('click', () => {
   const next = toggleTheme();
   board2d.draw();
+  board3d.draw();
   schematic2d.draw();
   showToast(`Theme switched to ${next}`);
 });
 
+$('pcb-3d-btn').addEventListener('click', () => {
+  in3d = !in3d;
+  renderAll();
+});
 $('fab-btn').addEventListener('click', () => {
-  board2d.setFab(!board2d.fab);
+  board2d.setFab(in3d || !board2d.fab);
+  in3d = false;
   renderAll();
 });
 $('mask-select').addEventListener('change', (event) => {
-  board2d.setFab(true, event.target.value);
+  board2d.setFab(board2d.fab, event.target.value);
+  if (in3d) renderAll();
 });
 $('flip-btn').addEventListener('click', () => {
+  if (in3d) return board3d.flip();
   board2d.flip();
   renderAll();
 });
-$('fit-btn').addEventListener('click', () => {
-  if (store.state.viewMode === 'pcb') board2d.fit();
-  else schematic2d.fit();
-});
-$('zoom-in-btn').addEventListener('click', () => {
-  if (store.state.viewMode === 'pcb') board2d.zoomBy(1.25);
-  else schematic2d.zoomBy(1.25);
-});
-$('zoom-out-btn').addEventListener('click', () => {
-  if (store.state.viewMode === 'pcb') board2d.zoomBy(0.8);
-  else schematic2d.zoomBy(0.8);
-});
+function activeViewer() {
+  if (in3d) return board3d;
+  return store.state.viewMode === 'pcb' ? board2d : schematic2d;
+}
+$('fit-btn').addEventListener('click', () => activeViewer().fit());
+$('zoom-in-btn').addEventListener('click', () => activeViewer().zoomBy(1.25));
+$('zoom-out-btn').addEventListener('click', () => activeViewer().zoomBy(0.8));
 
 document.querySelectorAll('[data-mode]').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -2093,6 +2143,7 @@ $('fix-uart-btn').addEventListener('click', () => designer.stepFixUart());
 // Reading a finding is local navigation. Use the same selection as a canvas tap,
 // without adding a chat message or a revision, even when revisiting a row.
 function openIssue(btn, issue, erc) {
+  in3d = false;
   const hit = erc ? ercSelection(issue) : drcSelection(issue);
   const exp = erc ? explainErcIssue(issue) : explainDrcIssue(issue);
   const detail = $(erc ? 'erc-detail-box' : 'drc-detail-box');
@@ -2226,15 +2277,15 @@ $('drc-issue-list').addEventListener('click', (e) => {
 
 $('dl-view-png-btn').addEventListener('click', async () => {
   const mode = store.state.viewMode;
-  const canvas = $(mode === 'pcb' ? 'board-canvas' : 'schematic-canvas');
-  const ctx = canvas.getContext('2d');
+  const canvas = document.querySelector('.viewport-pane canvas:not([hidden])');
+  const ctx = canvas.getContext(in3d ? 'webgl2' : '2d');
   if (!ctx || ctx.isContextLost?.()) return showToast('No drawing is available to download.');
   const design = mode === 'pcb'
     ? store.active().filename.split(/[/\\]/).pop().replace(/\.(kicad_pcb|dsn)$/i, '')
     : store.currentProject().meta.id;
   const filename = `${fileSlug(design)}-${mode}.png`;
   try {
-    // Both renderers paint the theme background. Capture at the current zoom and pixel density.
+    // All renderers paint the theme background. Capture at the current zoom and pixel density.
     const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
     if (!png) return showToast('Could not create a PNG of this view.');
     triggerDownload(filename, png, 'image/png');

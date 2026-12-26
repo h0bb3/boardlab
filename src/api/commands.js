@@ -64,7 +64,7 @@ export function triggerDownload(filename, bytes, mime = 'application/octet-strea
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function createCommands({ store, routerClient, board2d, schematic2d = null, demosBase = './assets/demos' }) {
+export function createCommands({ store, routerClient, board2d, schematic2d = null, onView2D, demosBase = './assets/demos' }) {
   let queue = Promise.resolve();
 
   function syncCanvases({ refit = false } = {}) {
@@ -78,6 +78,14 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
     } else {
       board2d.setData(null, null, store.state.view, null, { refit: false });
     }
+  }
+
+  // An explicit view or focus request needs the interactive 2D layers.
+  // Read-only previews and routine refreshes leave the 3D camera alone.
+  function showView(patch) {
+    if (Object.keys(patch).length) onView2D?.();
+    store.setView(patch);
+    syncCanvases();
   }
 
   function requireProject() {
@@ -711,8 +719,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
           if (!netObj) throw new Error(`Schematic net "${a.net}" was not found in ${proj.meta.name}.`);
           const relIssues = (erc.issues || []).filter((i) => i.net === a.net);
           if (a.focus !== false) {
-            store.setView({ mode: 'schematic', highlight_net: a.net, focus_issue: relIssues[0]?.id || '' });
-            syncCanvases();
+            showView({ mode: 'schematic', highlight_net: a.net, focus_issue: relIssues[0]?.id || '' });
             if (schematic2d && Array.isArray(relIssues[0]?.location)) {
               schematic2d.focusPoint(relIssues[0].location[0], relIssues[0].location[1], 1.22);
             }
@@ -744,8 +751,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
           };
         }
         if (a.focus !== false) {
-          store.setView({ mode: 'schematic', focus_issue: issue.id, highlight_net: issue.net || '' });
-          syncCanvases();
+          showView({ mode: 'schematic', focus_issue: issue.id, highlight_net: issue.net || '' });
           if (schematic2d && Array.isArray(issue.location)) {
             schematic2d.focusPoint(issue.location[0], issue.location[1], 1.22);
           }
@@ -759,8 +765,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         if (!netObj) throw new Error(`Net "${a.net}" was not found on ${entry.inspect.design_name}.`);
         const relIssues = (entry.drc.issues || []).filter((i) => (i.nets || []).includes(a.net));
         if (a.focus !== false) {
-          store.setView({ mode: 'pcb', highlight_net: a.net, focus_issue: relIssues[0]?.id || '' });
-          syncCanvases();
+          showView({ mode: 'pcb', highlight_net: a.net, focus_issue: relIssues[0]?.id || '' });
           if (relIssues[0]?.location_mm) {
             board2d.focusPoint(relIssues[0].location_mm[0], relIssues[0].location_mm[1], 2.2);
           }
@@ -792,8 +797,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         };
       }
       if (a.focus !== false) {
-        store.setView({ mode: 'pcb', focus_issue: issue.id, highlight_net: issue.nets?.[0] || '' });
-        syncCanvases();
+        showView({ mode: 'pcb', focus_issue: issue.id, highlight_net: issue.nets?.[0] || '' });
         if (Array.isArray(issue.location_mm)) {
           board2d.focusPoint(issue.location_mm[0], issue.location_mm[1], 2.3);
         }
@@ -811,8 +815,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       if (typeof a.highlight_component === 'string') patch.highlight_component = a.highlight_component;
       if (typeof a.focus_issue === 'string') patch.focus_issue = a.focus_issue;
       if (a.fit === true) patch.focus_issue = '';
-      store.setView(patch);
-      syncCanvases();
+      showView(patch);
       const entry = store.active('active');
       if (store.state.viewMode === 'pcb' && entry) {
         if (a.fit) board2d.fit();

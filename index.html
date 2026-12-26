@@ -40,7 +40,7 @@
     </header>
 
     <main class="workspace">
-      <section class="viewport-pane" aria-label="2D workspace viewer">
+      <section class="viewport-pane" aria-label="Workspace viewer">
         <div class="view-overlay top-bar">
           <div class="chip-group mode-group" role="group" aria-label="Workspace view mode">
             <button type="button" class="chip" data-mode="blocks" aria-pressed="true">Blocks</button>
@@ -74,6 +74,7 @@
           </div>
           <div class="chip-group">
             <button type="button" id="fab-btn" class="chip" title="Fab preview with simulated solder mask, gold finish and silkscreen. Fabrication files stay unchanged." aria-pressed="false" hidden>Fab</button>
+            <button type="button" id="pcb-3d-btn" class="chip" title="3D preview with estimated components. Drag to rotate, scroll or pinch to zoom. Fit resets the angle." aria-pressed="false" hidden>3D</button>
             <button type="button" id="flip-btn" class="chip" title="Flip between top and bottom views (F)" aria-keyshortcuts="F" aria-pressed="false" hidden>Flip</button>
             <button type="button" id="fit-btn" class="chip" title="Fit view (0)" aria-keyshortcuts="0">Fit</button>
             <button type="button" id="zoom-out-btn" class="chip icon-chip" title="Zoom out (-)" aria-label="Zoom out" aria-keyshortcuts="-">−</button>
@@ -83,6 +84,7 @@
 
         <canvas id="schematic-canvas" aria-label="Interactive 2D Block Diagram and Schematic canvas"></canvas>
         <canvas id="board-canvas" aria-label="Interactive 2D PCB canvas" hidden></canvas>
+        <canvas id="board-3d-canvas" aria-label="3D PCB preview with estimated components. Drag to rotate, scroll or pinch to zoom, double-click to fit." hidden></canvas>
 
         <div id="stale-banner" class="stale-banner" hidden>
           <div class="proposal-info">

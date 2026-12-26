@@ -187,19 +187,21 @@ export function createBoard2D(canvas, {
     const proj = (x, y) => toScreen(x, y, useCam, w, h);
 
     g.save();
-    g.fillStyle = pal.bg;
-    // Cover the last pixel even when a fractional device scale rounds the bitmap up.
-    g.fillRect(0, 0, w + 1 / dpr, h + 1 / dpr);
+    if (!useCam.assembled) {
+      g.fillStyle = pal.bg;
+      // Cover the last pixel even when a fractional device scale rounds the bitmap up.
+      g.fillRect(0, 0, w + 1 / dpr, h + 1 / dpr);
 
-    // Subtle technical dot grid
-    const gridPx = Math.max(14, Math.min(36, useCam.scale * 2.54));
-    g.fillStyle = pal.grid;
-    const [gx, gy] = proj(0, 0);
-    const ox = (gx % gridPx + gridPx) % gridPx;
-    const oy = (gy % gridPx + gridPx) % gridPx;
-    for (let x = ox; x < w; x += gridPx) {
-      for (let y = oy; y < h; y += gridPx) {
-        g.fillRect(x, y, 1.3, 1.3);
+      // Subtle technical dot grid
+      const gridPx = Math.max(14, Math.min(36, useCam.scale * 2.54));
+      g.fillStyle = pal.grid;
+      const [gx, gy] = proj(0, 0);
+      const ox = (gx % gridPx + gridPx) % gridPx;
+      const oy = (gy % gridPx + gridPx) % gridPx;
+      for (let x = ox; x < w; x += gridPx) {
+        for (let y = oy; y < h; y += gridPx) {
+          g.fillRect(x, y, 1.3, 1.3);
+        }
       }
     }
 
@@ -213,7 +215,7 @@ export function createBoard2D(canvas, {
     }
 
     // 1. Board outline substrate
-    const outline = useInspect.outline_mm || [];
+    const outline = opts.outline || useInspect.outline_mm || [];
     if (mask) g.save();
     if (outline.length >= 3) {
       g.beginPath();
@@ -297,6 +299,7 @@ export function createBoard2D(canvas, {
 
     // preview_board can request a different revision from the on-screen PCB.
     const active = useInspect === inspect;
+    const picked = useCam.assembled ? null : selection;
     const hlNetId = !useView.highlight_net ? -1 : active
       ? netIdByName.get(useView.highlight_net)
       : useInspect.nets?.find(n => n.name === useView.highlight_net)?.id;
@@ -356,7 +359,7 @@ export function createBoard2D(canvas, {
         const isHl =
           (hlNetId > 0 && p.net_id === hlNetId) ||
           (hlComp && p.comp_ref === hlComp) ||
-          (selection?.kind === 'pad' && selection.id === p.id);
+          (picked?.kind === 'pad' && picked.id === p.id);
         g.globalAlpha = hlNetId > 0 && !isHl ? 0.42 : 1;
         const color = p.is_smd ? (p.layers?.[0] === 0 ? pal.padTop : pal.padBot) : pal.padTht;
         g.fillStyle = isHl ? highlight : mask ? padFinish(g, p, proj) : color;
@@ -425,7 +428,7 @@ export function createBoard2D(canvas, {
       const [vx, vy] = proj(v.x_mm, v.y_mm);
       const isHl =
         (hlNetId > 0 && v.net_id === hlNetId) ||
-        (selection?.kind === 'via' && selection.id === v.id);
+        (picked?.kind === 'via' && picked.id === v.id);
       g.fillStyle = isHl ? highlight : mask ? mask.ring : pal.viaRing;
       g.beginPath();
       g.arc(vx, vy, Math.max(2.2, (v.radius_mm || 0.35) * useCam.scale), 0, Math.PI * 2);
@@ -433,6 +436,26 @@ export function createBoard2D(canvas, {
       drill(vx, vy, v.drill_mm || 0.3, 1.1);
     }
     if (mask) g.restore(); // End the outline clip before painting inspection overlays.
+
+    if (useCam.assembled) {
+      // The textured plane covers the bounds. Cut it to the actual contour,
+      // including concavities, then open the plated holes over their barrels.
+      g.globalCompositeOperation = 'destination-in';
+      g.beginPath();
+      for (const pt of outline) g.lineTo(...proj(...pt));
+      g.fill();
+      g.globalCompositeOperation = 'destination-out';
+      g.beginPath();
+      for (const [x, y, radius] of opts.holes) {
+        const [px, py] = proj(x, y);
+        const r = radius * useCam.scale;
+        g.moveTo(px + r, py);
+        g.arc(px, py, r, 0, Math.PI * 2);
+      }
+      g.fill();
+      g.restore();
+      return;
+    }
 
     // Marked copper is exactly what "reroute this" lifts, so it stands out from its net.
     if (active && selection?.tracks) {
@@ -560,6 +583,38 @@ export function createBoard2D(canvas, {
       g.fillText(opts.caption, w - 12, 8);
     }
 
+    g.restore();
+  }
+
+  // Reuse the Fab pass on a separate camera. The store can notify the 3D
+  // viewer before the live 2D canvas has received this inspection.
+  function paintFace(g, board, mask, flipped, { outline, holes, shadows }) {
+    const b = board.bounds_mm;
+    const { width, height } = g.canvas;
+    const scale = width / b.width;
+    const cam = { cx: (b.min_x + b.max_x) / 2, cy: (b.min_y + b.max_y) / 2,
+      fab: true, assembled: true, mask, flipped, scale };
+    g.save();
+    g.scale(1, height / (b.height * scale));
+    renderToContext(g, width, b.height * scale, { inspect: board, cam, view: {}, outline, holes });
+    // Bake soft contact shadows once. Source-atop preserves the cutouts.
+    g.globalCompositeOperation = 'source-atop';
+    g.fillStyle = '#09121988';
+    g.shadowColor = '#040b11cf';
+    g.shadowBlur = 0.48 * scale;
+    g.shadowOffsetY = 0.24 * scale;
+    g.shadowOffsetX = 0.14 * scale;
+    g.beginPath();
+    for (const part of shadows) {
+      if (part.back !== flipped) continue;
+      g.save();
+      g.translate(...toScreen(part.x, part.y, cam, width, b.height * scale));
+      g.rotate(flipped ? part.angle : -part.angle);
+      const w = part.width * scale, h = part.depth * scale;
+      g.roundRect(-w / 2, -h / 2, w, h, Math.min(w, h) * 0.18);
+      g.restore();
+    }
+    g.fill();
     g.restore();
   }
 
@@ -856,6 +911,7 @@ export function createBoard2D(canvas, {
 
   return {
     setData,
+    paintFace,
     get fab() { return cam.fab; },
     get mask() { return cam.mask; },
     setFab(enabled, mask = cam.mask) {

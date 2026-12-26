@@ -227,6 +227,21 @@ non-obvious facts here in the same commit as the work.
   the side and offers Flip to net if the copper is on the other face.
   The mask colour, ENIG finish and printed legend
   are visual estimates and never enter the Gerber package.
+- **3D preview** uses a separate, local WebGL2 camera. It opens on the 2D
+  side, shares only the mask colour and follows the active inspection,
+  including proposals. New copper keeps the orbit and zoom. A new history
+  root or board size resets them. Explicit focus requests return to 2D.
+  The store can notify the 3D view before `board2d`
+  receives that inspection. Pass it explicitly to both Fab texture draws.
+  Fab mirrors the back already, so reverse U on the bottom face. Clip the
+  faces with texture alpha and model the contour and drill walls in mm.
+  A stale PCB keeps the component types from the revision that produced it
+  (e.g. USB-C after a swap to USB-A). Derive asymmetric origins from a
+  numbered land because compilation may clamp or place the part.
+  Bodies, legend and 1.6 mm FR-4 are estimates. Some DSN pads have no
+  drill diameter. Keep all of this out of fabrication files and MCP previews.
+  Download view PNG reads the retained opaque WebGL frame. The project E2E
+  suite also accepts `--3d`, `--3d-live` and `--3d-mirror` for focused checks.
 - **PCB ruler** measures in board mm with positive Y up. Compare all visible
   pad and via centres within 12 CSS pixels together. The normal hit test
   prioritises DRC and vias, so it can choose a more distant point. Keep taps

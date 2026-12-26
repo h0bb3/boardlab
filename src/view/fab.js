@@ -111,7 +111,7 @@ export function silkFootprints(inspect) {
       box[3] = Math.max(box[3], top);
     }
     const pin1 = lands.length > 2 && lands.find(p => p.pin_name === '1');
-    return { ref: c.ref_des, back, pads, box, pin1, chip: lands.length === 2 && lands.every(p => p.is_smd) };
+    return { ref: c.ref_des, back, pads, lands, box, pin1, chip: lands.length === 2 && lands.every(p => p.is_smd) };
   });
 }
 
@@ -166,14 +166,16 @@ export function drawSilkscreen(g, parts, cam, project, bounds, ink, highlight, s
     const dy = font / (2 * scale);
     // Prefer the empty centre of a DIP or axial part. Move a small
     // component's reference outside the silk line and clear of the edge.
-    const gap = 0.55;
-    const positions = [[cx, cy], [cx, top + gap + dy], [cx, bottom - gap - dy],
-      [right + gap + dx, cy], [left - gap - dx, cy]];
+    const gap = cam.assembled ? 0.8 : 0.55;
+    const above = [cx, top + gap + dy], below = [cx, bottom - gap - dy];
+    // In the default 3D view the body hides the centre and the far edge.
+    const positions = cam.assembled ? [below, [right + gap + dx, cy], [left - gap - dx, cy], above]
+      : [[cx, cy], above, below, [right + gap + dx, cy], [left - gap - dx, cy]];
     const position = positions.find(([x, y]) =>
       x - dx >= bounds.min_x && x + dx <= bounds.max_x && y - dy >= bounds.min_y && y + dy <= bounds.max_y &&
       !pads.some(([l, b, r, t]) => x + dx > l && x - dx < r && y + dy > b && y - dy < t));
     if (position) {
-      const centre = pads.length && position === positions[0];
+      const centre = !cam.assembled && pads.length && position === positions[0];
       g.fillText(text, ...project(...position), centre ? width + 2 * margin - 2 * line : textWidth);
     }
   }

@@ -53,6 +53,14 @@ and RS-274X Gerber + Excellon drill export.
   The gold finish and silkscreen are simulated from the pads and component
   references. They do not change the Gerber files or specify a finish for
   the manufacturer. Choose **Fab** again to restore your CAD layers.
+- **Rotate the assembled board** — Choose **PCB → 3D** in a browser with
+  WebGL2. Drag to turn and tilt the board. Scroll or pinch to zoom. **Flip**
+  (F) turns it over. Double-click or press **Fit** for the starting angle.
+  **Mask** shares its colour with **Fab**. Press **3D** again or **Esc** to
+  return to your 2D inspection. The preview assumes 1.6 mm FR-4 and estimates
+  the component bodies from the schematic and pad layout. Imported boards
+  may have limited drill or placement information. Use the original CAD
+  models for mechanical checks.
 - **Measure on the PCB** — Choose **Measure** and tap two points. A diamond
   marks a snap to the centre of a visible pad or via. The ruler shows the
   distance in mm and signed offsets in board coordinates. Positive Δx points
@@ -61,8 +69,9 @@ and RS-274X Gerber + Excellon drill export.
   **Esc** to remove the ruler. Measurements stay out of project history.
 - **Save a view as PNG** — Choose **Blocks**, **Schematic** or **PCB**, then
   open **Export** and select **Download view PNG**. The image keeps the current
-  side, zoom, theme, Fab colours, highlights, visible layers and ruler. You can save a PCB preview
-  before applying it. Use **Fit** first to include the whole design.
+  side, zoom and theme. It includes the viewing angle and assembly in 3D,
+  or highlights, visible layers and the ruler in 2D. You can save a PCB
+  preview before applying it. Use **Fit** first to include the whole design.
 - **Gerber ZIP:** After **Generate Gerbers & Excellon drill** in Export,
   **Download Gerber ZIP** packs the Gerber and drill files in one archive to
   upload to a PCB manufacturer.

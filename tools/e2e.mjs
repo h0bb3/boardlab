@@ -12,6 +12,7 @@
 //       -> Fabrication warnings on the approved board, including copper zones and pending proposals
 //       -> Save the schematic project, open it in a new tab and continue
 //       -> Flip the PCB, select a mirrored pad, measure and download the visible canvas as a PNG
+//       -> 3D assembly preview of Zigbee and imported KiCad, mouse/touch, masks, Flip and PNG
 //       -> Fab preview on both faces, five solder masks and a pixel-identical PNG
 //       -> Read-only revision history in Export, including redo branches and pending proposals
 //   - Manual routing over MCP: track, via, layer change, move, remove, apply + undo/redo
@@ -208,7 +209,9 @@ async function launchChrome(chromeBin, userDataDir) {
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-background-networking',
-    '--disable-gpu',
+    // Exercise WebGL2 on CI hosts without a GPU. Keep the 2D paths on the CPU.
+    '--use-angle=swiftshader',
+    '--disable-accelerated-2d-canvas',
     '--host-resolver-rules=MAP e2e.github.io 127.0.0.1',
     '--window-size=1440,900',
     'about:blank',
@@ -2073,7 +2076,7 @@ async function checkRuler(cdp, sessionId, shotDir, mobile) {
   const plain = await bitmap();
   const { fits, a, b, via, centre } = await js(`(() => {
     const bar = document.querySelector('.top-bar'), box = bar.getBoundingClientRect();
-    const fits = bar.scrollWidth <= bar.clientWidth && [...bar.querySelectorAll('button')].every(button => {
+    const fits = bar.scrollWidth <= bar.clientWidth && bar.clientHeight < 90 && [...bar.querySelectorAll('button')].every(button => {
       const r = button.getBoundingClientRect();
       return r.width > 0 && r.left >= box.left && r.right <= box.right &&
         document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === button;
@@ -2218,8 +2221,125 @@ async function checkFabPreview(cdp, sessionId, shotDir, mobile, download) {
   console.log(`  ${device} Fab: five masks, top SMD, mirrored through hole and bottom PNG passed`);
 }
 
+/** Exercise the actual GL bitmap, pointer handlers, animated flip and file download. */
+async function check3D(cdp, sessionId, shotDir, mobile, download, design) {
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const press = id => (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, `document.getElementById('${id}')`);
+  const canvas = "document.getElementById('board-3d-canvas')";
+  const shot = name => cdp.shot(sessionId, shotDir, `${mobile ? 'mobile' : 'desktop'}-3d-${design}-${name}.png`);
+  const state = () => js('([boardlab.state().cursor, boardlab.state().history.map(r => r.label), boardlab.state().view, boardlab.state().proposal?.sha256])');
+  const preview = async () => (await cdp.run(sessionId, 'preview_board', { width: 480, height: 320 })).png;
+  const before = await state(), mcp = await preview();
+  const cad = await js("document.getElementById('board-canvas').toDataURL()");
+  assert.ok(await js("document.querySelector('.top-bar').clientHeight < 90"), 'PCB toolbar needs at most two rows');
+  await press('pcb-3d-btn');
+  await cdp.waitFor(sessionId, "document.getElementById('toast').hidden");
+  await shot('top');
+  assert.ok(await js(`${canvas}.checkVisibility() && document.getElementById('board-canvas').hidden`),
+    await js("document.getElementById('toast').textContent"));
+  const controls = await js(`(() => {
+    const bar = document.querySelector('.top-bar'), box = bar.getBoundingClientRect();
+    const nodes = [...bar.querySelectorAll('button,select')].filter(el => el.checkVisibility());
+    return {
+      fits: bar.scrollWidth <= bar.clientWidth && nodes.every(el => {
+        const r = el.getBoundingClientRect();
+        return r.left >= box.left && r.right <= box.right && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      }),
+      rows: new Set(nodes.map(el => Math.round(el.getBoundingClientRect().y))).size,
+      tools: nodes.some(el => el.dataset.layer || el.id === 'measure-btn'),
+      mask: document.getElementById('mask-select').checkVisibility(),
+      pressed: document.getElementById('pcb-3d-btn').ariaPressed,
+    };
+  })()`);
+  assert.ok(controls.fits && controls.rows <= 2 && !controls.tools && controls.mask && controls.pressed === 'true',
+    JSON.stringify(controls));
+  // Sample an independent copy. A blank background or a clear after compositing must fail.
+  const sample = () => js(`(() => {
+    const g = new OffscreenCanvas(200, 150).getContext('2d');
+    g.drawImage(${canvas}, 0, 0, 200, 150);
+    const data = g.getImageData(0, 0, 200, 150).data;
+    let red = 0, green = 0, hash = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] > data[i+1] + 58 && data[i] > data[i+2] + 45) red++;
+      if (data[i+1] > data[i] + 40 && data[i+1] > data[i+2] + 12) green++;
+      hash = Math.imul(hash, 31) + data[i+1];
+    }
+    return { green, red, hash, error: ${canvas}.getContext('webgl2').getError() };
+  })()`);
+  const mask = colour => js(`(() => {
+    const el = document.getElementById('mask-select');
+    el.value = '${colour}'; el.dispatchEvent(new Event('change'));
+  })()`);
+  await mask('green');
+  const top = await sample();
+  assert.ok(top.green > 1200 && !top.error, JSON.stringify(top));
+  const centre = await cdp.centre(sessionId, canvas);
+  const moved = { x: centre.x + 36, y: centre.y - 18 };
+  const touch = (type, ...touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints }, sessionId);
+  const mouse = (type, point, clickCount = 1) => cdp.send('Input.dispatchMouseEvent',
+    { type, ...point, button: 'left', clickCount }, sessionId);
+  if (mobile) {
+    await touch('touchStart', centre);
+    await touch('touchMove', moved);
+    await touch('touchEnd');
+  } else {
+    await mouse('mousePressed', centre);
+    await mouse('mouseMoved', moved);
+    await mouse('mouseReleased', moved);
+  }
+  const orbit = await sample();
+  assert.notEqual(orbit.hash, top.hash, 'Dragging orbits the board');
+  if (mobile) {
+    const point = dx => ({ x: centre.x + dx, y: centre.y });
+    await touch('touchStart', point(-50), point(50));
+    await touch('touchMove', point(-60), point(60));
+    await touch('touchEnd');
+  } else {
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...centre, deltaX: 0, deltaY: -120 }, sessionId);
+    await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))');
+  }
+  assert.ok((await sample()).green > orbit.green * 1.1, 'Wheel or pinch enlarges the PCB');
+  if (mobile) await press('fit-btn');
+  else {
+    await mouse('mousePressed', centre, 2);
+    await mouse('mouseReleased', centre, 2);
+  }
+  assert.deepEqual(await sample(), top, 'Fit restores the angle and zoom');
+  const colours = new Set([top.hash]);
+  if (!mobile && design === 'zigbee-dongle') {
+    for (const colour of ['white', 'black', 'blue']) {
+      await mask(colour);
+      colours.add((await sample()).hash);
+    }
+    assert.equal(colours.size, 4);
+  }
+  await mask('red');
+  const red = await sample();
+  assert.ok(red.red > 1200 && red.green < top.green / 3 && !red.error, JSON.stringify(red));
+  await press('flip-btn');
+  await cdp.waitFor(sessionId, "document.getElementById('board-caption').innerText.includes('Bottom view')");
+  await sleep(500);
+  const back = await sample();
+  assert.ok(back.red > 1200 && !back.error && back.hash !== red.hash, JSON.stringify(back));
+  await shot('bottom');
+  assert.ok(mcp === await preview(), 'MCP previews must stay in top-down CAD');
+  await download('pcb', design === 'zigbee-dongle' ? 'PCB preview · 3D' : 'PCB · 3D', design, '3d');
+  assert.deepEqual(await state(), before);
+  if (design === 'zigbee-dongle' && !mobile) {
+    await cdp.run(sessionId, 'discard_proposal', { sha256: before[3] });
+    assert.ok(await js(`${canvas}.checkVisibility() && document.getElementById('board-caption').innerText.includes('Bottom view')`));
+    assert.notEqual((await sample()).hash, back.hash, 'Discard redraws the approved PCB');
+    await cdp.run(sessionId, 'set_view', { highlight_net: 'VBUS' });
+    assert.ok(await js(`${canvas}.hidden && document.getElementById('board-canvas').checkVisibility()`), 'Focus returns to 2D');
+  } else {
+    await press('pcb-3d-btn');
+    assert.ok(cad === await js("document.getElementById('board-canvas').toDataURL()"), '3D must leave the 2D camera intact');
+  }
+  console.log(`  ${mobile ? 'mobile' : 'desktop'} 3D: ${design} orbit, zoom, reset, masks, flip, opaque PNG and MCP passed`);
+}
+
 /** Decode the actual download and compare it with the displayed canvas, including high-DPI pixels. */
-async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir) {
+async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir, only3d = false) {
   const device = mobile ? 'mobile' : 'desktop';
   const js = expr => cdp.evalJs(sessionId, expr);
   const run = (name, args) => cdp.run(sessionId, name, args);
@@ -2227,7 +2347,8 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir) {
   const download = async (mode, label, design = 'zigbee-dongle', view = 'cad') => {
     const downloadPath = path.join(profileDir, `views-${device}`, view);
     await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
-    assert.equal(await js("document.getElementById('measure-btn').checkVisibility()"), mode === 'pcb');
+    assert.equal(await js("document.getElementById('measure-btn').checkVisibility()"), mode === 'pcb' && view !== '3d');
+    assert.equal(await js("document.getElementById('pcb-3d-btn').checkVisibility()"), mode === 'pcb');
     assert.equal(await js("document.getElementById('flip-btn').checkVisibility()"), mode === 'pcb');
     assert.equal(await js("document.getElementById('fab-btn').checkVisibility()"), mode === 'pcb');
     const filename = `${design}-${mode}.png`;
@@ -2253,7 +2374,9 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir) {
       ctx.drawImage(img, 0, 0);
       const pixels = ctx.getImageData(0, 0, width, height).data;
       const el = ${canvas};
-      const live = el.getContext('2d').getImageData(0, 0, width, height).data;
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(el, 0, 0);
+      const live = ctx.getImageData(0, 0, width, height).data;
       return {
         size: width === el.width && height === el.height,
         same: pixels.every((v, i) => v === live[i]),
@@ -2263,27 +2386,36 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir) {
     })()`);
     assert.deepEqual(result, { size: true, same: true, opaque: true, drawn: true }, filename);
     assert.ok(before === await js(`${canvas}.toDataURL()`), 'Download must preserve the view');
-    await cdp.shot(sessionId, shotDir, `${device}-png-${design}-${mode}${view === 'fab' ? '-fab' : ''}.png`);
+    await cdp.shot(sessionId, shotDir, `${device}-png-${design}-${mode}${view === 'cad' ? '' : '-' + view}.png`);
   };
 
   await js(`document.querySelector('[data-tab="export"]').click()`);
   try {
     await run('load_project');
-    await download('blocks', 'Blocks');
-    await run('set_view', { mode: 'pcb' });
-    assert.equal(await js(`${button}.disabled`), true, 'No PCB has been compiled');
-    await run('set_view', { mode: 'schematic', highlight_net: 'UART_HOST_TX' });
-    await js("document.getElementById('theme-btn').click(); document.getElementById('zoom-in-btn').click()");
-    await download('schematic', 'Schematic');
-    await run('compile_to_pcb');
-    await run('route_board', { engine: 'wasm', apply: false });
-    await run('set_view', { back: false, fit: true });
-    await checkRuler(cdp, sessionId, shotDir, mobile);
-    await download('pcb', 'PCB preview');
-    await js("document.getElementById('measure-btn').click(); document.getElementById('flip-btn').click()");
-    await checkFabPreview(cdp, sessionId, shotDir, mobile, download);
-    assert.equal(await js('boardlab.state().proposal?.baseRevision'), 2);
-    await js("document.getElementById('theme-btn').click()");
+    if (only3d) {
+      await run('compile_to_pcb');
+      await run('route_board', { engine: 'wasm', apply: false });
+    } else {
+      await download('blocks', 'Blocks');
+      await run('set_view', { mode: 'pcb' });
+      assert.equal(await js(`${button}.disabled`), true, 'No PCB has been compiled');
+      await run('set_view', { mode: 'schematic', highlight_net: 'UART_HOST_TX' });
+      await js("document.getElementById('theme-btn').click(); document.getElementById('zoom-in-btn').click()");
+      await download('schematic', 'Schematic');
+      await run('compile_to_pcb');
+      await run('route_board', { engine: 'wasm', apply: false });
+      await run('set_view', { back: false, fit: true });
+      await checkRuler(cdp, sessionId, shotDir, mobile);
+      await download('pcb', 'PCB preview');
+      await js("document.getElementById('measure-btn').click(); document.getElementById('flip-btn').click()");
+      await checkFabPreview(cdp, sessionId, shotDir, mobile, download);
+      assert.equal(await js('boardlab.state().proposal?.baseRevision'), 2);
+      await js("document.getElementById('theme-btn').click()");
+    }
+    await check3D(cdp, sessionId, shotDir, mobile, download, 'zigbee-dongle');
+    await run('load_board', { demo: 'ecc83' });
+    await check3D(cdp, sessionId, shotDir, mobile, download, 'ecc83');
+    if (only3d) return;
     await run('load_board', { demo: 'sonde_xilinx-dsn' });
     await download('pcb', 'PCB', 'sonde_xilinx');
   } finally {
@@ -3043,7 +3175,7 @@ async function checkWorkspaceLayout(cdp, sessionId, shotDir) {
         const r = el.getBoundingClientRect();
         return r.left >= box.left && r.right <= box.right && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
       });
-      return buttonsFit && bar.scrollWidth <= bar.clientWidth && caption.getBoundingClientRect().top >= box.bottom &&
+      return buttonsFit && bar.scrollWidth <= bar.clientWidth && bar.clientHeight < 90 && caption.getBoundingClientRect().top >= box.bottom &&
         caption.scrollWidth <= caption.clientWidth && caption.innerText.includes('Bottom view') && caption.innerText.includes('52.0 × 24.0 mm');
     })()`);
     assert.ok(toolbar, `Fab controls and bottom dimensions at ${w}px`);
@@ -3128,6 +3260,26 @@ async function main() {
     await cdp.send('Page.enable', {}, sessionId);
     await cdp.send('Runtime.enable', {}, sessionId);
     await cdp.send('Log.enable', {}, sessionId);
+
+    // Also run just the standalone 3D checks against either published page.
+    const site = process.argv[2];
+    if (['--3d', '--3d-live', '--3d-mirror'].includes(site)) {
+      const url = site === '--3d-live' ? 'https://boardlab.vibedit.app/' :
+        site === '--3d-mirror' ? 'https://h0bb3.github.io/boardlab/' : baseUrl + '/';
+      console.log('Checking 3D on', url);
+      for (const mobile of [true, false]) {
+        await cdp.send('Emulation.setDeviceMetricsOverride', {
+          width: mobile ? 390 : 1440, height: mobile ? 844 : 900, deviceScaleFactor: mobile ? 2 : 1, mobile,
+        }, sessionId);
+        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: 2 }, sessionId);
+        await cdp.send('Page.navigate', { url }, sessionId);
+        await cdp.waitFor(sessionId, 'window.boardlab?.state().history[0]?.project');
+        await checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir, true);
+      }
+      assert.deepEqual(cdp.errors, []);
+      console.log('3D checks passed without console or page errors');
+      return;
+    }
 
     // =========================================================================
     // 1. Desktop (1440x900) — Full Step 2 Zigbee Dongle Workflow

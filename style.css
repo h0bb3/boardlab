@@ -237,6 +237,7 @@ code {
 }
 
 #board-canvas,
+#board-3d-canvas,
 #schematic-canvas {
   display: block;
   width: 100%;
@@ -246,6 +247,7 @@ code {
 }
 
 #board-canvas:active,
+#board-3d-canvas:active,
 #schematic-canvas:active {
   cursor: grabbing;
 }
@@ -316,6 +318,7 @@ code {
 /* Let the toolbar wrap in normal flow, with the banners directly below. */
 @media (min-width: 861px) {
   #board-canvas,
+  #board-3d-canvas,
   #schematic-canvas {
     position: absolute;
     inset: 0;
@@ -1967,6 +1970,7 @@ code {
   }
 
   #board-canvas,
+  #board-3d-canvas,
   #schematic-canvas {
     position: static;
     flex: 1;
@@ -2193,7 +2197,7 @@ code {
 }
 
 @media (max-width: 860px) and (height > 500px) {
-  .view-overlay.top-bar:has(#mark-chips:not([hidden])) {
+  .view-overlay.top-bar:has(#pcb-3d-btn:not([hidden])) {
     flex-wrap: wrap;
     row-gap: 4px;
   }
@@ -2217,20 +2221,29 @@ code {
 }
 
 @media (max-width: 1024px) and (height > 500px) {
-  .top-bar:has(#mark-chips:not([hidden])) .chip {
+  .top-bar:has(#pcb-3d-btn:not([hidden])) .chip {
     padding-inline: 4px;
   }
 }
 
-/* Keep Fab, Flip and zoom on the layer row at phone widths. */
+/* Keep Fab, 3D, Flip and zoom on the layer row at phone widths. */
 @media (max-width: 425px) and (height > 500px) {
-  .top-bar:has(#mark-chips:not([hidden])) .chip-group {
+  .top-bar:has(#pcb-3d-btn:not([hidden])) .chip-group {
     gap: 2px;
   }
 
-  .top-bar:has(#mark-chips:not([hidden])) .chip {
+  .top-bar:has(#pcb-3d-btn:not([hidden])) .chip {
     padding-inline: 3px;
     gap: 2px;
+  }
+
+  .top-bar #pcb-layer-chips .chip[data-layer] {
+    padding-inline: 2px;
+  }
+
+  #pcb-layer-chips .dot {
+    width: 5px;
+    height: 5px;
   }
 }
 
