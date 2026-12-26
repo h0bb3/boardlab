@@ -9,11 +9,11 @@ const vertex = `#version 300 es
 layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
 layout(location=2) in vec4 finish;
+layout(location=3) in float compState;
 uniform mat3 rotation;
 uniform vec2 size, scale, offset;
 uniform float distanceMM, face;
 uniform int pass;
-uniform ivec2 selected;
 out vec3 n, eye;
 out vec4 material;
 out vec2 uv;
@@ -28,8 +28,14 @@ void main() {
   vec3 p = position;
   n = rotation * normal;
   material = finish;
-  if (pass == 3 && gl_VertexID >= selected.x && gl_VertexID < selected.y) {
-    material = vec4(mix(finish.rgb, vec3(0.08, 0.95, 1.0), 0.82), 0.18);
+  if (pass == 3) {
+    if (compState > 2.5) {
+      material = vec4(mix(finish.rgb, vec3(0.14, 0.96, 0.84), 0.80), 0.16);
+    } else if (compState > 1.5) {
+      material = vec4(mix(finish.rgb * 0.58, vec3(0.20, 0.76, 0.48), 0.62), 0.08);
+    } else if (compState > 0.5) {
+      material = vec4(mix(finish.rgb, vec3(0.08, 0.95, 1.0), 0.82), 0.18);
+    }
   }
   if (pass != 3) {
     if (pass == 1) corner *= 1.35;
@@ -121,17 +127,21 @@ function createRenderer(canvas) {
   const uniform = name => gl.getUniformLocation(program, name);
   const pass = uniform('pass'), face = uniform('face'), matrix = uniform('rotation');
   const scale = uniform('scale'), offset = uniform('offset'), dark = uniform('dark');
-  const selected = uniform('selected');
   const buffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
   for (const [loc, length, start] of [[0, 3, 0], [1, 3, 3], [2, 4, 6]]) {
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, length, gl.FLOAT, false, 40, start * 4);
   }
+  const stateBuffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, stateBuffer);
+  gl.enableVertexAttribArray(3);
+  gl.vertexAttribPointer(3, 1, gl.UNSIGNED_BYTE, false, 0, 0);
   const textures = [gl.createTexture(), gl.createTexture()];
   const maxSize = Math.min(3072, gl.getParameter(gl.MAX_TEXTURE_SIZE));
   const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
-  let count;
+  let count = 0;
+  let states = new Uint8Array(4);
   function upload(board, mesh, mask, paintFace) {
     const { width, height } = board.bounds_mm;
     const density = Math.min(maxSize / Math.max(width, height), Math.sqrt(5000000 / (width * height)));
@@ -141,8 +151,12 @@ function createRenderer(canvas) {
     const g = img.getContext('2d');
     gl.uniform2f(uniform('size'), width, height);
     gl.uniform1f(uniform('distanceMM'), cameraDistance(width, height));
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, mesh.vertices, gl.STATIC_DRAW);
     count = mesh.vertices.length / 10;
+    states = new Uint8Array(Math.max(4, count));
+    gl.bindBuffer(gl.ARRAY_BUFFER, stateBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, states, gl.DYNAMIC_DRAW);
     for (const [i, texture] of textures.entries()) {
       g.clearRect(0, 0, img.width, img.height);
       paintFace(g, board, mask, i === 1, mesh);
@@ -157,12 +171,26 @@ function createRenderer(canvas) {
     if (gl.getError() !== gl.NO_ERROR) throw new Error('Could not upload the PCB');
   }
 
-  function draw({ rotation, size, shift }, component) {
+  function setStates(mesh, selectedRef, assemble) {
+    states.fill(0);
+    const hl = assemble?.active && assemble.highlightRefs?.size ? assemble.highlightRefs : null;
+    const placed = assemble?.active && assemble.placedRefs?.size ? assemble.placedRefs : null;
+    for (const comp of mesh.components) {
+      const ref = comp.placement.ref;
+      const isHl = ref === selectedRef || Boolean(hl?.has(ref));
+      const isPl = Boolean(placed?.has(ref));
+      const code = isHl && isPl ? 3 : isPl ? 2 : isHl ? 1 : 0;
+      if (code) states.fill(code, comp.start, comp.end);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, stateBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, states, gl.DYNAMIC_DRAW);
+  }
+
+  function draw({ rotation, size, shift }) {
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.uniformMatrix3fv(matrix, false, rotation);
     gl.uniform2fv(scale, size);
     gl.uniform2fv(offset, shift);
-    gl.uniform2i(selected, component?.start ?? 0, component?.end ?? 0);
     gl.uniform1i(dark, isDark());
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.disable(gl.DEPTH_TEST);
@@ -187,10 +215,11 @@ function createRenderer(canvas) {
 
   function dispose() {
     gl.deleteBuffer(buffer);
+    gl.deleteBuffer(stateBuffer);
     for (const texture of textures) gl.deleteTexture(texture);
     gl.deleteProgram(program);
   }
-  return { upload, draw, dispose };
+  return { upload, setStates, draw, dispose };
 }
 
 // Column-major Y flip, then turn on the table and tilt about screen X.
@@ -298,8 +327,10 @@ function framing(vertices, { width, height }, flipped) {
 export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSelect, onUnavailable }) {
   let renderer, project, inspect, mesh, mask, frame, camera, selected;
   let turn, tilt, flipAngle, target, animation;
+  let flipTargetSide = null;
   let zoom = 1;
   let lastLayout = '';
+  let lastStateKey = '';
   let bottom = false;
 
   function draw() {
@@ -317,7 +348,7 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
       width: rect.width, height: rect.height,
       distance: cameraDistance(inspect.bounds_mm.width, inspect.bounds_mm.height),
     };
-    renderer.draw(camera, selected);
+    renderer.draw(camera);
     if (bottom !== (rotation[8] < 0)) {
       bottom = !bottom;
       onSide(bottom);
@@ -339,6 +370,7 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
 
   function reset(flipped) {
     cancelAnimationFrame(animation);
+    flipTargetSide = null;
     target = flipAngle = flipped ? Math.PI : 0;
     turn = defaultTurn;
     tilt = defaultTilt;
@@ -354,6 +386,8 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
   function flip() {
     cancelAnimationFrame(animation);
     const start = performance.now(), from = flipAngle;
+    const nextSide = flipTargetSide !== null ? !flipTargetSide : !bottom;
+    flipTargetSide = nextSide;
     target = target ? 0 : Math.PI;
     const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 460;
     function tick(now) {
@@ -361,8 +395,16 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
       flipAngle = from + (target - from) * t * t * (3 - 2 * t);
       draw();
       if (t < 1) animation = requestAnimationFrame(tick);
+      else flipTargetSide = null;
     }
     tick(start);
+  }
+
+  function setSide(back) {
+    if (!renderer) return;
+    const want = Boolean(back);
+    const showingBack = flipTargetSide !== null ? flipTargetSide : bottom;
+    if (showingBack !== want) flip();
   }
 
   function zoomBy(factor) {
@@ -407,17 +449,19 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
 
   function close() {
     cancelAnimationFrame(animation);
+    flipTargetSide = null;
     if (!renderer) return;
     renderer.dispose();
     clearHover();
     renderer = project = inspect = mesh = camera = selected = null;
+    lastStateKey = '';
     canvas.width = canvas.height = 1;
   }
   canvas.addEventListener('webglcontextlost', e => {
     e.preventDefault();
     if (renderer) onUnavailable();
   });
-  function show(board, { root, symbols, boardBytes, selectedRef, colour, flipped }) {
+  function show(board, { root, symbols, boardBytes, selectedRef, colour, flipped, assemble }) {
     try {
       renderer ??= createRenderer(canvas);
       const changed = inspect !== board;
@@ -436,9 +480,18 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
       if (repaint) {
         mask = colour;
         renderer.upload(board, mesh, mask, paintFace);
+        lastStateKey = '';
       }
       const hit = selectedRef ? mesh.components.find(c => c.placement.ref === selectedRef) : null;
-      const redraw = repaint || hit !== selected;
+      const hlKey = assemble?.active && assemble.highlightRefs?.size ? [...assemble.highlightRefs].sort().join(',') : '';
+      const plKey = assemble?.active && assemble.placedRefs?.size ? [...assemble.placedRefs].sort().join(',') : '';
+      const stateKey = `${selectedRef || ''}|${hlKey}|${plKey}`;
+      const stateChanged = stateKey !== lastStateKey;
+      if (stateChanged) {
+        lastStateKey = stateKey;
+        renderer.setStates(mesh, selectedRef, assemble);
+      }
+      const redraw = repaint || stateChanged || hit !== selected;
       selected = hit;
       resize(redraw);
     } catch (error) {
@@ -446,5 +499,5 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
       onUnavailable();
     }
   }
-  return { show, close, fit, zoomBy, flip, draw, get flipped() { return bottom; } };
+  return { show, close, fit, zoomBy, flip, setSide, draw, get flipped() { return bottom; } };
 }

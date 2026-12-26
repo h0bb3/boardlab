@@ -13,6 +13,19 @@ import {
   fmtMm, fmtOpenConnections, fmtVias, issueSeverity,
 } from './doc/explain.js';
 import { mergeCopper } from './doc/copper.js';
+import {
+  assembleBoard,
+  assembleProgress,
+  boardChecklistKey,
+  createAssembleStore,
+  filterAssembleGroups,
+  groupStatus,
+  paddedGroupBounds,
+  placedRefSet,
+  refPlaceKey,
+  toggleGroupPlaced,
+  toggleRefPlaced,
+} from './doc/assemble.js';
 import { cplCsv } from './doc/cpl.js';
 import { searchNets, summarizeNets } from './doc/nets.js';
 import { fileSlug, MAX_PROJECT_FILE_BYTES } from './doc/project-file.js';
@@ -32,6 +45,7 @@ import { createSchematic2D, symbolSelection } from './view/schematic2d.js';
 const $ = (id) => document.getElementById(id);
 const quantityButtons = document.querySelectorAll('.qty-group [data-qty]');
 const drcFilters = document.querySelectorAll('[data-drc-filter]');
+const assembleSideButtons = document.querySelectorAll('[data-assemble-side]');
 const bomSearch = $('bom-search-input');
 const partSearch = $('part-search-input');
 const partCategory = $('part-cat-select');
@@ -52,7 +66,21 @@ const params = new URLSearchParams(location.search);
 const isTestMode = params.has('test');
 const store = createStore();
 const routerClient = createRouterClient();
+const EMPTY_SYMBOLS = Object.freeze([]);
+const assembleStore = createAssembleStore({ keySuffix: isTestMode ? '.test' : '' });
 let activeTab = 'designer';
+let partsSubView = 'bom'; // 'bom' | 'assemble' (for schematic projects with a compiled PCB)
+let assembleSideFilter = 'All';
+let assembleBoardKey = '';
+let assembleProjectRoot;
+let assembleSelectedGroupId = '';
+let assembleGroupsCache = [];
+let assemblePlacementsRef = null;
+let assembleAmbiguousRefs = [];
+let assembleInspectRef = null;
+let assembleSymbolsRef = null;
+let assembleBytesRef = null;
+let assembleListSignature = '';
 let bomLines = [];
 let renderedBom = '';
 let renderedRevisions = '';
@@ -109,6 +137,7 @@ const board2d = createBoard2D($('board-canvas'), {
     }
   },
   onSelect(hit) {
+    assembleSelectedGroupId = '';
     store.setSelection(hit, {
       highlight_net: hit?.net || '',
       highlight_component: '',
@@ -129,6 +158,7 @@ const board2d = createBoard2D($('board-canvas'), {
 
 let in3d = false;
 function select3D(part) {
+  assembleSelectedGroupId = '';
   const project = store.currentProject();
   // A previous PCB can have a different component at the same reference.
   const sym = part && !project?.stale?.pcb && project?.schematic.symbols.find(s => s.ref === part.ref);
@@ -688,6 +718,7 @@ function resetPanelScroll(tab) {
 }
 
 function switchTab(tab) {
+  const prevTab = activeTab;
   if (activeTab === 'designer' && tab !== 'designer') {
     const logEl = $('chat-log');
     if (logEl && logEl.clientHeight > 0) {
@@ -704,6 +735,7 @@ function switchTab(tab) {
   }
   if (pendingScrollResets.has(tab)) resetPanelScroll(tab);
   if (tab === 'route' && pendingNetReveal) revealHighlightedNet();
+  if (prevTab === 'parts' || tab === 'parts') renderAll();
   if (tab === 'designer') {
     const logEl = $('chat-log');
     if (logEl && logEl.clientHeight > 0) {
@@ -909,7 +941,253 @@ function locatePart(ref) {
   }
 }
 
-function renderPartsTab(proj, s, cost) {
+function isAssembleVisible(proj, act) {
+  return Boolean(act && (!proj || partsSubView === 'assemble'));
+}
+
+function isAssembleActive(proj, act) {
+  return activeTab === 'parts' && isAssembleVisible(proj, act);
+}
+
+function currentAssembleOverlay(proj, act) {
+  const active = isAssembleActive(proj, act);
+  const placements = assemblePlacementsRef;
+  if (!active || !assembleBoardKey) {
+    return {
+      active: false,
+      highlightRefs: new Set(),
+      highlightSide: '',
+      placedRefs: new Set(),
+      placedKeys: new Set(),
+      placements,
+      group: null,
+    };
+  }
+  const placedKeys = assembleStore.getPlaced(assembleBoardKey);
+  const placedRefs = placedRefSet(assembleGroupsCache, placedKeys);
+  const group = assembleGroupsCache.find((g) => g.id === assembleSelectedGroupId) || null;
+  return {
+    active: true,
+    highlightRefs: new Set(group?.refs || []),
+    highlightSide: group?.side || '',
+    placedRefs,
+    placedKeys,
+    placements,
+    group,
+  };
+}
+
+function selectAssembleGroup(groupId) {
+  const group = assembleGroupsCache.find((g) => g.id === groupId);
+  if (!group || assembleSelectedGroupId === groupId) {
+    assembleSelectedGroupId = '';
+    renderAll();
+    return;
+  }
+  assembleSelectedGroupId = group.id;
+  store.setSelection(null, {
+    mode: 'pcb',
+    highlight_net: '',
+    highlight_component: '',
+    focus_issue: '',
+  });
+  commands.syncCanvases();
+  const wantBack = group.side === 'Bottom';
+  if (in3d) {
+    board3d.setSide(wantBack);
+  } else {
+    if (board2d.flipped !== wantBack) board2d.flip();
+    const act = store.active('active');
+    const bounds = paddedGroupBounds(group.bounds_mm, act?.inspect?.bounds_mm);
+    if (bounds) board2d.focusBounds(bounds);
+  }
+  renderAll();
+}
+
+function appendBreakableText(el, text) {
+  const parts = String(text || '').split('_');
+  parts.forEach((part, idx) => {
+    if (idx > 0) {
+      el.append('_');
+      el.append(document.createElement('wbr'));
+    }
+    if (part) el.append(part);
+  });
+}
+
+function createAssembleGroupNode(group) {
+  const card = document.createElement('div');
+  card.className = 'assemble-group';
+  card.dataset.assembleGroupId = group.id;
+
+  const row = document.createElement('div');
+  row.className = 'assemble-group-row';
+
+  const chkWrap = document.createElement('label');
+  chkWrap.className = 'assemble-group-chk-wrap';
+  const chk = document.createElement('input');
+  chk.type = 'checkbox';
+  chk.className = 'assemble-group-chk';
+  chk.dataset.assembleGroupCheck = group.id;
+  chk.setAttribute('aria-label', `Mark ${group.refs.join(', ')} as placed`);
+  chkWrap.append(chk);
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'assemble-group-btn';
+  btn.dataset.assembleSelect = group.id;
+  btn.setAttribute('aria-pressed', 'false');
+
+  const head = document.createElement('div');
+  head.className = 'assemble-group-head';
+  const refsEl = document.createElement('span');
+  refsEl.className = 'assemble-group-refs mono';
+  refsEl.textContent = group.refs.join(', ');
+
+  const badges = document.createElement('span');
+  badges.className = 'assemble-group-badges';
+  const qtyEl = document.createElement('span');
+  qtyEl.className = 'assemble-qty';
+  const sideEl = document.createElement('span');
+  sideEl.className = `assemble-side${group.side === 'Bottom' ? ' bottom' : ''}`;
+  sideEl.textContent = group.side;
+  badges.append(qtyEl, sideEl);
+  head.append(refsEl, badges);
+
+  const meta = document.createElement('div');
+  meta.className = 'assemble-group-meta';
+  appendBreakableText(meta, group.lcsc ? `${group.label} · ${group.lcsc}` : group.label);
+
+  btn.append(head, meta);
+  row.append(chkWrap, btn);
+  card.append(row);
+
+  if (group.refs.length > 1) {
+    const refList = document.createElement('div');
+    refList.className = 'assemble-ref-list';
+    for (const ref of group.refs) {
+      const item = document.createElement('label');
+      item.className = 'assemble-ref-item mono';
+      item.dataset.assembleRefItem = ref;
+      const rChk = document.createElement('input');
+      rChk.type = 'checkbox';
+      rChk.dataset.assembleRefCheck = ref;
+      rChk.dataset.assembleRefGroup = group.id;
+      rChk.setAttribute('aria-label', `Mark ${ref} as placed`);
+      const rText = document.createElement('span');
+      rText.textContent = ref;
+      item.append(rChk, rText);
+      refList.append(item);
+    }
+    card.append(refList);
+  }
+
+  return card;
+}
+
+function renderAssemblePanel(proj, act, pcbStale) {
+  const modeBar = $('parts-mode-bar');
+  const section = $('assemble-section');
+  const showModeBar = Boolean(proj && act);
+  const showAssemble = isAssembleVisible(proj, act);
+
+  modeBar.hidden = !showModeBar;
+  section.hidden = !showAssemble;
+
+  const placedKeys = assembleBoardKey ? assembleStore.getPlaced(assembleBoardKey) : new Set();
+  const progress = assembleProgress(assembleGroupsCache, placedKeys);
+
+  if (showModeBar) {
+    $('parts-mode-bom').setAttribute('aria-pressed', String(partsSubView !== 'assemble'));
+    $('parts-mode-assemble').setAttribute('aria-pressed', String(partsSubView === 'assemble'));
+    $('assemble-tab-progress').textContent = `${progress.placed}/${progress.total}`;
+  }
+
+  if (!showAssemble) return;
+
+  $('assemble-stale-note').hidden = !pcbStale;
+  const dupNote = $('assemble-dup-note');
+  if (assembleAmbiguousRefs.length) {
+    dupNote.hidden = false;
+    dupNote.textContent = `Duplicate or ambiguous reference${assembleAmbiguousRefs.length === 1 ? '' : 's'} detected (${assembleAmbiguousRefs.join(', ')}). Verify counts against the PCB.`;
+  } else {
+    dupNote.hidden = true;
+  }
+  $('assemble-progress-text').textContent = `${progress.placed} / ${progress.total} placed (${progress.percent}%)`;
+  const bar = $('assemble-progress-bar');
+  bar.setAttribute('aria-valuenow', String(progress.percent));
+  $('assemble-progress-fill').style.width = `${progress.percent}%`;
+  $('assemble-reset-btn').disabled = progress.placed === 0;
+
+  $('assemble-storage-note').hidden = !assembleStore.memoryOnly;
+
+  const sideTotals = {
+    All: progress.total,
+    Top: progress.bySide.Top.total,
+    Bottom: progress.bySide.Bottom.total,
+  };
+  for (const btn of assembleSideButtons) {
+    const side = btn.dataset.assembleSide;
+    btn.setAttribute('aria-pressed', String(side === assembleSideFilter));
+    btn.querySelector('span').textContent = String(sideTotals[side] ?? 0);
+  }
+
+  const shown = filterAssembleGroups(assembleGroupsCache, assembleSideFilter);
+  $('assemble-group-count').textContent = `${shown.length} ${shown.length === 1 ? 'group' : 'groups'}`;
+
+  const list = $('assemble-group-list');
+  const sig = `${assembleBoardKey}|${assembleSideFilter}|${shown.map((g) => `${g.id}:${g.refs.join(',')}`).join(';')}`;
+  if (sig !== assembleListSignature) {
+    assembleListSignature = sig;
+    if (!shown.length) {
+      const msg = assembleGroupsCache.length
+        ? `No components on the ${assembleSideFilter} side.`
+        : 'No placed components found on this board.';
+      list.innerHTML = `<div class="section-card"><p class="hint" style="margin:0">${escapeHtml(msg)}</p></div>`;
+    } else {
+      list.replaceChildren(...shown.map(createAssembleGroupNode));
+    }
+  }
+
+  const byId = new Map(shown.map((g) => [g.id, g]));
+  for (const card of list.querySelectorAll('.assemble-group')) {
+    const group = byId.get(card.dataset.assembleGroupId);
+    if (!group) continue;
+    const st = groupStatus(group, placedKeys);
+    const active = group.id === assembleSelectedGroupId;
+    card.classList.toggle('is-done', st.state === 'done');
+    card.classList.toggle('is-partial', st.state === 'partial');
+    card.classList.toggle('is-active', active);
+
+    const chk = card.querySelector('.assemble-group-chk');
+    if (chk) {
+      chk.checked = st.state === 'done';
+      chk.indeterminate = st.state === 'partial';
+    }
+    const btn = card.querySelector('.assemble-group-btn');
+    if (btn) btn.setAttribute('aria-pressed', String(active));
+
+    const qty = card.querySelector('.assemble-qty');
+    if (qty) {
+      qty.textContent = st.state === 'done'
+        ? `✓ ${st.total}×`
+        : st.state === 'partial'
+          ? `${st.placed}/${st.total}`
+          : `${st.total}×`;
+    }
+
+    for (const item of card.querySelectorAll('.assemble-ref-item')) {
+      const ref = item.dataset.assembleRefItem;
+      const done = placedKeys.has(refPlaceKey(group, ref));
+      item.classList.toggle('is-placed', done);
+      const rChk = item.querySelector('input[type="checkbox"]');
+      if (rChk) rChk.checked = done;
+    }
+  }
+}
+
+function renderPartsTab(proj, s, cost, act, pcbStale) {
+  renderAssemblePanel(proj, act, pcbStale);
   // Keep the full estimate available for input events without rerunning the catalog or pricing.
   bomLines = cost?.bom_lines ?? [];
   renderBom();
@@ -921,7 +1199,8 @@ function renderPartsTab(proj, s, cost) {
     return;
   }
   emptyCard.hidden = true;
-  content.hidden = false;
+  content.hidden = Boolean(act && partsSubView === 'assemble');
+  if (content.hidden) return;
 
   // USB-C / USB-A live toggle
   const usbVal = proj.requirements?.usb_connector?.value || 'USB-C';
@@ -1291,6 +1570,40 @@ function renderAll() {
   const isPcbMode = s.viewMode === 'pcb';
   const was3d = !$('board-3d-canvas').hidden;
   if (!isPcbMode || !act) in3d = false;
+  const pcbStale = !!(cur && proj?.stale?.pcb);
+  const sourceProject = pcbStale ? s.history.find(r => r.board === rev.board && !r.project?.stale?.pcb)?.project : proj;
+  const sourceSymbols = sourceProject?.schematic?.symbols ?? EMPTY_SYMBOLS;
+
+  // Keep Assemble checklist data synchronized with the active PCB inspection.
+  if (assembleProjectRoot !== s.history[0]) {
+    assembleProjectRoot = s.history[0];
+    partsSubView = 'bom';
+    resetPanelScroll('parts');
+  }
+  const nextBoardKey = act ? boardChecklistKey({ project: sourceProject, filename: act.filename, inspect: act.inspect }) : '';
+  if (nextBoardKey !== assembleBoardKey) {
+    assembleBoardKey = nextBoardKey;
+    assembleSelectedGroupId = '';
+    assembleSideFilter = 'All';
+    assembleListSignature = '';
+  }
+  if (!act && partsSubView === 'assemble') partsSubView = 'bom';
+  if (act?.inspect !== assembleInspectRef || sourceSymbols !== assembleSymbolsRef || act?.boardBytes !== assembleBytesRef) {
+    assembleInspectRef = act?.inspect || null;
+    assembleSymbolsRef = sourceSymbols;
+    assembleBytesRef = act?.boardBytes || null;
+    const data = act?.inspect
+      ? assembleBoard(act.inspect, sourceSymbols, act.boardBytes)
+      : { groups: [], placementsMap: null, ambiguousRefs: [] };
+    assembleGroupsCache = data.groups;
+    assemblePlacementsRef = data.placementsMap;
+    assembleAmbiguousRefs = data.ambiguousRefs;
+    if (assembleSelectedGroupId && !assembleGroupsCache.some((g) => g.id === assembleSelectedGroupId)) {
+      assembleSelectedGroupId = '';
+    }
+  }
+  const asmOverlay = currentAssembleOverlay(proj, act);
+
   const flipped = in3d ? board3d.flipped : board2d.flipped;
   $('schematic-canvas').hidden = isPcbMode;
   $('board-canvas').hidden = !isPcbMode || in3d;
@@ -1305,7 +1618,8 @@ function renderAll() {
   $('mask-control').hidden = !isPcbMode || !(in3d || board2d.fab);
   $('mask-select').value = board2d.mask;
   $('flip-btn').hidden = !isPcbMode;
-  const flipHint = !in3d && isPcbMode && board2d.fab && act && fabFlipHint(act.inspect, s.view, board2d.flipped);
+  const wantFlipHint = !in3d && isPcbMode && act && (board2d.fab || (asmOverlay.active && asmOverlay.highlightRefs.size));
+  const flipHint = wantFlipHint && fabFlipHint(act.inspect, s.view, board2d.flipped, asmOverlay);
   $('flip-btn').textContent = flipHint || 'Flip';
   $('flip-btn').setAttribute('aria-pressed', String(flipped));
 
@@ -1341,7 +1655,6 @@ function renderAll() {
   });
 
   // An uncompiled project also has stale.pcb set, but has no previous board to inspect.
-  const pcbStale = !!(cur && proj?.stale?.pcb);
   const canCompile = !!proj?.erc?.passed;
   $('stale-banner').hidden = !pcbStale || !!s.proposal;
   if (pcbStale) {
@@ -1379,11 +1692,18 @@ function renderAll() {
       displayPcbText(part.package), part.side, `${x}, ${y} mm`, `${part.rotation_deg}°`,
     ].filter(Boolean).join(' · ');
   }
+  const asmGroupLabel = isPcbMode && asmOverlay.active && asmOverlay.group
+    ? (() => {
+        const st = groupStatus(asmOverlay.group, asmOverlay.placedKeys);
+        return `Assemble · ${asmOverlay.group.refs.join(', ')} · ${asmOverlay.group.label} (${st.placed}/${st.total} placed)`;
+      })()
+    : '';
   const pcbHint = board2d.tool === 'measure' ? 'Tap two points · Clear to reset'
     : board2d.tool === 'mark' ? 'Tap tracks and vias, or drag an area'
     : 'Tap a pad, trace, via, or DRC ring';
-  $('selection-label').textContent = in3d ? part?.label || 'Tap a part · Drag to rotate'
+  $('selection-label').textContent = in3d ? part?.label || asmGroupLabel || 'Tap a part · Drag to rotate'
     : s.selection ? s.selection.label
+    : asmGroupLabel ? asmGroupLabel
     : isPcbMode && act ? pcbHint
     : proj ? `${proj.meta.name} (${s.viewMode}) · tap any block, symbol, or ERC ring`
     : 'No project loaded';
@@ -1410,12 +1730,12 @@ function renderAll() {
 
   // On mobile the caption and banners take space. Size the bitmap after all of them
   // have switched, before a tool or PNG download can read the newly visible canvas.
+  board2d.setAssemble(asmOverlay);
   if (in3d) {
-    // When the retained board is stale, use the symbols that produced it.
-    const source = pcbStale ? s.history.find(r => r.board === rev.board && !r.project?.stale?.pcb)?.project : proj;
     board3d.show(act.inspect, {
-      root: s.history[0], symbols: source?.schematic.symbols, boardBytes: act.boardBytes,
+      root: s.history[0], symbols: sourceSymbols, boardBytes: act.boardBytes,
       selectedRef: part?.ref, colour: board2d.mask, flipped: board2d.flipped,
+      assemble: asmOverlay,
     });
     if (!in3d) return; // WebGL failed and onUnavailable has already restored 2D.
   } else {
@@ -1456,7 +1776,7 @@ function renderAll() {
   gBtn.disabled = s.busy || aiRunning;
 
   // Parts tab
-  renderPartsTab(proj, s, cost);
+  renderPartsTab(proj, s, cost, act, pcbStale);
 
   // Checks tab (ERC + DRC unified)
   const erc = proj?.erc || null;
@@ -1845,6 +2165,10 @@ document.addEventListener('keydown', (e) => {
   if (!dropOverlay.hidden) hideDropOverlay();
   else if (!$('modal-backdrop').hidden) closeModal();
   else if (isWorkspaceBlocked() || e.target.isContentEditable || e.target.closest('input, textarea, select')) return;
+  else if (assembleSelectedGroupId && isAssembleActive(store.currentProject(), store.active('active'))) {
+    assembleSelectedGroupId = '';
+    renderAll();
+  }
   else if (in3d && store.state.selection?.side) select3D(null);
   else if (in3d) $('pcb-3d-btn').click();
   else if (store.state.viewMode === 'pcb' && board2d.tool === 'measure') board2d.clearMeasure();
@@ -2116,6 +2440,60 @@ $('chat-form').addEventListener('submit', (e) => {
 });
 
 // Step 2 Parts & Requirements controls
+$('parts-mode-bom').addEventListener('click', () => {
+  if (partsSubView === 'bom') return;
+  partsSubView = 'bom';
+  renderAll();
+});
+$('parts-mode-assemble').addEventListener('click', () => {
+  if (partsSubView === 'assemble') return;
+  partsSubView = 'assemble';
+  if (store.active('active') && store.state.viewMode !== 'pcb') {
+    store.setViewMode('pcb');
+    commands.syncCanvases();
+  } else {
+    renderAll();
+  }
+});
+for (const btn of assembleSideButtons) {
+  btn.addEventListener('click', () => {
+    const side = btn.dataset.assembleSide;
+    if (side === assembleSideFilter) return;
+    assembleSideFilter = side;
+    if (assembleSelectedGroupId) {
+      const sel = assembleGroupsCache.find((g) => g.id === assembleSelectedGroupId);
+      if (sel && side !== 'All' && sel.side !== side) assembleSelectedGroupId = '';
+    }
+    renderAll();
+  });
+}
+$('assemble-reset-btn').addEventListener('click', () => {
+  if (!assembleBoardKey) return;
+  assembleStore.reset(assembleBoardKey);
+  renderAll();
+  showToast('Assembly checklist reset');
+});
+$('assemble-group-list').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-assemble-select]');
+  if (btn) selectAssembleGroup(btn.dataset.assembleSelect);
+});
+$('assemble-group-list').addEventListener('change', (e) => {
+  if (!assembleBoardKey) return;
+  const target = e.target;
+  if (!(target instanceof HTMLInputElement) || target.type !== 'checkbox') return;
+  const placed = assembleStore.getPlaced(assembleBoardKey);
+  if (target.dataset.assembleGroupCheck) {
+    const group = assembleGroupsCache.find((g) => g.id === target.dataset.assembleGroupCheck);
+    if (!group) return;
+    assembleStore.setPlaced(assembleBoardKey, toggleGroupPlaced(placed, group, target.checked));
+    renderAll();
+  } else if (target.dataset.assembleRefCheck) {
+    const group = assembleGroupsCache.find((g) => g.id === target.dataset.assembleRefGroup);
+    if (!group) return;
+    assembleStore.setPlaced(assembleBoardKey, toggleRefPlaced(placed, group, target.dataset.assembleRefCheck, target.checked));
+    renderAll();
+  }
+});
 $('start-zigbee-btn').addEventListener('click', () => designer.stepStartZigbee());
 $('swap-usbc-btn').addEventListener('click', () => designer.stepSwapUsb('USB-C'));
 $('swap-usba-btn').addEventListener('click', () => designer.stepSwapUsb('USB-A'));

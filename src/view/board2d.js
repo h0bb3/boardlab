@@ -66,6 +66,7 @@ export function createBoard2D(canvas, {
     focus_issue: '',
   };
   let selection = null;
+  let assemble = { active: false, highlightRefs: new Set(), placedRefs: new Set(), placements: null };
   let tool = '';
   let markBox = null;
   let pointer = null;
@@ -304,6 +305,9 @@ export function createBoard2D(canvas, {
       ? netIdByName.get(useView.highlight_net)
       : useInspect.nets?.find(n => n.name === useView.highlight_net)?.id;
     const hlComp = useView.highlight_component || '';
+    const useAssemble = opts.assemble !== undefined ? opts.assemble : (useCam.assembled ? null : assemble);
+    const asmHl = useAssemble?.active && useAssemble.highlightRefs?.size ? useAssemble.highlightRefs : null;
+    const asmPlaced = useAssemble?.active && useAssemble.placedRefs?.size ? useAssemble.placedRefs : null;
     const netSelected = hlNetId > 0 && selection?.kind === 'net' && selection.net === useView.highlight_net;
 
     const stack = active ? copper : copperByLayer(useInspect);
@@ -321,7 +325,7 @@ export function createBoard2D(canvas, {
             useCam.cy - halfH - margin, useCam.cy + halfH + margin)) continue;
 
         const isHl = hlNetId > 0 && tr.net_id === hlNetId;
-        g.globalAlpha = hlNetId > 0 && !isHl ? 0.25 : 0.94;
+        g.globalAlpha = hlNetId > 0 && !isHl ? 0.25 : asmHl ? 0.42 : 0.94;
         const color = isTop ? pal.topCopper : isBot ? pal.botCopper : pal.innerCopper;
         g.strokeStyle = isHl ? highlight : mask ? mask.copper : color;
         g.lineWidth = width;
@@ -356,13 +360,16 @@ export function createBoard2D(canvas, {
     function drawPads(pads) {
       for (const p of pads) {
         const [px, py] = proj(p.x_mm, p.y_mm);
+        const isCompHl = (hlComp && p.comp_ref === hlComp) || Boolean(asmHl?.has(p.comp_ref));
+        const isCompPlaced = Boolean(asmPlaced?.has(p.comp_ref));
         const isHl =
           (hlNetId > 0 && p.net_id === hlNetId) ||
-          (hlComp && p.comp_ref === hlComp) ||
+          isCompHl ||
           (picked?.kind === 'pad' && picked.id === p.id);
-        g.globalAlpha = hlNetId > 0 && !isHl ? 0.42 : 1;
+        g.globalAlpha = isHl ? 1 : hlNetId > 0 ? 0.42 : asmHl ? 0.48 : isCompPlaced ? 0.64 : 1;
         const color = p.is_smd ? (p.layers?.[0] === 0 ? pal.padTop : pal.padBot) : pal.padTht;
-        g.fillStyle = isHl ? highlight : mask ? padFinish(g, p, proj) : color;
+        const placedCol = mask ? (white ? '#258756' : '#4cc88a') : pal.placedPad;
+        g.fillStyle = isHl ? highlight : isCompPlaced ? placedCol : mask ? padFinish(g, p, proj) : color;
         const sh = p.shape || { kind: 'circle', r: 0.4 };
         const path = sh.kind === 'path' && sh.pts?.length >= 2;
         g.beginPath();
@@ -413,11 +420,21 @@ export function createBoard2D(canvas, {
       drawTraces(layer.traces);
       if (!mask && useView.pads !== false) drawPads(layer.pads);
     }
+    function getSilk() {
+      if (opts.silk) return opts.silk;
+      const pl = useCam.assembled ? null : (useAssemble?.placements || null);
+      if (!stack.silk || stack.silkPlacements !== pl) {
+        stack.silk = silkFootprints(useInspect, pl);
+        stack.silkPlacements = pl;
+      }
+      return stack.silk;
+    }
+
     if (mask) {
       if (outline.length >= 3) drawMaskTexture(g, w, h);
-      const silk = opts.silk ?? (stack.silk ??= silkFootprints(useInspect));
+      const silk = getSilk();
       drawSilkscreen(g, silk, useCam, proj, useInspect.bounds_mm,
-        white ? '#222733' : '#fffef3', highlight, hlComp);
+        white ? '#222733' : '#fffef3', highlight, hlComp, useAssemble);
       for (const layer of layers) drawPads(layer.pads);
     }
 
@@ -514,28 +531,74 @@ export function createBoard2D(canvas, {
       g.stroke();
     }
 
-    // 9. Component reference labels (when zoomed enough to remain legible)
-    if (!mask && useCam.scale >= 3.2 && useInspect.components?.length) {
+    // 8b. Assemble footprint overlays in 2D CAD (multi-highlight & placed state)
+    if (!mask && (asmHl || asmPlaced)) {
+      const silk = getSilk();
+      const pad = Math.max(3, 0.45 * useCam.scale);
+      g.save();
+      for (const { ref, box } of silk) {
+        if (!ref) continue;
+        const isHl = Boolean(asmHl?.has(ref));
+        const isPlaced = Boolean(asmPlaced?.has(ref));
+        if (!isHl && !isPlaced) continue;
+        const [left, bottom, right, top] = box;
+        const [a, y] = proj(left, top);
+        const [b, y2] = proj(right, bottom);
+        const x = Math.min(a, b) - pad;
+        const width = Math.max(8, Math.abs(b - a) + pad * 2);
+        const height = Math.max(8, y2 - y + pad * 2);
+        const ry = y - pad;
+        g.beginPath();
+        g.roundRect(x, ry, width, height, Math.min(6, pad * 0.9));
+        g.fillStyle = isPlaced ? pal.placedFill : 'rgba(255, 240, 138, 0.20)';
+        g.fill();
+        g.strokeStyle = isHl ? pal.highlight : pal.placedStroke;
+        g.lineWidth = isHl ? 2.4 : 1.5;
+        g.stroke();
+      }
+      g.restore();
+    }
+
+    // 9. Component reference labels (when zoomed enough to remain legible, or highlighted in Assemble)
+    if (!mask && (useCam.scale >= 3.2 || asmHl) && useInspect.components?.length) {
       g.fillStyle = pal.label;
       g.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
       g.textAlign = 'center';
       g.textBaseline = 'middle';
       for (const comp of useInspect.components) {
         if (!comp.ref_des) continue;
+        const isHl = hlComp === comp.ref_des || Boolean(asmHl?.has(comp.ref_des));
+        const isPlaced = Boolean(asmPlaced?.has(comp.ref_des));
+        if (useCam.scale < 3.2 && !isHl) continue;
         const [cx, cy] = proj(comp.x_mm, comp.y_mm);
         if (cx < -30 || cx > w + 30 || cy < -20 || cy > h + 20) continue;
+        const labelText = isPlaced && useAssemble?.active ? `✓ ${comp.ref_des}` : comp.ref_des;
         // Keep the target legible over airwires and when its pads are hidden.
-        if (hlComp === comp.ref_des) {
-          const width = g.measureText(comp.ref_des).width + 6;
+        if (isHl) {
+          const width = g.measureText(labelText).width + 8;
           g.beginPath();
           g.roundRect(cx - width / 2, cy - 8, width, 16, 3);
           g.fillStyle = pal.highlight;
           g.fill();
-          g.strokeStyle = pal.boardFill;
-          g.lineWidth = 1.5;
+          g.strokeStyle = isPlaced ? pal.placedStroke : pal.boardFill;
+          g.lineWidth = 1.6;
           g.stroke();
           g.fillStyle = pal.boardFill;
-          g.fillText(comp.ref_des, cx, cy);
+          g.fillText(labelText, cx, cy);
+          g.fillStyle = pal.label;
+        } else if (isPlaced) {
+          const width = g.measureText(labelText).width + 6;
+          g.beginPath();
+          g.roundRect(cx - width / 2, cy - 7.5, width, 15, 3);
+          g.fillStyle = pal.boardFill;
+          g.fill();
+          g.fillStyle = pal.placedFill;
+          g.fill();
+          g.strokeStyle = pal.placedStroke;
+          g.lineWidth = 1;
+          g.stroke();
+          g.fillStyle = pal.placedLabel;
+          g.fillText(labelText, cx, cy);
           g.fillStyle = pal.label;
         } else {
           g.fillText(comp.ref_des, cx, cy);
@@ -905,12 +968,37 @@ export function createBoard2D(canvas, {
       caption: boardCaptionParts(useInspect, useDrc, useView).join(' · '),
       view: useView,
       cam: useCam,
+      assemble: null,
     });
     return off.toDataURL('image/png');
   }
 
+  function sameSet(a, b) {
+    if (a.size !== b.size) return false;
+    for (const v of a) if (!b.has(v)) return false;
+    return true;
+  }
+
+  function setAssemble(next) {
+    const active = Boolean(next?.active);
+    const highlightRefs = new Set(next?.highlightRefs || []);
+    const placedRefs = new Set(next?.placedRefs || []);
+    const placements = next?.placements || null;
+    if (
+      assemble.active === active &&
+      assemble.placements === placements &&
+      sameSet(assemble.highlightRefs, highlightRefs) &&
+      sameSet(assemble.placedRefs, placedRefs)
+    ) {
+      return;
+    }
+    assemble = { active, highlightRefs, placedRefs, placements };
+    draw();
+  }
+
   return {
     setData,
+    setAssemble,
     paintFace,
     get fab() { return cam.fab; },
     get mask() { return cam.mask; },

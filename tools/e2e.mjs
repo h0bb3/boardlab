@@ -2550,6 +2550,229 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir, only3d
   console.log(`  ${device} PNG downloads match Blocks, Schematic, PCB preview and imported DSN`);
 }
 
+/** Exercise interactive Assemble (iBOM) checklist: grouping, side filter, multi-highlight in 2D/Fab/3D, persistence and reset. */
+async function checkAssemble(cdp, sessionId, shotDir, mobile, { shared = false, checkReload = false } = {}) {
+  const device = mobile ? 'mobile' : 'desktop';
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (name, args) => cdp.run(sessionId, name, args);
+  const press = selector => (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, selector);
+  const canvasHash = (id = 'board-canvas') => js(`(() => {
+    const el = document.getElementById('${id}');
+    const ctx = new OffscreenCanvas(el.width, el.height).getContext('2d');
+    ctx.drawImage(el, 0, 0);
+    const d = ctx.getImageData(0, 0, el.width, el.height).data;
+    let h = 2166136261;
+    for (let i = 0; i < d.length; i += 47) h = Math.imul(h ^ d[i], 16777619) >>> 0;
+    return h;
+  })()`);
+  const noOverflow = () => js(`(() => {
+    const els = [...document.querySelectorAll('html, #tab-parts, #parts-mode-bar, #assemble-section, #assemble-section .section-card, .assemble-side-filters, .assemble-group, .assemble-ref-list')];
+    return els.filter(el => el.checkVisibility() && el.scrollWidth > el.clientWidth + 1).map(el => el.id || el.className);
+  })()`);
+
+  // 1) Compiled Zigbee schematic project
+  await run('load_project');
+  await run('compile_to_pcb');
+  const histBefore = await js('([boardlab.state().cursor, boardlab.state().history.map(r => r.label)])');
+
+  await js("document.querySelector('[data-tab=\"parts\"]').click(); document.getElementById('tab-parts').scrollTop = 0");
+  assert.equal(await js("document.getElementById('parts-mode-bar').hidden"), false, 'Mode bar shown on compiled project');
+  assert.equal(await js("document.getElementById('parts-mode-bom').getAttribute('aria-pressed')"), 'true');
+  assert.equal(await js("document.getElementById('assemble-section').hidden"), true);
+  assert.equal(await js("document.getElementById('assemble-tab-progress').innerText"), '0/12');
+
+  await press("document.getElementById('parts-mode-assemble')");
+  assert.equal(await js("document.getElementById('assemble-section').hidden"), false);
+  assert.equal(await js("document.getElementById('parts-project-content').hidden"), true);
+  assert.equal(await js("document.getElementById('assemble-progress-text').innerText"), '0 / 12 placed (0%)');
+  assert.equal(await js("document.getElementById('assemble-group-count').innerText"), '10 groups');
+  assert.equal(await js("document.getElementById('assemble-reset-btn').disabled"), true);
+  assert.deepEqual(await noOverflow(), [], `${device} Zigbee assemble overflow`);
+  if (shared) {
+    assert.equal(await js("document.getElementById('assemble-storage-note').hidden"), false);
+    assert.equal(await js("document.querySelector('#assemble-storage-note a')?.href"), 'https://boardlab.vibedit.app/');
+  } else {
+    assert.equal(await js("document.getElementById('assemble-storage-note').hidden"), true);
+  }
+
+  // Locate R1, R2 group button
+  const rGroupSel = "[...document.querySelectorAll('.assemble-group-btn')].find(b => b.innerText.includes('R1, R2'))";
+  assert.ok(await js(`Boolean(${rGroupSel})`), 'R1, R2 group present');
+
+  // 2D CAD multi-highlight
+  const cadBefore = await canvasHash('board-canvas');
+  await js(`${rGroupSel}.scrollIntoView({ block: 'center' })`);
+  await press(rGroupSel);
+  assert.equal(await js(`${rGroupSel}.getAttribute('aria-pressed')`), 'true');
+  const cadAfter = await canvasHash('board-canvas');
+  assert.notEqual(cadAfter, cadBefore, `${device} 2D CAD canvas must highlight R1, R2`);
+  await cdp.shot(sessionId, shotDir, `${device}-assemble-zigbee-2d.png`);
+
+  // Fab multi-highlight
+  await press("document.getElementById('fab-btn')");
+  assert.equal(await js("document.getElementById('fab-btn').getAttribute('aria-pressed')"), 'true');
+  const fabWithHl = await canvasHash('board-canvas');
+  await cdp.shot(sessionId, shotDir, `${device}-assemble-zigbee-fab.png`);
+  await press(rGroupSel); // deselect
+  const fabNoHl = await canvasHash('board-canvas');
+  assert.notEqual(fabWithHl, fabNoHl, `${device} Fab canvas must toggle R1, R2 highlight`);
+  await press(rGroupSel); // reselect for 3D check
+
+  // 3D multi-highlight + placed state
+  await press("document.getElementById('pcb-3d-btn')");
+  await cdp.waitFor(sessionId, "!document.getElementById('board-3d-canvas').hidden && document.getElementById('board-3d-canvas').width > 10", 5_000);
+  await sleep(80);
+  const glWithHl = await canvasHash('board-3d-canvas');
+  await press(rGroupSel); // deselect in 3D
+  await sleep(60);
+  const glNoHl = await canvasHash('board-3d-canvas');
+  assert.notEqual(glWithHl, glNoHl, `${device} 3D canvas must toggle R1, R2 group highlight`);
+
+  // Check off individual R1 -> indeterminate group + 3D green tint
+  const r1Chk = "document.querySelector('[data-assemble-ref-check=\"R1\"]')";
+  await js(`${r1Chk}.scrollIntoView({ block: 'center' }); ${r1Chk}.click()`);
+  await sleep(60);
+  assert.equal(await js("document.getElementById('assemble-progress-text').innerText"), '1 / 12 placed (8%)');
+  assert.equal(await js("document.getElementById('assemble-tab-progress').innerText"), '1/12');
+  assert.equal(await js(`${rGroupSel}.closest('.assemble-group').querySelector('.assemble-group-chk').indeterminate`), true);
+  const glWithR1Placed = await canvasHash('board-3d-canvas');
+  assert.notEqual(glWithR1Placed, glNoHl, `${device} 3D canvas must show placed tint for R1`);
+
+  // Check off full R1, R2 group
+  const rGroupChk = `${rGroupSel}.closest('.assemble-group').querySelector('.assemble-group-chk')`;
+  await js(`${rGroupChk}.click()`);
+  await sleep(60);
+  assert.equal(await js("document.getElementById('assemble-progress-text').innerText"), '2 / 12 placed (17%)');
+  assert.equal(await js(`${rGroupChk}.checked`), true);
+  assert.equal(await js(`${rGroupChk}.indeterminate`), false);
+  assert.equal(await js(`${rGroupSel}.closest('.assemble-group').classList.contains('is-done')`), true);
+  assert.equal(await js("document.getElementById('assemble-reset-btn').disabled"), false);
+  await cdp.shot(sessionId, shotDir, `${device}-assemble-zigbee-3d.png`);
+
+  // Exit 3D and Fab
+  await press("document.getElementById('pcb-3d-btn')");
+  await press("document.getElementById('fab-btn')");
+
+  // Verify storage persistence rule (typed ref|side|mpn|value|package tokens)
+  const storedRaw = await js(`localStorage.getItem('boardlab.assemble' + (new URLSearchParams(location.search).has('test') ? '.test' : ''))`);
+  if (shared) {
+    assert.equal(storedRaw, null, 'Shared origin must not write assemble checklist to localStorage');
+  } else {
+    const parsed = JSON.parse(storedRaw || '{}');
+    assert.deepEqual(parsed['project:zigbee-dongle'], [
+      'R1|Top|0805w8f5101t5e|5.1k|0805',
+      'R2|Top|0805w8f5101t5e|5.1k|0805',
+    ]);
+  }
+
+  // Schematic mode must not display PCB Assemble group in selection pill
+  await run('set_view', { mode: 'schematic' });
+  assert.equal(await js("document.getElementById('selection-label').innerText.includes('Assemble ·')"), false);
+  await run('set_view', { mode: 'pcb' });
+
+  if (checkReload && !shared) {
+    await cdp.send('Page.reload', {}, sessionId);
+    await cdp.waitFor(sessionId, 'window.boardlab?.state().history[0]?.project', 20_000);
+    await run('load_project');
+    await run('compile_to_pcb');
+    await js("document.querySelector('[data-tab=\"parts\"]').click(); document.getElementById('tab-parts').scrollTop = 0");
+    await press("document.getElementById('parts-mode-assemble')");
+    assert.equal(await js("document.getElementById('assemble-progress-text').innerText"), '2 / 12 placed (17%)', 'Placed refs must survive page reload');
+  }
+
+  // Reset checklist leaves board & revision history untouched
+  await js("document.getElementById('tab-parts').scrollTop = 0");
+  await press("document.getElementById('assemble-reset-btn')");
+  assert.equal(await js("document.getElementById('assemble-progress-text').innerText"), '0 / 12 placed (0%)');
+  assert.equal(await js("document.getElementById('assemble-reset-btn').disabled"), true);
+  if (!checkReload) {
+    assert.deepEqual(await js('([boardlab.state().cursor, boardlab.state().history.map(r => r.label)])'), histBefore,
+      'Assemble interactions and reset must leave revision history untouched');
+  }
+
+  // USB-C -> USB-A swap must NOT mark the new USB-A J1 as placed, while keeping unchanged C1
+  const j1Chk = "[...document.querySelectorAll('.assemble-group-btn')].find(b => b.innerText.includes('J1')).closest('.assemble-group').querySelector('.assemble-group-chk')";
+  const c1Chk = "document.querySelector('[data-assemble-ref-check=\"C1\"]')";
+  await js(`${j1Chk}.scrollIntoView({ block: 'center' }); ${j1Chk}.click(); ${c1Chk}.scrollIntoView({ block: 'center' }); ${c1Chk}.click()`);
+  assert.equal(await js("document.getElementById('assemble-progress-text').innerText"), '2 / 12 placed (17%)');
+  await run('set_requirement', { key: 'usb_connector', value: 'USB-A' });
+  await run('compile_to_pcb');
+  assert.equal(await js("document.getElementById('assemble-progress-text').innerText"), '1 / 10 placed (10%)',
+    'New USB-A J1 must be unchecked while unchanged C1 stays placed');
+  assert.equal(await js(`${j1Chk}.checked`), false, 'USB-A J1 checkbox must be unchecked');
+  await js("document.getElementById('tab-parts').scrollTop = 0");
+  await press("document.getElementById('assemble-reset-btn')");
+  assert.equal(await js("document.getElementById('assemble-progress-text').innerText"), '0 / 10 placed (0%)');
+
+  // 2) Imported KiCad board (ecc83): Assemble opens immediately, omits mounting holes
+  await run('load_board', { demo: 'ecc83' });
+  await js("document.querySelector('[data-tab=\"parts\"]').click()");
+  assert.equal(await js("document.getElementById('parts-mode-bar').hidden"), true);
+  assert.equal(await js("document.getElementById('assemble-section').hidden"), false);
+  assert.equal(await js("document.getElementById('parts-empty-card').hidden"), false);
+  assert.equal(await js("document.getElementById('assemble-progress-text').innerText"), '0 / 11 placed (0%)');
+  assert.equal(await js("[...document.querySelectorAll('.assemble-group-refs')].some(el => /\\bP[5-8]\\b/.test(el.innerText))"), false, 'Mounting holes omitted');
+  assert.deepEqual(await noOverflow(), [], `${device} ecc83 assemble overflow`);
+  const eccRGroup = "[...document.querySelectorAll('.assemble-group-btn')].find(b => b.innerText.includes('R1, R2'))";
+  await js(`${eccRGroup}.scrollIntoView({ block: 'center' })`);
+  await press(eccRGroup);
+  await js(`${eccRGroup}.closest('.assemble-group').querySelector('.assemble-group-chk').click()`);
+  assert.equal(await js("document.getElementById('assemble-progress-text').innerText"), '2 / 11 placed (18%)');
+  await cdp.shot(sessionId, shotDir, `${device}-assemble-ecc83.png`);
+  await js("document.getElementById('tab-parts').scrollTop = 0");
+  await press("document.getElementById('assemble-reset-btn')");
+  assert.equal(await js("document.getElementById('assemble-progress-text').innerText"), '0 / 11 placed (0%)');
+
+  // 3) Side filter + auto-flip to Bottom on sonde_xilinx (J2 is Bottom)
+  await run('load_board', { demo: 'sonde_xilinx' });
+  await js("document.querySelector('[data-tab=\"parts\"]').click()");
+  await press("document.getElementById('fab-btn')");
+  if (await js("document.getElementById('flip-btn').getAttribute('aria-pressed') === 'true'")) {
+    await press("document.getElementById('flip-btn')");
+  }
+  await press("document.querySelector('[data-assemble-side=\"Bottom\"]')");
+  assert.equal(await js("document.getElementById('assemble-group-count').innerText"), '1 group');
+  const j2Btn = "[...document.querySelectorAll('.assemble-group-btn')].find(b => b.innerText.includes('J2'))";
+  assert.ok(await js(`Boolean(${j2Btn})`), 'Bottom filter shows J2');
+  await press(j2Btn);
+  assert.equal(await js("document.getElementById('flip-btn').getAttribute('aria-pressed')"), 'true', 'Selecting Bottom group auto-flips to Bottom view');
+  assert.ok(await js("document.getElementById('board-caption').innerText.includes('Bottom view')"));
+  await cdp.shot(sessionId, shotDir, `${device}-assemble-sonde-bottom-fab.png`);
+
+  // 3D manual orbit to Bottom + clicking Bottom group J2 must stay on Bottom (not flip back to Top)
+  await press(j2Btn); // deselect J2
+  await press("document.getElementById('flip-btn')"); // back to Top
+  await press("document.getElementById('pcb-3d-btn')");
+  await cdp.waitFor(sessionId, "!document.getElementById('board-3d-canvas').hidden && document.getElementById('board-3d-canvas').width > 10", 5_000);
+  const c3d = await js(`(() => { const r = document.getElementById('board-3d-canvas').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, h: r.height }; })()`);
+  if (mobile) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: c3d.x, y: c3d.y, id: 1 }] }, sessionId);
+    for (let i = 1; i <= 12; i++) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: c3d.x, y: c3d.y - i * 18, id: 1 }] }, sessionId);
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, sessionId);
+  } else {
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: c3d.x, y: c3d.y, button: 'left', clickCount: 1 }, sessionId);
+    for (let i = 1; i <= 12; i++) {
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: c3d.x, y: c3d.y - i * 18, buttons: 1 }, sessionId);
+    }
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: c3d.x, y: c3d.y - 216, button: 'left', clickCount: 1 }, sessionId);
+  }
+  await cdp.waitFor(sessionId, "document.getElementById('board-caption').innerText.includes('Bottom view')", 3_000);
+  await press(j2Btn); // select J2 (Bottom) while already manually orbited to Bottom
+  await sleep(120);
+  assert.ok(await js("document.getElementById('board-caption').innerText.includes('Bottom view')"),
+    'Selecting Bottom J2 while manually orbited to Bottom in 3D must stay on Bottom view');
+  await press("document.getElementById('pcb-3d-btn')");
+
+  await press("document.querySelector('[data-assemble-side=\"All\"]')");
+  await press("document.getElementById('fab-btn')");
+  if (await js("document.getElementById('flip-btn').getAttribute('aria-pressed') === 'true'")) {
+    await press("document.getElementById('flip-btn')");
+  }
+  console.log(`  ${device} Assemble: Zigbee (2D/Fab/3D/persist/reset), ECC83 and Sonde Xilinx Bottom auto-flip passed`);
+}
+
 /** Save the ZIP with the button, then read it with Python's zipfile. */
 async function checkGerberZip(cdp, sessionId, shotDir, mobile, mode, profileDir) {
   const device = mobile ? 'mobile' : 'desktop';
@@ -3356,8 +3579,15 @@ async function checkSharedOrigin(cdp, url, shotDir) {
     document.getElementById('ai-save-btn').click()`);
   assert.equal(await js('boardlab.ai().keyStorage'), 'memory');
   assert.deepEqual(await js(secrets), []);
+  // Assemble checklist also stays memory-only on *.github.io.
+  await cdp.run(sessionId, 'load_board', { demo: 'ecc83' });
+  await js(`document.querySelector('[data-tab="parts"]').click()`);
+  assert.equal(await js(`document.querySelector('#assemble-storage-note a')?.href`), 'https://boardlab.vibedit.app/');
+  await js(`document.querySelector('[data-assemble-ref-check="R1"]').click()`);
+  assert.equal(await js(`document.getElementById('assemble-progress-text').innerText`), '1 / 11 placed (9%)');
+  assert.equal(await js(`localStorage.getItem('boardlab.assemble')`), null);
   await cdp.send('Target.closeTarget', { targetId });
-  console.log('Shared origin: nothing secret stored, old records removed.');
+  console.log('Shared origin: nothing secret or assemble state stored, old records removed.');
 }
 
 async function main() {
@@ -3387,7 +3617,7 @@ async function main() {
     await cdp.send('Runtime.enable', {}, sessionId);
     await cdp.send('Log.enable', {}, sessionId);
 
-    // Also run just the standalone 3D checks against either published page.
+    // Also run just the standalone 3D or Assemble checks against either published page.
     const site = process.argv[2];
     if (['--3d', '--3d-live', '--3d-mirror'].includes(site)) {
       const url = site === '--3d-live' ? 'https://boardlab.vibedit.app/' :
@@ -3404,6 +3634,24 @@ async function main() {
       }
       assert.deepEqual(cdp.errors, []);
       console.log('3D checks passed without console or page errors');
+      return;
+    }
+    if (['--assemble', '--assemble-live', '--assemble-mirror'].includes(site)) {
+      const url = site === '--assemble-live' ? 'https://boardlab.vibedit.app/' :
+        site === '--assemble-mirror' ? 'https://h0bb3.github.io/boardlab/' : baseUrl + '/';
+      const shared = site === '--assemble-mirror';
+      console.log('Checking Assemble on', url);
+      for (const mobile of [false, true]) {
+        await cdp.send('Emulation.setDeviceMetricsOverride', {
+          width: mobile ? 390 : 1440, height: mobile ? 844 : 900, deviceScaleFactor: mobile ? 2 : 1, mobile,
+        }, sessionId);
+        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: 2 }, sessionId);
+        await cdp.send('Page.navigate', { url }, sessionId);
+        await cdp.waitFor(sessionId, 'window.boardlab?.state().history[0]?.project');
+        await checkAssemble(cdp, sessionId, shotDir, mobile, { shared, checkReload: !mobile });
+      }
+      assert.deepEqual(cdp.errors, []);
+      console.log('Assemble checks passed without console or page errors');
       return;
     }
 
@@ -3692,6 +3940,7 @@ async function main() {
     await checkRevisionHistory(cdp, sessionId, shotDir, false);
     await checkExportWarnings(cdp, sessionId, shotDir, false, profileDir);
     await checkViewPngs(cdp, sessionId, shotDir, false, profileDir);
+    await checkAssemble(cdp, sessionId, shotDir, false);
     await checkProjectFile(cdp, shotDir, false, profileDir);
     await checkDragDrop(cdp, sessionId, shotDir, false);
 
@@ -3801,6 +4050,7 @@ async function main() {
     await checkRevisionHistory(cdp, mobSession, shotDir, true);
     await checkExportWarnings(cdp, mobSession, shotDir, true, profileDir);
     await checkViewPngs(cdp, mobSession, shotDir, true, profileDir);
+    await checkAssemble(cdp, mobSession, shotDir, true);
     await checkProjectFile(cdp, shotDir, true, profileDir);
     await checkReroute(cdp, mobSession, shotDir, true);
     await checkManualRouting(cdp, mobSession, shotDir, true);

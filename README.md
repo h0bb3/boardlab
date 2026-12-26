@@ -38,6 +38,15 @@ and RS-274X Gerber + Excellon drill export.
 - **BOM as CSV:** Pick a batch size in **Parts** and press **Download BOM** for
   references, manufacturer and LCSC part numbers, quantities, unit prices and
   line totals.
+- **Interactive assembly checklist (Assemble / iBOM):** Open **Parts → Assemble**
+  on any compiled project or imported `.kicad_pcb`/`.dsn` board to group
+  placed components by value/MPN, package and side (**Top** / **Bottom**),
+  filter by board side, click any group to highlight all matching footprints
+  simultaneously in 2D CAD, Fab and 3D (auto-flipping to the target face when
+  needed), and check off groups or individual references as you solder.
+  Progress persists per board in your browser on `boardlab.vibedit.app` (kept
+  in memory on `*.github.io`), and **Reset checklist** clears checkmarks
+  without touching the board or revision history.
 - **Find a PCB net** — Open **Route → All nets** to search by name or sort
   by copper length, open connections, via count or name. Select a row to
   zoom to the net and see its trace length by layer. The list follows the

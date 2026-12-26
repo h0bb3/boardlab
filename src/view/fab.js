@@ -7,7 +7,21 @@ import { displayPcbText } from '../doc/explain.js';
 
 // Route keeps the chosen side. Offer Flip only if it would actually reveal
 // the highlight. Vias and plated holes are already visible from both sides.
-export function fabFlipHint(inspect, view, flipped) {
+export function fabFlipHint(inspect, view, flipped, assemble = null) {
+  if (assemble?.active && assemble.highlightRefs?.size) {
+    if (assemble.highlightSide) {
+      return (assemble.highlightSide === 'Bottom') !== flipped ? 'Flip to part' : '';
+    }
+    let anyVisible = false;
+    let anyOpposite = false;
+    for (const ref of assemble.highlightRefs) {
+      const part = inspect.components.find(c => c.ref_des === ref);
+      if (!part) continue;
+      if ((part.side === 'back') === flipped) anyVisible = true;
+      else anyOpposite = true;
+    }
+    if (!anyVisible && anyOpposite) return 'Flip to part';
+  }
   if (view.highlight_component) {
     const part = inspect.components.find(c => c.ref_des === view.highlight_component);
     if (part && (part.side === 'back') !== flipped) return 'Flip to part';
@@ -116,23 +130,45 @@ export function silkFootprints(inspect, placements) {
   });
 }
 
-export function drawSilkscreen(g, parts, cam, project, bounds, ink, highlight, selected) {
+export function drawSilkscreen(g, parts, cam, project, bounds, ink, highlight, selected, assemble = null) {
   const scale = cam.scale;
   const font = Math.max(9, 1.05 * scale);
   const line = Math.max(0.85, 0.12 * scale);
+  const asmActive = Boolean(!cam.assembled && assemble?.active);
+  const white = cam.mask === 'white';
+  const placedInk = white ? '#1c7d4d' : '#6be3a8';
+  const placedFill = white ? 'rgba(28, 125, 77, 0.16)' : 'rgba(107, 227, 168, 0.22)';
+  const hlFill = white ? 'rgba(37, 68, 203, 0.14)' : 'rgba(83, 250, 255, 0.20)';
   g.lineWidth = line;
   g.font = `bold ${font}px "Liberation Sans", Arial, sans-serif`;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   for (const { ref, back, box, pads, pin1, chip } of parts) {
     if (!ref || back !== cam.flipped) continue;
+    const isHl = selected === ref || Boolean(asmActive && assemble.highlightRefs?.has(ref));
+    const isPlaced = Boolean(asmActive && assemble.placedRefs?.has(ref));
     const [left, bottom, right, top] = box;
     const [a, y] = project(left, top);
     const [b, y2] = project(right, bottom);
     const margin = 0.35 * scale;
     const x = Math.min(a, b), width = Math.abs(b - a), height = y2 - y;
-    g.strokeStyle = g.fillStyle = selected === ref ? highlight : ink;
+    const strokeCol = isHl ? highlight : isPlaced ? placedInk : ink;
+    g.strokeStyle = g.fillStyle = strokeCol;
+    g.lineWidth = isHl ? Math.max(1.8, line * 1.8) : line;
     if (pads.length) {
+      if (isHl || isPlaced) {
+        g.save();
+        g.fillStyle = isPlaced ? placedFill : hlFill;
+        g.beginPath();
+        g.roundRect(x - margin, y - margin, width + 2 * margin, height + 2 * margin, margin * 0.7);
+        g.fill();
+        if (isHl) {
+          g.strokeStyle = highlight;
+          g.lineWidth = Math.max(2, line * 1.9);
+          g.stroke();
+        }
+        g.restore();
+      }
       g.beginPath();
       if (chip) {
         // Two short bars beside the body, clear of the solder joints.
@@ -159,7 +195,7 @@ export function drawSilkscreen(g, parts, cam, project, bounds, ink, highlight, s
         g.fill();
       }
     }
-    if (scale < 3.2 && ref !== selected) continue;
+    if (scale < 3.2 && !isHl) continue;
     const text = displayPcbText(ref);
     const cx = (left + right) / 2, cy = (bottom + top) / 2;
     const textWidth = g.measureText(text).width;

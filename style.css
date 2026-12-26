@@ -20,6 +20,9 @@
   --warn-ink: light-dark(#8c4300, #ffd085);
   --err-bg: light-dark(#fde8e7, #462323);
   --err-ink: light-dark(#9f221d, #ff9d96);
+  --ok-bg: light-dark(#e0f4ea, #1a3b2e);
+  --ok-ink: light-dark(#156d47, #6ee0a8);
+  --ok-border: light-dark(#95d4b3, #2f6c50);
   --ok-dot: light-dark(#229263, #52cc96);
   --front-dot: light-dark(#d99838, #efb85b);
   --back-dot: light-dark(#4482c4, #6cb0ee);
@@ -1790,6 +1793,278 @@ code {
 
 .bom-details .mono {
   white-space: nowrap;
+}
+
+/* Interactive Assemble (iBOM) checklist */
+.parts-mode-bar {
+  margin: 0;
+  flex: none;
+}
+
+#parts-mode-assemble {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+#assemble-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+#assemble-stale-note,
+#assemble-dup-note {
+  margin-bottom: 8px;
+}
+
+.assemble-progress-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 5px;
+}
+
+.assemble-progress-bar {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+  margin-bottom: 9px;
+}
+
+.assemble-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--ok-dot);
+  transition: width 160ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .assemble-progress-fill {
+    transition: none;
+  }
+}
+
+.assemble-side-filters {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.assemble-side-filters button {
+  min-height: 34px;
+  padding-inline: 4px;
+}
+
+.assemble-hint {
+  margin-bottom: 0;
+  font-size: 12px;
+}
+
+.assemble-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.assemble-group {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.assemble-group.is-done {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+}
+
+.assemble-group.is-active {
+  border-color: var(--accent);
+  box-shadow: inset 4px 0 var(--accent);
+}
+
+.assemble-group-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.assemble-group-chk-wrap {
+  display: grid;
+  place-items: center;
+  min-width: 38px;
+  padding: 6px 2px 6px 10px;
+  cursor: pointer;
+}
+
+.assemble-group-chk {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}
+
+.assemble-group-btn {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 8px 10px 8px 6px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .assemble-group-btn:hover {
+    background: var(--surface-alt);
+  }
+}
+
+.assemble-group-btn[aria-pressed='true'] {
+  background: var(--soft);
+}
+
+.assemble-group.is-done .assemble-group-btn[aria-pressed='true'] {
+  background: transparent;
+}
+
+.assemble-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.assemble-group-refs {
+  font-weight: 700;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+
+.assemble-group.is-done .assemble-group-refs {
+  color: var(--ok-ink);
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+
+.assemble-group-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.assemble-qty {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--soft);
+  border: 1px solid transparent;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.assemble-group.is-active .assemble-qty {
+  background: var(--surface);
+  border-color: var(--border);
+}
+
+.assemble-group.is-done .assemble-qty {
+  background: var(--surface);
+  border-color: var(--ok-border);
+  color: var(--ok-ink);
+}
+
+.assemble-side {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.assemble-side.bottom {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border-color: transparent;
+}
+
+.assemble-group-meta {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
+.assemble-group.is-done .assemble-group-meta {
+  color: var(--ok-ink);
+  opacity: 0.88;
+}
+
+.assemble-ref-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px 10px 8px 38px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.assemble-group.is-done .assemble-ref-list {
+  background: var(--ok-bg);
+  border-top-color: var(--ok-border);
+}
+
+.assemble-ref-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+  max-width: 100%;
+}
+
+.assemble-ref-item.is-placed {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+  color: var(--ok-ink);
+  text-decoration: line-through;
+}
+
+.assemble-ref-item input[type='checkbox'] {
+  margin: 0;
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
 }
 
 #erc-section {

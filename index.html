@@ -185,8 +185,47 @@
           </div>
         </section>
 
-        <!-- Tab 2: Requirements, LCSC/JLCPCB Catalog & BOM Cost (Read-Only) -->
+        <!-- Tab 2: Requirements, LCSC/JLCPCB Catalog, BOM Cost & Assemble Checklist -->
         <section id="tab-parts" class="tab-body" role="tabpanel" hidden>
+          <div id="parts-mode-bar" class="segmented parts-mode-bar" role="group" aria-label="Parts panel view" hidden>
+            <button type="button" id="parts-mode-bom" aria-pressed="true">Parts &amp; BOM</button>
+            <button type="button" id="parts-mode-assemble" aria-pressed="false">
+              Assemble <span id="assemble-tab-progress" class="pill-ro">0/0</span>
+            </button>
+          </div>
+
+          <div id="assemble-section" hidden>
+            <div class="section-card">
+              <div class="card-head">
+                <h3>Assemble checklist</h3>
+                <button type="button" id="assemble-reset-btn" class="mini-btn btn-ghost" disabled>Reset checklist</button>
+              </div>
+              <div id="assemble-stale-note" class="status-box warn" role="status" hidden>
+                Schematic changed — checklist reflects the previous PCB. Recompile to update.
+              </div>
+              <div id="assemble-dup-note" class="status-box warn" role="status" hidden></div>
+              <div class="assemble-progress-meta">
+                <span id="assemble-progress-text" role="status">0 / 0 placed (0%)</span>
+                <span id="assemble-group-count" class="search-count"></span>
+              </div>
+              <div id="assemble-progress-bar" class="assemble-progress-bar" role="progressbar" aria-label="Assembly progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div id="assemble-progress-fill" class="assemble-progress-fill"></div>
+              </div>
+              <div id="assemble-side-filters" class="segmented assemble-side-filters" role="group" aria-label="Filter components by board side">
+                <button type="button" data-assemble-side="All" aria-pressed="true">All <span>0</span></button>
+                <button type="button" data-assemble-side="Top" aria-pressed="false">Top <span>0</span></button>
+                <button type="button" data-assemble-side="Bottom" aria-pressed="false">Bottom <span>0</span></button>
+              </div>
+              <p id="assemble-storage-note" class="hint" hidden>
+                Checklist progress stays in memory on this shared address. Open BoardLab at <a href="https://boardlab.vibedit.app/">https://boardlab.vibedit.app/</a> to remember it across reloads.
+              </p>
+              <p class="hint assemble-hint">
+                Click a group to highlight all matching footprints on the PCB (2D, Fab, or 3D). Check off groups or individual parts as you solder.
+              </p>
+            </div>
+            <div id="assemble-group-list" class="assemble-group-list"></div>
+          </div>
+
           <div id="parts-empty-card" class="section-card" hidden>
             <h3>No schematic project open</h3>
             <p class="hint">

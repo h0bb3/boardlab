@@ -261,6 +261,25 @@ non-obvious facts here in the same commit as the work.
   Read the missing fields and placement exclusions from the corresponding
   board bytes. R1 is actually at 270° and P5–P8 are excluded mounting
   holes. A DSN can name footprints but lacks the KiCad assembly flags.
+- **Interactive assembly checklist (`src/doc/assemble.js`)** shares
+  `placements()` with CPL and 3D so mounting holes, DNP and excluded
+  footprints are omitted and KiCad side/value/footprint data stay aligned.
+  Group by side (`Top`/`Bottom`), value, MPN and cleaned package name
+  (stripping KiCad `lib:` prefixes and DSN `::1` variant suffixes) with
+  natural designator order (`R1, R2, …, R10`). Keep Assemble highlighting
+  and placed state as local live-camera view state (2D CAD, Fab and 3D
+  WebGL2 per-vertex state attribute) so `store.state.view`, undo/redo
+  history, proposals and MCP previews stay untouched. On schematic
+  projects with a PCB, **Parts** defaults to **Parts & BOM** so existing
+  requirements/catalog/BOM flows remain unchanged; standalone imported
+  boards show **Assemble** directly above the empty-project card. Persist
+  checked items as typed `ref|side|mpn|value|package` tokens per board key
+  in `localStorage` on standalone origins (so swapping USB-C to USB-A never
+  keeps a checkmark on the new connector) and keep them strictly in memory
+  on shared origins (`*.github.io`) per `src/origin.js`. Pass the cached
+  `placements()` map into `board2d` so bottom through-hole footprints
+  draw on the back face in Fab. The E2E suite also accepts `--assemble`,
+  `--assemble-live` and `--assemble-mirror`.
 - **PCB ruler** measures in board mm with positive Y up. Compare all visible
   pad and via centres within 12 CSS pixels together. The normal hit test
   prioritises DRC and vias, so it can choose a more distant point. Keep taps
