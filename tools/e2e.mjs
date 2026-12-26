@@ -10,7 +10,7 @@
 //       -> Stale PCB after a connector swap, previous board download, undo/redo and recompile
 //       -> Fabrication warnings on the approved board, including copper zones and pending proposals
 //       -> Save the schematic project, open it in a new tab and continue
-//       -> Download the live Blocks, zoomed Schematic and PCB canvases as PNGs
+//       -> Download the live Blocks, zoomed Schematic and measured PCB canvases as PNGs
 //       -> Read-only revision history in Export, including redo branches and pending proposals
 //   - Manual routing over MCP: track, via, layer change, move, remove, apply + undo/redo
 //   - Marked copper on PIC Programmer: tap, area, pinch, reroute, discard, chat, apply + undo/redo, MCP
@@ -1942,6 +1942,93 @@ async function generateFab(cdp, sessionId, mobile, historyOpen = false) {
   assert.deepEqual(visible, { open: historyOpen, overflow: false, beforeHistory: true, package: true, firstFile: true });
 }
 
+/** Measure the routed Zigbee preview with real taps. Leave the locked ruler in the PNG. */
+async function checkRuler(cdp, sessionId, shotDir, mobile) {
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const press = id => (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, `document.getElementById('${id}')`);
+  const tools = () => js(`['measure-btn','mark-btn'].map(id => document.getElementById(id).ariaPressed)`);
+  const history = () => js('([boardlab.state().cursor, boardlab.state().history.map(r => r.label), boardlab.state().selection])');
+  const before = await history();
+  await press('fit-btn');
+  const canvas = "document.getElementById('board-canvas')";
+  const bitmap = () => js(`${canvas}.toDataURL()`);
+  const plain = await bitmap();
+  const { fits, a, b, via } = await js(`(() => {
+    const bar = document.querySelector('.top-bar'), box = bar.getBoundingClientRect();
+    const fits = bar.scrollWidth <= bar.clientWidth && [...bar.querySelectorAll('button')].every(button => {
+      const r = button.getBoundingClientRect();
+      return r.width > 0 && r.left >= box.left && r.right <= box.right &&
+        document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === button;
+    });
+    const el = ${canvas}, r = el.getBoundingClientRect(), ctx = el.getContext('2d');
+    const { pads, vias, bounds_mm: bounds } = boardlab.state().proposal.inspect;
+    const w = Math.round(r.width), h = Math.round(r.height);
+    const scale = Math.min(w * .84 / bounds.width, h * .84 / bounds.height);
+    const at = (p, dx, dy) => ({
+      x: r.left + w / 2 + (p.x_mm - (bounds.min_x + bounds.max_x) / 2) * scale + dx,
+      y: r.top + h / 2 - (p.y_mm - (bounds.min_y + bounds.max_y) / 2) * scale + dy,
+    });
+    const pin = (ref, n) => pads.find(p => p.comp_ref === ref && p.pin_name === n);
+    const fillText = ctx.fillText;
+    el.readout = [];
+    ctx.fillText = function(text, x, y, ...args) {
+      if (text.startsWith('Δx') || text.endsWith(' mm')) {
+        const half = this.measureText(text).width / 2;
+        const visible = x >= half && x + half <= w && y > 8 && y < h - 8 &&
+          document.elementFromPoint(r.left + x, r.top + y) === el;
+        el.readout.push(visible ? text : 'clipped');
+      }
+      fillText.call(this, text, x, y, ...args);
+    };
+    // Deliberately miss both centres. C2.1 and C3.2 are 5.6 mm right and 6 mm down.
+    return { fits, a: at(pin('C2', '1'), 1, -4), b: at(pin('C3', '2'), 3, -2), via: at(vias[0], 1, -1) };
+  })()`);
+  assert.ok(fits, 'PCB tools, layers and zoom must all be reachable without scrolling');
+  const tap = async point => {
+    if (mobile) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] }, sessionId);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, sessionId);
+    } else {
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await cdp.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1, modifiers: 8 }, sessionId);
+      }
+    }
+  };
+  const read = () => js(`${canvas}.readout.splice(0).slice(-2)`);
+  const expected = ['Δx 5.600   Δy -6.000', '8.207 mm'];
+  await press('mark-btn');
+  await press('measure-btn');
+  assert.deepEqual(await tools(), ['true', 'false']);
+  await tap(a);
+  assert.ok(plain !== await bitmap(), 'First tap must draw a snap marker');
+  if (!mobile) {
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...b }, sessionId);
+    assert.deepEqual(await read(), expected, 'Live distance before locking');
+  }
+  await tap(b);
+  assert.deepEqual(await read(), expected);
+  await press('zoom-in-btn');
+  assert.deepEqual(await read(), expected);
+  await press('fit-btn');
+  await cdp.shot(sessionId, shotDir, `${mobile ? 'mobile' : 'desktop'}-measure.png`);
+  await cdp.press(sessionId, 'Escape', 'Escape', 27);
+  assert.ok(plain === await bitmap(), 'Escape must remove ruler and both endpoints');
+  await tap(a);
+  await tap(via);
+  const p = await js('boardlab.state().proposal.inspect.vias[0]');
+  const dx = p.x_mm - 23.8, dy = p.y_mm + 5.2;
+  assert.deepEqual(await read(), [`Δx ${dx.toFixed(3)}   Δy ${dy.toFixed(3)}`, `${Math.hypot(dx, dy).toFixed(3)} mm`]);
+  await press('mark-btn');
+  assert.deepEqual(await tools(), ['false', 'true']);
+  assert.ok(plain === await bitmap(), 'Changing tools must clear the ruler');
+  await press('measure-btn');
+  await tap(a);
+  await tap(b);
+  assert.deepEqual(await read(), expected);
+  assert.deepEqual(await history(), before, 'Ruler must preserve history and selection');
+  await js(`delete ${canvas}.getContext('2d').fillText; delete ${canvas}.readout`);
+}
+
 /** Decode the actual download and compare it with the displayed canvas, including high-DPI pixels. */
 async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir) {
   const device = mobile ? 'mobile' : 'desktop';
@@ -1950,6 +2037,7 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir) {
   const button = "document.getElementById('dl-view-png-btn')";
   const downloadPath = path.join(profileDir, `views-${device}`);
   const download = async (mode, label, design = 'zigbee-dongle') => {
+    assert.equal(await js("document.getElementById('measure-btn').checkVisibility()"), mode === 'pcb');
     const filename = `${design}-${mode}.png`;
     const file = path.join(downloadPath, filename);
     assert.equal(await js(`${button}.disabled`), false);
@@ -1998,7 +2086,9 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir) {
     await run('compile_to_pcb');
     await run('route_board', { engine: 'wasm', apply: false });
     await run('set_view', { back: false, fit: true });
+    await checkRuler(cdp, sessionId, shotDir, mobile);
     await download('pcb', 'PCB preview');
+    await js("document.getElementById('measure-btn').click()");
     assert.equal(await js('boardlab.state().proposal?.baseRevision'), 2);
     await js("document.getElementById('theme-btn').click()");
     await run('set_view', { back: true });
@@ -2669,6 +2759,15 @@ async function checkWorkspaceLayout(cdp, sessionId, shotDir) {
   await run('load_project');
   await run('compile_to_pcb');
   assert.equal(await js("document.getElementById('sch-status-group').hidden"), true, 'PCB mode must hide #sch-status-group');
+  // Inspect the first frame synchronously, before ResizeObserver can fix an old caption height.
+  await resize(390, 844, 2);
+  for (const mode of ['blocks', 'pcb']) {
+    assert.ok(await js(`(async () => {
+      await boardlab.run('set_view', { mode: '${mode}' });
+      const el = document.querySelector('canvas:not([hidden])');
+      return el.height === Math.round(el.getBoundingClientRect().height) * 2;
+    })()`), `Wrong bitmap height on switching to ${mode}`);
+  }
   // A 1031 CSS px canvas rounds up to 1289 pixels. Even its last column must be opaque in a PNG.
   await resize(1441, 901, 1.25);
   for (const mode of ['schematic', 'pcb']) {

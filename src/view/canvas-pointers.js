@@ -34,7 +34,7 @@ export function bindCanvasPointers(canvas, { hover, panBy, zoomBy, tap, wantsBox
 
   canvas.addEventListener('pointermove', (e) => {
     const rect = canvas.getBoundingClientRect();
-    hover(e.clientX - rect.left, e.clientY - rect.top);
+    hover(e.clientX - rect.left, e.clientY - rect.top, e);
     if (!pointers.has(e.pointerId)) return;
     const point = { x: e.clientX, y: e.clientY };
     pointers.set(e.pointerId, point);

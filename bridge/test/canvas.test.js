@@ -13,22 +13,26 @@ globalThis.ResizeObserver = class { observe() {} };
 function mockCanvas() {
   const events = {};
   const strokes = [];
+  const labels = [];
   const ctx = {
     frames: 0,
-    setTransform() { this.frames++; },
+    setTransform() { this.frames++; labels.length = 0; },
     stroke() { strokes.push(this.strokeStyle); },
-    save() {}, restore() {}, fillRect() {}, fillText() {}, beginPath() {},
+    fillText(text) { labels.push(text); },
+    measureText(text) { return { width: text.length * 7 }; },
+    setLineDash() {}, closePath() {}, roundRect() {},
+    save() {}, restore() {}, fillRect() {}, beginPath() {},
     moveTo() {}, lineTo() {}, arc() {}, fill() {},
   };
   return {
-    ctx, strokes, resets: 0, hidden: false,
+    ctx, strokes, labels, resets: 0, hidden: false,
     set width(value) { this.resets++; },
     set height(value) { this.resets++; },
     getContext: () => ctx,
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 400 }),
     addEventListener(type, cb) { events[type] = cb; },
-    tap() {
-      const point = { pointerId: 1, clientX: 200, clientY: 200, button: 0 };
+    tap(clientX = 200, clientY = 200) {
+      const point = { pointerId: 1, clientX, clientY, button: 0 };
       events.pointerdown(point);
       events.pointerup({ ...point, type: 'pointerup' });
     },
@@ -63,6 +67,38 @@ for (const create of [createBoard2D, createSchematic2D]) {
     window.devicePixelRatio = 1;
   });
 }
+
+test('Ruler picks the nearest visible pad or via, and keeps only taps in board mm', () => {
+  const canvas = mockCanvas();
+  const fail = () => assert.fail('Measuring must not select or mark copper');
+  const view = createBoard2D(canvas, { onSelect: fail, onMark: fail });
+  const pcb = {
+    ...board,
+    pads: [{ x_mm: 50, y_mm: 50, is_smd: true, layers: [0] }],
+    vias: [{ x_mm: 52, y_mm: 50 }, { x_mm: 53, y_mm: 54 }],
+  };
+  view.setData(pcb);
+  view.setTool('measure');
+  // At Fit the scale is 3.36 CSS pixels per mm. Both first targets are in range.
+  canvas.tap(202, 200);
+  canvas.tap(210, 188);
+  assert.deepEqual(canvas.labels, ['Δx 3.000   Δy 4.000', '5.000 mm']);
+  view.zoomBy(2);
+  view.setData(pcb, null, { front: false });
+  assert.deepEqual(canvas.labels, ['Δx 3.000   Δy 4.000', '5.000 mm']);
+  view.fit();
+  canvas.tap(202, 200);
+  assert.deepEqual(canvas.labels, [], 'Third tap starts over');
+  canvas.tap(210, 188);
+  assert.deepEqual(canvas.labels, ['Δx 1.000   Δy 4.000', '4.123 mm']);
+  view.zoomBy(2);
+  canvas.tap(200, 200); // Hidden pad, nearest via now 13.44 px away.
+  canvas.tap(200, 233.6);
+  assert.deepEqual(canvas.labels, ['Δx 0.000   Δy -5.000', '5.000 mm']);
+  view.setData({ ...pcb });
+  assert.equal(view.hasMeasurement, false, 'A different inspection can have the same design name');
+  assert.deepEqual(canvas.labels, []);
+});
 
 test('Pads on hidden layers cannot intercept a tap on visible copper', () => {
   const canvas = mockCanvas();

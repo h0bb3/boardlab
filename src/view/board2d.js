@@ -6,6 +6,7 @@ import { displayPcbText } from '../doc/explain.js';
 import { boardCaptionParts, drcSelection, issueRings } from './issues.js';
 import { canvasPalette } from '../theme.js';
 import { bindCanvasPointers } from './canvas-pointers.js';
+import { drawRuler } from './ruler.js';
 import { copperIn, copperSelection, trackRun } from '../doc/copper.js';
 
 function padVisible(pad, view, layerCount) {
@@ -35,7 +36,10 @@ function tracesByLayer(inspect) {
   return [...(inspect?.traces || [])].sort((a, b) => b.layer - a.layer);
 }
 
-export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {}, onMark = () => {} } = {}) {
+export function createBoard2D(canvas, {
+  onSelect = () => {}, onHover = () => {}, onMark = () => {}, onMeasureChange = () => {},
+  rulerBounds,
+} = {}) {
   const ctx = canvas.getContext('2d');
   let inspect = null;
   let drc = null;
@@ -53,8 +57,11 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {},
     focus_issue: '',
   };
   let selection = null;
-  let marking = false;
+  let tool = '';
   let markBox = null;
+  // Only taps fix points in board mm. The floating end follows the cursor in CSS pixels.
+  let start = null, end = null, cursor = null;
+  let rulerBase = null;
 
   // Camera state in board Y-up mm coordinates
   const cam = { cx: 0, cy: 0, scale: 8, minScale: 0.5, maxScale: 160 };
@@ -127,6 +134,7 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {},
     const prevName = inspect?.design_name;
     // View changes share one immutable inspection. Keep only its indexes.
     if (nextInspect !== inspect) {
+      resetMeasure();
       orderedTraces = tracesByLayer(nextInspect);
       netNameById.clear();
       netIdByName.clear();
@@ -519,9 +527,11 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {},
   }
 
   function draw() {
+    rulerBase = null;
     if (!ctx || canvas.hidden) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     renderToContext(ctx, cssW, cssH);
+    if (tool === 'measure' && inspect) paintMeasure();
     if (markBox) {
       const [[x0, y0], [x1, y1]] = markBox;
       ctx.strokeStyle = canvasPalette().mark;
@@ -530,6 +540,45 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {},
       ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
       ctx.setLineDash([]);
     }
+  }
+
+  // During hover only the ruler changes. Any camera, layer or board redraw invalidates the copy.
+  function paintMeasure() {
+    const tip = end || (cursor && measurePoint(...cursor));
+    if (rulerBase) {
+      ctx.resetTransform();
+      ctx.drawImage(rulerBase, 0, 0);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    if (!start && !tip?.snapped) return;
+    if (cursor && !rulerBase) {
+      rulerBase = new OffscreenCanvas(canvas.width, canvas.height);
+      rulerBase.getContext('2d').drawImage(canvas, 0, 0);
+    }
+    drawRuler(ctx, canvasPalette(), cssW, rulerBounds?.() || [0, cssH], toScreen, start, tip, !!end);
+  }
+
+  function resetMeasure() {
+    if (!start && !cursor) return;
+    start = end = cursor = null;
+    onMeasureChange();
+  }
+
+  // Unlike selection, the ruler compares all visible centres together, ignoring DRC rings.
+  function measurePoint(sx, sy) {
+    const [x, y] = toBoard(sx, sy);
+    const layers = inspect.layers?.length || 1;
+    let best = null, radius = 12 / cam.scale;
+    function consider(p) {
+      const d = Math.hypot(p.x_mm - x, p.y_mm - y);
+      if (d <= radius) {
+        best = p;
+        radius = d;
+      }
+    }
+    for (const p of inspect.pads || []) if (padVisible(p, view, layers)) consider(p);
+    for (const v of inspect.vias || []) consider(v);
+    return best ? { x: best.x_mm, y: best.y_mm, snapped: true } : { x, y };
   }
 
   function layerIndex(name) {
@@ -634,10 +683,15 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {},
 
   bindCanvasPointers(canvas, {
     zoomBy,
-    hover(sx, sy) {
+    hover(sx, sy, e) {
       if (!inspect) return;
       const [bx, by] = toBoard(sx, sy);
       onHover([Number(bx.toFixed(2)), Number(by.toFixed(2))]);
+      if (tool === 'measure' && !end) {
+        if (e.buttons) return leaveMeasure();
+        cursor = [sx, sy];
+        paintMeasure();
+      }
     },
     panBy(dx, dy) {
       cam.cx -= dx / cam.scale;
@@ -645,14 +699,27 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {},
       draw();
     },
     tap(sx, sy, e) {
-      if (!marking && !e.shiftKey) return onSelect(hitTest(sx, sy));
+      if (tool === 'measure') {
+        if (!inspect) return;
+        const point = measurePoint(sx, sy);
+        if (start && !end) end = point;
+        else {
+          start = point;
+          end = null;
+        }
+        cursor = null;
+        onMeasureChange();
+        draw();
+        return;
+      }
+      if (tool !== 'mark' && !e.shiftKey) return onSelect(hitTest(sx, sy));
       const hit = hitTest(sx, sy, { copperOnly: true });
       if (hit) onMark(hit, { toggle: true });
     },
-    wantsBox: e => !!inspect && (marking || e.shiftKey),
+    wantsBox: e => !!inspect && tool !== 'measure' && (tool === 'mark' || e.shiftKey),
     box(from, to, done) {
       markBox = done || !to ? null : [from, to];
-      if (done && to) {
+      if (done && to && tool !== 'measure') {
         const [a, b] = [toBoard(...from), toBoard(...to)];
         const area = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
         const layers = inspect.layers.filter((_, i) => layerShown(i)).map(l => l.name);
@@ -662,6 +729,14 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {},
       draw();
     },
   });
+
+  function leaveMeasure() {
+    if (!cursor) return;
+    cursor = null;
+    paintMeasure();
+    rulerBase = null;
+  }
+  canvas.addEventListener('pointerleave', leaveMeasure);
 
   canvas.addEventListener(
     'wheel',
@@ -713,8 +788,17 @@ export function createBoard2D(canvas, { onSelect = () => {}, onHover = () => {},
 
   return {
     setData,
-    setMarking(on) {
-      marking = on;
+    get tool() { return tool; },
+    get hasMeasurement() { return !!start; },
+    setTool(next) {
+      tool = next;
+      markBox = null;
+      resetMeasure();
+      draw();
+    },
+    clearMeasure() {
+      resetMeasure();
+      draw();
     },
     draw,
     fit,

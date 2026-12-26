@@ -250,6 +250,10 @@ code {
   cursor: grabbing;
 }
 
+.viewport-pane:has(#measure-btn[aria-pressed='true']) #board-canvas {
+  cursor: crosshair;
+}
+
 .view-overlay {
   position: absolute;
   left: 10px;
@@ -1928,6 +1932,7 @@ code {
   }
 
   .view-overlay.top-bar {
+    order: -2;
     position: static;
     padding: 5px 7px;
     background: var(--surface-alt);
@@ -1989,9 +1994,15 @@ code {
   }
 
   .view-overlay.bottom-bar {
-    bottom: auto;
-    top: 45px;
-    right: 6px;
+    /* Anchor the caption to the canvas even when the PCB toolbar wraps. */
+    order: -1;
+    position: relative;
+    align-items: flex-start;
+    height: 0;
+    top: 6px;
+    left: auto;
+    margin: 0 6px;
+    right: auto;
   }
 
   #selection-pill,
@@ -2103,6 +2114,37 @@ code {
 
   #engine-badge {
     display: none;
+  }
+}
+
+@media (max-width: 860px) and (height > 500px) {
+  .view-overlay.top-bar:has(#mark-chips:not([hidden])) {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  /* Keep the whole board available for taps, including the upper right corner. */
+  .view-overlay.bottom-bar:has(#board-caption:not([hidden])) {
+    height: auto;
+    top: 0;
+    margin-top: 4px;
+    align-items: center;
+  }
+
+  .bottom-bar:has(#board-caption:not([hidden])) #selection-pill {
+    display: flex;
+  }
+}
+
+@media (max-width: 1024px) and (height > 500px) {
+  .top-bar:has(#mark-chips:not([hidden])) .chip {
+    padding-inline: 4px;
+  }
+}
+
+@media (max-width: 374px) and (height > 500px) {
+  .top-bar:has(#mark-chips:not([hidden])) .chip-group {
+    gap: 2px;
   }
 }
 

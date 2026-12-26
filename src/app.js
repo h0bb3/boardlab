@@ -47,7 +47,6 @@ const isTestMode = params.has('test');
 const store = createStore();
 const routerClient = createRouterClient();
 let activeTab = 'designer';
-let markMode = false;
 let bomLines = [];
 let renderedBom = '';
 let renderedRevisions = '';
@@ -79,6 +78,19 @@ function showToast(msg) {
 }
 
 const board2d = createBoard2D($('board-canvas'), {
+  onMeasureChange: renderPcbTools,
+  rulerBounds() {
+    // On desktop the controls and banners float over the canvas. On phones they sit outside it.
+    const canvas = $('board-canvas').getBoundingClientRect();
+    let top = canvas.top, bottom = canvas.bottom;
+    for (const el of document.querySelectorAll('.top-bar, #stale-banner, #proposal-banner, #board-caption, #selection-pill')) {
+      const r = el.getBoundingClientRect();
+      if (r.bottom <= canvas.top || r.top >= canvas.bottom) continue;
+      if (r.top < canvas.top + canvas.height / 2) top = Math.max(top, r.bottom);
+      else bottom = Math.min(bottom, r.top);
+    }
+    return [top - canvas.top, bottom - canvas.top];
+  },
   onHover([x, y]) {
     if (store.state.viewMode === 'pcb') {
       $('coords-pill').textContent = `${x.toFixed(2)}, ${y.toFixed(2)} mm`;
@@ -1204,10 +1216,6 @@ function renderAll() {
     btn.setAttribute('aria-pressed', String(s.view[k] !== false));
   });
 
-  // Measure active canvas immediately after unhiding so first reveal always fits cleanly
-  if (isPcbMode) board2d.resize();
-  else schematic2d.resize();
-
   // An uncompiled project also has stale.pcb set, but has no previous board to inspect.
   const pcbStale = !!(cur && proj?.stale?.pcb);
   const canCompile = !!proj?.erc?.passed;
@@ -1220,7 +1228,7 @@ function renderAll() {
   for (const button of compileButtons) button.disabled = s.busy || !canCompile;
   for (const id of ['banner-apply-btn', 'card-apply-btn', 'banner-discard-btn', 'card-discard-btn']) $(id).disabled = s.busy;
   $('reroute-btn').disabled = s.busy || pcbStale || !s.selection?.tracks;
-  $('clear-mark-btn').disabled = !s.selection?.tracks;
+  renderPcbTools();
 
   const caption = $('board-caption');
   caption.hidden = !isPcbMode || !act;
@@ -1233,15 +1241,13 @@ function renderAll() {
 
   // Selection pill
   $('selection-this').hidden = !s.selection;
-  $('selection-label').textContent = s.selection
-    ? s.selection.label
-    : isPcbMode && act
-      ? markMode
-        ? 'Tap tracks and vias, or drag an area'
-        : `${act.inspect.design_name} · tap any pad, trace, via, or DRC ring`
-      : proj
-        ? `${proj.meta.name} (${s.viewMode}) · tap any block, symbol, or ERC ring`
-        : 'No project loaded';
+  const pcbHint = board2d.tool === 'measure' ? 'Tap two points to measure · Clear to reset'
+    : board2d.tool === 'mark' ? 'Tap tracks and vias, or drag an area'
+    : 'Tap a pad, trace, via, or DRC ring';
+  $('selection-label').textContent = s.selection ? s.selection.label
+    : isPcbMode && act ? pcbHint
+    : proj ? `${proj.meta.name} (${s.viewMode}) · tap any block, symbol, or ERC ring`
+    : 'No project loaded';
 
   // Proposal banner + Route tab card
   const prop = s.proposal;
@@ -1262,6 +1268,11 @@ function renderAll() {
       `</div>` +
       `<p class="hint" style="margin-top:8px">SHA-256: <code>${escapeHtml(prop.sha256.slice(0, 16))}…</code></p>`;
   }
+
+  // On mobile the caption and banners take space. Size the bitmap after all of them
+  // have switched, before a tool or PNG download can read the newly visible canvas.
+  if (isPcbMode) board2d.resize();
+  else schematic2d.resize();
 
   // KPI strip in Designer tab (adapts smoothly to Blocks/Schematic vs PCB!)
   const cost = proj && estimateProjectCost(proj, s.costQty);
@@ -1675,7 +1686,9 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (!dropOverlay.hidden) hideDropOverlay();
   else if (!$('modal-backdrop').hidden) closeModal();
-  else if (activeTab === 'route' && !$('clear-net-btn').hidden) highlightOpenNet('');
+  else if (store.state.viewMode === 'pcb' && board2d.tool === 'measure') {
+    if (!isWorkspaceBlocked() && !e.target.isContentEditable && !e.target.closest('input, textarea, select')) board2d.clearMeasure();
+  } else if (activeTab === 'route' && !$('clear-net-btn').hidden) highlightOpenNet('');
   else if (!e.target.closest('input, textarea')) clearMarking();
 });
 
@@ -1857,10 +1870,17 @@ document.querySelectorAll('[data-mode]').forEach((btn) => {
   });
 });
 
-function setMarkMode(on) {
-  markMode = on;
-  board2d.setMarking(on);
-  $('mark-btn').setAttribute('aria-pressed', String(on));
+function renderPcbTools() {
+  const measuring = board2d.tool === 'measure';
+  $('measure-btn').setAttribute('aria-pressed', String(measuring));
+  $('mark-btn').setAttribute('aria-pressed', String(board2d.tool === 'mark'));
+  const clear = $('clear-mark-btn');
+  clear.title = measuring ? 'Clear the measurement (Esc)' : 'Clear the marking (Esc)';
+  clear.disabled = measuring ? !board2d.hasMeasurement : !store.state.selection?.tracks;
+}
+
+function setPcbTool(tool) {
+  board2d.setTool(tool);
   renderAll();
 }
 
@@ -1870,11 +1890,16 @@ function clearMarking() {
   commands.syncCanvases();
 }
 
-$('mark-btn').addEventListener('click', () => setMarkMode(!markMode));
-$('clear-mark-btn').addEventListener('click', clearMarking);
+for (const tool of ['measure', 'mark']) {
+  $(`${tool}-btn`).addEventListener('click', () => setPcbTool(board2d.tool === tool ? '' : tool));
+}
+$('clear-mark-btn').addEventListener('click', () => {
+  if (board2d.tool === 'measure') board2d.clearMeasure();
+  else clearMarking();
+});
 $('reroute-btn').addEventListener('click', () => {
   // The proposal is for looking around, so dragging pans again.
-  setMarkMode(false);
+  setPcbTool('');
   designer.stepReroute('Reroute this.');
 });
 document.querySelectorAll('[data-layer]').forEach((btn) => {

@@ -206,6 +206,17 @@ non-obvious facts here in the same commit as the work.
   at the same value. Redraw on data changes and actual size or pixel ratio
   changes. Treat inspections as immutable and key drawing indexes by object
   identity. A preview and the approved board may share a design name.
+- **PCB ruler** measures in board mm with positive Y up. Compare all visible
+  pad and via centres within 12 CSS pixels together. The normal hit test
+  prioritises DRC and vias, so it can choose a more distant point. Keep taps
+  at full precision until formatting the result. A new inspection clears
+  the points, even if its design name is unchanged. Measure takes precedence
+  over Shift, and Clear and Esc leave the existing selection and net alone.
+  Only the live canvas and its PNG include the ruler. At 390 × 844 the PCB
+  toolbar wraps to two rows. Keep the dimensions above the canvas so they
+  cannot obscure an endpoint in the top right corner. Resize both views
+  after updating the caption and banners. Otherwise a PNG requested before
+  the next animation frame can have the previous view's caption height.
 - **Download view PNG** in Export captures the visible canvas at its current
   resolution, including zoom, highlights and any pending PCB preview. MCP
   screenshots refit the camera. Board and fabrication files still use the
@@ -338,8 +349,8 @@ non-obvious facts here in the same commit as the work.
   has 451 px. Keep “this” and coordinates together below the caption
   and notifications clear of both the caption and the Checks footer.
   On mobile and low landscape viewports (`<= 860 px` or landscape `<= 500 px`
-  tall), `#sch-status-group` floats below `.top-bar` (`top: 45px; right: 6px`,
-  matching `#board-caption` in PCB mode) so `Blocks`/`Schematic`/`PCB` and
+  tall), `#sch-status-group` floats below `.top-bar` (`top: 45px; right: 6px`)
+  so `Blocks`/`Schematic`/`PCB` and
   `Fit`/`−`/`+` always fit inside 390 px without clipping `+` even when
   `USB-C · ERC PASS` is shown with wide fonts, and `#sch-status-group` is
   hidden in PCB mode so it leaves no empty flex gap.
