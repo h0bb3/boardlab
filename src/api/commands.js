@@ -16,6 +16,7 @@ import { selectionForAgent } from '../doc/copper.js';
 import { describeCopper, editCopper, editReply, requireKnownArgs } from '../doc/edit.js';
 import { markedCopper, requireSeenProposal, rerouteCopper } from '../doc/reroute.js';
 import { openedLabel, openProjectFile, projectFile } from '../doc/project-file.js';
+import { exportStl } from '../doc/stl.js';
 import { requirementLabel } from '../doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../eda/erc.js';
 import { estimateProjectCost, searchParts } from '../eda/library.js';
@@ -886,8 +887,8 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
     }
 
     if (name === 'export_files') {
-      if (!['project', 'board', 'fab', 'manifest'].includes(a.kind)) {
-        throw new Error('export_files kind must be "project", "board", "fab", or "manifest".');
+      if (!['project', 'board', 'fab', 'manifest', 'stl'].includes(a.kind)) {
+        throw new Error('export_files kind must be "project", "board", "fab", "manifest", or "stl".');
       }
       const target = a.target ?? 'current';
       if (target !== 'current' && target !== 'proposal') {
@@ -895,6 +896,9 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       }
       if (a.download !== undefined && typeof a.download !== 'boolean') {
         throw new Error('export_files download must be a boolean.');
+      }
+      if (a.include_components !== undefined && typeof a.include_components !== 'boolean') {
+        throw new Error('export_files include_components must be a boolean.');
       }
       if (a.kind === 'project') {
         const { filename, text } = projectFile(requireProject());
@@ -935,6 +939,21 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       }
 
       requireCurrentPcb(store.currentProject());
+      if (a.kind === 'stl') {
+        const { filename, data, info } = exportStl(entry, store.currentProject()?.schematic.symbols, {
+          includeComponents: a.include_components !== false, ascii: a.download !== true,
+        });
+        const bytes = a.download === true ? data : enc.encode(data);
+        if (a.download !== true && bytes.length > INLINE_LIMIT_BYTES) {
+          throw new Error(
+            `The inline export limit is 64 KiB (${filename} is ${bytes.length} bytes as text). Pass download: true for a binary STL, or include_components: false for a smaller one.`
+          );
+        }
+        const saved = { kind: 'stl', target, filename, bytes: bytes.length, sha256: await sha256Hex(bytes), ...info };
+        if (a.download !== true) return { ...saved, text: data };
+        triggerDownload(filename, bytes, 'model/stl');
+        return { ...saved, downloaded: true };
+      }
       if (entry.format === 'dsn') {
         throw new Error(
           'Gerber/Excellon fabrication export is not available for Specctra .dsn boards because routed traces live in the .ses session file. Download the .ses file, import it into the original KiCad .kicad_pcb, and export fabrication files from the .kicad_pcb.'

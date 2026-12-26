@@ -18,7 +18,8 @@ function footprintInfo(bytes) {
     const ref = prop('Reference');
     if (!ref) continue;
     const attrs = child(fp, 'attr') || [];
-    const excluded = attrs.includes('exclude_from_pos_files') || attrs.includes('dnp') || attrs.includes('virtual');
+    const dnp = attrs.includes('dnp');
+    const excluded = attrs.includes('exclude_from_pos_files') || dnp || attrs.includes('virtual');
     const previous = info.get(ref);
     if (previous && excluded) continue; // Mounting holes can share a reference.
     const at = child(fp, 'at');
@@ -34,7 +35,7 @@ function footprintInfo(bytes) {
       footprint: fp[1], value: prop('Value'), rotation: Number(at?.[3] ?? 0),
       point: at && !onLead ? [Number(at[1]), -Number(at[2])] : null,
       back: child(fp, 'layer')?.[1] === 'B.Cu',
-      excluded, duplicate: previous && !previous.excluded,
+      excluded, dnp, duplicate: previous && !previous.excluded,
     });
   }
   return info;
@@ -56,7 +57,7 @@ export function placements(inspect, symbols = [], boardBytes) {
       mpn: part?.mpn || '', lcsc: part?.lcsc || '',
       side: back ? 'Bottom' : 'Top', point_mm: fp?.point ?? [c.x_mm, c.y_mm],
       rotation_deg: Number(((angle % 360 + 360) % 360).toFixed(6)) % 360,
-      excluded: !!fp?.excluded, ambiguous: !!(info && !fp) || !!fp?.duplicate || parts.has(ref),
+      excluded: !!fp?.excluded, dnp: !!fp?.dnp, ambiguous: !!(info && !fp) || !!fp?.duplicate || parts.has(ref),
     });
   }
   return parts;

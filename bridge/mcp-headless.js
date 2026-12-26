@@ -19,6 +19,7 @@ import {
 import { describeCopper, editCopper, editReply, requireKnownArgs } from '../src/doc/edit.js';
 import { markedCopper, requireSeenProposal, rerouteCopper } from '../src/doc/reroute.js';
 import { openedLabel, openProjectFile, projectFile } from '../src/doc/project-file.js';
+import { exportStl } from '../src/doc/stl.js';
 import { appendRevision, requirementLabel, routingLabel } from '../src/doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../src/eda/erc.js';
 import { estimateProjectCost, searchParts } from '../src/eda/library.js';
@@ -828,8 +829,8 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         };
       }
       if (name === 'export_files') {
-        if (!['project', 'board', 'fab', 'manifest'].includes(a.kind)) {
-          return errText('export_files kind must be "project", "board", "fab", or "manifest".');
+        if (!['project', 'board', 'fab', 'manifest', 'stl'].includes(a.kind)) {
+          return errText('export_files kind must be "project", "board", "fab", "manifest", or "stl".');
         }
         const target = a.target ?? 'current';
         if (target !== 'current' && target !== 'proposal') {
@@ -837,6 +838,9 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         }
         if (a.download !== undefined && typeof a.download !== 'boolean') {
           return errText('export_files download must be a boolean.');
+        }
+        if (a.include_components !== undefined && typeof a.include_components !== 'boolean') {
+          return errText('export_files include_components must be a boolean.');
         }
         if (a.kind === 'project') {
           const { filename, text } = projectFile(requireProject());
@@ -892,6 +896,22 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           });
         }
         requireCurrentPcb(currentProject());
+        if (kind === 'stl') {
+          const { filename, data, info } = exportStl(entry, currentProject()?.schematic.symbols, {
+            includeComponents: a.include_components !== false, ascii: !a.download,
+          });
+          const bytes = Buffer.from(data);
+          if (!a.download && bytes.length > INLINE_LIMIT_BYTES) {
+            return errText(
+              `The inline export limit is 64 KiB (${filename} is ${bytes.length} bytes as text). Call export_files with download: true for a binary STL, or include_components: false for a smaller one.`
+            );
+          }
+          const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+          const saved = { kind, target, filename, bytes: bytes.length, sha256, ...info };
+          if (!a.download) return okJson({ ...saved, text: data });
+          const { fileId } = downloads.put(filename, bytes, 'model/stl');
+          return okJson({ ...saved, downloaded: true, fileId, header: 'X-BoardLab-File' });
+        }
         if (entry.format === 'dsn') {
           return errText(
             'Gerber/Excellon fabrication export is not available for Specctra .dsn routing files because routed traces live in the exported .ses session. Export kind: "board" (.ses), import it into the original KiCad .kicad_pcb, and export fabrication files from the .kicad_pcb.'

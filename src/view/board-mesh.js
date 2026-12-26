@@ -58,11 +58,18 @@ function partFrame({ lands, box, back, ref, chip }, symbol) {
   return { kind, x, y, angle, back, width, depth, pins, chip, smd: a.is_smd };
 }
 
-// Bodies use local X/Y and positive height above the mounting face.
-function drawPart(part, quad, shadows) {
+// Bodies use local X/Y and positive height above the mounting face. Each is a
+// closed solid with outward faces, which the STL export relies on.
+function drawPart(part, face, shadows) {
   const { kind, x, y, angle, back, width, depth, pins, chip, smd } = part;
+  // Mirroring a part to the back reverses its winding.
+  const quad = !back ? face : (a, b, c, d, finish) => (d ? face(a, d, c, b, finish) : face(a, c, b, null, finish));
   const c = Math.cos(angle), s = Math.sin(angle);
   const point = (u, v, h) => [x + u * c - v * s, y + u * s + v * c, (back ? -1 : 1) * (HALF_THICKNESS + h)];
+  // One lead per position, with bodies that leave a gap at a tight pitch.
+  const leads = pins.filter(([u, v], i) => pins.findIndex(p => Math.hypot(p[0] - u, p[1] - v) < 0.05) === i);
+  const pitch = leads.reduce((least, [u, v], i) => leads.slice(i + 1)
+    .reduce((d, p) => Math.min(d, Math.hypot(p[0] - u, p[1] - v)), least), Infinity);
   function shadow(u, v, w, d) {
     const [sx, sy] = point(u, v, 0);
     shadows.push({ x: sx, y: sy, angle, width: w, depth: d, back });
@@ -108,12 +115,14 @@ function drawPart(part, quad, shadows) {
     const outer = profile.map(([a, b]) => point(mouth, a, h / 2 + b));
     const inner = profile.map(([a, b]) => point(mouth, a * 0.95, h / 2 + b * 0.87));
     const far = profile.map(([a, b]) => point(1.15, a, h / 2 + b));
+    const inside = profile.map(([a, b]) => point(0.95, a * 0.95, h / 2 + b * 0.87));
     for (let i = 0; i < outer.length; i++) {
       const j = (i + 1) % outer.length;
-      quad(outer[i], far[i], far[j], outer[j], shell);
-      quad(outer[i], outer[j], inner[j], inner[i], tin);
-      quad(inner[i], inner[j], far[j], far[i], dark);
-      quad(far[j], far[i], point(1.15, 0, h / 2), null, plastic);
+      quad(outer[j], far[j], far[i], outer[i], shell);
+      quad(inner[i], inner[j], outer[j], outer[i], tin);
+      quad(inside[i], inside[j], inner[j], inner[i], dark);
+      quad(inside[j], inside[i], point(0.95, 0, h / 2), null, dark);
+      quad(far[i], far[j], point(1.15, 0, h / 2), null, plastic);
     }
     const tongue = typeC ? 1.35 : 0.3;
     box(1.1 - length / 2 + 0.35, 0, tongue, length - 0.75, w * 0.76, 0.52, typeC ? plastic : [0x2965a8, 0.1]);
@@ -134,19 +143,21 @@ function drawPart(part, quad, shadows) {
     }
     for (let i = 0; i < 7; i++) {
       box(4.45, -3.6 + i * 1.2, 0.8, 2.95, 0.3, 0.05, gold);
-      if (i < 6) box(i % 2 ? 3.125 : 5.775, -3 + i * 1.2, 0.8, 0.3, 0.9, 0.05, gold);
+      if (i < 6) box(i % 2 ? 3.125 : 5.775, -3 + i * 1.2, 0.8, 0.28, 1, 0.05, gold);
     }
   } else if (kind === 'swd_header' || kind === 'terminal') {
-    for (const [u, v] of pins) {
+    for (const [u, v] of leads) {
       if (kind === 'terminal') {
-        shadow(u, v, 4.95, 5);
-        box(u, v, 0, 4.95, 5, 6, [0x267d91, 0.15], 0.25);
+        const w = Math.min(4.95, pitch * 0.99);
+        shadow(u, v, w, 5);
+        box(u, v, 0, w, 5, 6, [0x267d91, 0.15], 0.25);
         prism(u, v, 6, circle(1.7), 0.08, dark);
         prism(u, v, 6.08, circle(1.35), 0.15, tin);
         box(u, v, 6.23, 2.5, 0.32, 0.03, plastic);
       } else {
         shadow(u, v, 2.38, 2.38);
-        box(u, v, 0, 2.5, 2.5, 2.35, plastic, 0.35);
+        const w = Math.min(2.5, pitch * 0.99);
+        box(u, v, 0, w, w, 2.35, plastic, 0.35);
         box(u, v, 2.35, 0.64, 0.64, 5.8, gold, 0.1);
       }
     }
@@ -186,10 +197,12 @@ function drawPart(part, quad, shadows) {
   } else {
     const w = width * 0.54, d = depth * 0.83, h = smd ? 1.45 : 3.1;
     shadow(0, 0, w, d);
-    for (const [u, v] of pins) {
+    const lead = Math.min(0.45, pitch * 0.9);
+    for (const [u, v] of leads) {
       const reach = Math.max(0, Math.abs(u) - w / 2);
-      box(u, v, 0, 0.46, 0.45, 0.82, tin);
-      box(u - Math.sign(u) * reach / 2, v, 0.55, reach + 0.46, 0.45, 0.27, tin);
+      // Different heights: solids that share an edge make an STL ambiguous.
+      box(u, v, 0, 0.46, lead, 0.82, tin);
+      box(u - Math.sign(u) * reach / 2, v, 0.55, reach + 0.46, lead, 0.26, tin);
     }
     box(0, 0, 0.28, w, d, h, plastic, 0.24);
     prism(-w * 0.32, d * 0.34, h + 0.28, circle(Math.min(0.36, w * 0.095)), 0.02, [0x686b72, 0.2]);

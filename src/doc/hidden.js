@@ -33,7 +33,7 @@ function polyPoints(node) {
 
 /** A drawing as a shape in its own frame, KiCad's Y down. Closed drawings count as filled.
  * slack is how far the router's coarser version of a curve can be from this one. */
-function drawing(node) {
+export function drawing(node) {
   const kind = node[0].replace(/^[fg][pr]_/, '');
   const width = Number((child(node, 'width') ?? child(child(node, 'stroke') ?? [], 'width'))?.[1] ?? 0);
   const at = name => point(child(node, name));
@@ -64,16 +64,16 @@ function drawing(node) {
 }
 
 /** Rotate by KiCad's counter-clockwise degrees, move, and turn Y up. */
-function place(shape, [x, y], degrees) {
+export function place(shape, [x, y], degrees) {
   const a = (degrees * Math.PI) / 180;
   const [cos, sin] = [Math.cos(a), Math.sin(a)];
   return { ...shape, pts: shape.pts.map(([px, py]) => [x + px * cos + py * sin, -(y - px * sin + py * cos)]) };
 }
 
 const outlineEdges = pts => pts.map((p, i) => [p, pts[(i + 1) % pts.length]]);
-const shapeEdges = s => (s.filled ? outlineEdges(s.pts) : s.pts.slice(1).map((p, i) => [s.pts[i], p]));
-const isEdge = node => child(node, 'layer')?.[1] === 'Edge.Cuts';
-const DRAWN = /^(gr|fp)_(line|rect|poly|circle|arc|curve)$/;
+export const shapeEdges = s => (s.filled ? outlineEdges(s.pts) : s.pts.slice(1).map((p, i) => [s.pts[i], p]));
+export const isEdge = node => child(node, 'layer')?.[1] === 'Edge.Cuts';
+export const DRAWN = /^(gr|fp)_(line|rect|poly|circle|arc|curve)$/;
 
 /**
  * @param {string} text the .kicad_pcb

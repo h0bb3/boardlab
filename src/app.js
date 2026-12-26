@@ -27,6 +27,7 @@ import {
   toggleRefPlaced,
 } from './doc/assemble.js';
 import { cplCsv } from './doc/cpl.js';
+import { measureStl } from './doc/stl.js';
 import { searchNets, summarizeNets } from './doc/nets.js';
 import { fileSlug, MAX_PROJECT_FILE_BYTES } from './doc/project-file.js';
 import { zipFiles } from './doc/zip.js';
@@ -736,6 +737,7 @@ function switchTab(tab) {
   if (pendingScrollResets.has(tab)) resetPanelScroll(tab);
   if (tab === 'route' && pendingNetReveal) revealHighlightedNet();
   if (prevTab === 'parts' || tab === 'parts') renderAll();
+  if (tab === 'export') renderStl();
   if (tab === 'designer') {
     const logEl = $('chat-log');
     if (logEl && logEl.clientHeight > 0) {
@@ -1885,6 +1887,8 @@ function renderAll() {
     : !cur ? 'Compile or open a KiCad PCB to export component placements.'
     : `Approved Revision ${rev.revision} · mm, Y up. Verify PCB positions and rotations before assembly. 3D bodies are estimates.`;
 
+  renderStl();
+
   // A PNG follows the visible canvas, including a pending proposal or a previous PCB.
   let pngLabel = '';
   if (s.viewMode === 'blocks' && proj?.blocks.length) pngLabel = 'Blocks';
@@ -1947,6 +1951,40 @@ function renderAll() {
 
   renderBridgeState();
   renderChatMode();
+}
+
+// Measure the model only while its card can be read, and once per board.
+let stlModel = {};
+function renderStl() {
+  const cur = store.current(), proj = store.currentProject();
+  const stale = !!proj?.stale?.pcb;
+  const includeComponents = $('stl-components').checked;
+  const ready = !!cur && !stale;
+  if (ready && activeTab === 'export') {
+    const symbols = proj?.schematic.symbols;
+    if (stlModel.inspect !== cur.inspect || stlModel.symbols !== symbols || stlModel.includeComponents !== includeComponents) {
+      stlModel = { inspect: cur.inspect, symbols, includeComponents };
+      try {
+        Object.assign(stlModel, measureStl(cur, symbols, { includeComponents }));
+      } catch (error) {
+        console.warn('3D model:', error.message);
+        stlModel.error = 'Could not build a 3D model of this board outline.';
+      }
+    }
+  }
+  const { size_mm, board_mm, skipped_openings: skipped, error } = ready ? stlModel : {};
+  const size = mm => `${mm.map(v => Number(v.toFixed(2))).join(' × ')} mm`;
+  $('stl-components').disabled = !ready;
+  $('dl-stl-btn').disabled = !ready || !!error || store.state.busy;
+  $('stl-size').textContent = size_mm ? size(size_mm) : '';
+  $('stl-hint').textContent = stale ? 'Recompile the PCB to update the 3D model.'
+    : !cur ? 'Compile or open a PCB to export a 3D model.'
+    : error || (!board_mm ? '' : [
+      `Approved Revision ${store.currentRev().revision}`,
+      includeComponents ? `· PCB ${size(board_mm)}. Component bodies are estimates.` : '· Bare board.',
+      cur.format === 'dsn' ? 'DSN files can lack drill sizes and board thickness.' : '',
+      skipped ? `${skipped} ${skipped === 1 ? 'opening' : 'openings'} could not be included.` : '',
+    ].filter(Boolean).join(' '));
 }
 
 function openModal(title, mode, html) {
@@ -2735,6 +2773,15 @@ $('dl-cpl-btn').addEventListener('click', () => {
   } catch (error) {
     showToast(error.message);
   }
+});
+
+$('stl-components').addEventListener('change', renderAll);
+
+$('dl-stl-btn').addEventListener('click', async () => {
+  const res = await commands.run('export_files', {
+    kind: 'stl', target: 'current', include_components: $('stl-components').checked, download: true,
+  });
+  showToast(res.ok ? `Downloaded ${res.result.filename}` : res.error);
 });
 
 function showFabToast(message, open) {

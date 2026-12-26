@@ -2459,6 +2459,59 @@ async function checkAssembly(cdp, sessionId, shotDir, mobile, profileDir, design
   console.log(`  ${device} ${design}: 3D selection, highlight, Esc, empty space and ${lines.length} CPL rows passed`);
 }
 
+/** Download the assembled and the bare board, and measure the files themselves. */
+async function checkStl(cdp, sessionId, shotDir, mobile, profileDir, design) {
+  const device = mobile ? 'mobile' : 'desktop';
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const click = id => (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, `document.getElementById('${id}')`);
+  const text = id => js(`document.getElementById('${id}').textContent`);
+  const button = "document.getElementById('dl-stl-btn')";
+  const board = design === 'zigbee-dongle' ? [52, 24, 1.6] : [52.07, 46.355, 1.6];
+  const sizes = [];
+  await js(`document.querySelector('[data-tab="export"]').click()`);
+  for (const components of [true, false]) {
+    if (!components) await click('stl-components');
+    assert.equal(await js("document.getElementById('stl-components').checked"), components);
+    assert.equal(await js(`${button}.disabled`), false);
+    await revealDownload(js, button);
+    await cdp.waitFor(sessionId, "document.getElementById('toast').hidden");
+    assert.ok(await js(`(() => {
+      const card = ${button}.closest('.section-card'), box = card.getBoundingClientRect();
+      const parts = [...card.querySelectorAll('h3,button,label,#stl-size,#stl-hint')].map(el => el.getBoundingClientRect());
+      return card.scrollWidth <= card.clientWidth && parts.every((r, i) => r.width > 0 && r.left >= box.left && r.right <= box.right &&
+        parts.slice(i + 1).every(q => r.right <= q.left || q.right <= r.left || r.bottom <= q.top || q.bottom <= r.top));
+    })()`), 'The STL card fits without overlaps');
+    await cdp.shot(sessionId, shotDir, `${device}-stl-${design}-${components ? 'assembled' : 'bare'}.png`);
+    const downloadPath = path.join(profileDir, `stl-${device}-${design}-${components}`);
+    const file = path.join(downloadPath, `${design}.stl`);
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+    await click('dl-stl-btn');
+    for (let i = 0; i < 100 && !fs.statSync(file, { throwIfNoEntry: false })?.size; i++) await sleep(100);
+    const stl = fs.readFileSync(file);
+    const count = stl.readUInt32LE(80);
+    assert.equal(stl.length, 84 + 50 * count);
+    const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+    let volume = 0;
+    for (let i = 0; i < count; i++) {
+      const [n, a, b, c] = [0, 1, 2, 3].map(k => [0, 4, 8].map(at => stl.readFloatLE(84 + 50 * i + 12 * k + at)));
+      for (const p of [a, b, c]) p.forEach((v, k) => { low[k] = Math.min(low[k], v); high[k] = Math.max(high[k], v); });
+      assert.ok(n.every(Number.isFinite));
+      volume += (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6;
+    }
+    assert.ok(volume > board[0] * board[1] * 1.3, `Faces point outward (${volume} mm³)`);
+    const size = high.map((v, k) => v - low[k]);
+    assert.ok(Math.abs(low[2]) < 1e-4, 'Rests on Z = 0');
+    const shown = (await text('stl-size')).replace(' mm', '').split(' × ').map(Number);
+    size.forEach((v, k) => assert.ok(Math.abs(v - shown[k]) < 0.006, `${size} is shown as ${shown}`));
+    if (!components) size.forEach((v, k) => assert.ok(Math.abs(v - board[k]) < 0.02, `${size} is not ${board}`));
+    assert.match(await text('stl-hint'), components ? /^Approved Revision \d+ · PCB .* estimates\.$/ : /Bare board\.$/);
+    sizes.push([...size, count]);
+  }
+  assert.ok(sizes[0][2] > sizes[1][2] + 3 && sizes[0][3] > sizes[1][3] + 2000, 'Components add height and detail');
+  await click('stl-components');
+  console.log(`  ${device} ${design}: STL ${sizes[0].slice(0, 3).map(v => v.toFixed(2)).join(' × ')} mm, ${sizes[0][3]} triangles, and bare board passed`);
+}
+
 /** Decode the actual download and compare it with the displayed canvas, including high-DPI pixels. */
 async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir, only3d = false) {
   const device = mobile ? 'mobile' : 'desktop';
@@ -2514,6 +2567,7 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir, only3d
   try {
     await run('load_project');
     assert.equal(await js("document.getElementById('dl-cpl-btn').disabled"), true);
+    assert.equal(await js("document.getElementById('dl-stl-btn').disabled"), true);
     if (only3d) {
       await run('compile_to_pcb');
       await run('route_board', { engine: 'wasm', apply: false });
@@ -2536,12 +2590,16 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir, only3d
     }
     await check3D(cdp, sessionId, shotDir, mobile, download, 'zigbee-dongle');
     await checkAssembly(cdp, sessionId, shotDir, mobile, profileDir, 'zigbee-dongle');
+    await checkStl(cdp, sessionId, shotDir, mobile, profileDir, 'zigbee-dongle');
     await run('load_board', { demo: 'ecc83' });
     await check3D(cdp, sessionId, shotDir, mobile, download, 'ecc83');
     await checkAssembly(cdp, sessionId, shotDir, mobile, profileDir, 'ecc83');
+    await checkStl(cdp, sessionId, shotDir, mobile, profileDir, 'ecc83');
     await run('load_board', { demo: 'sonde_xilinx-dsn' });
     assert.equal(await js("document.getElementById('dl-cpl-btn').disabled"), true);
     assert.match(await js("document.getElementById('cpl-hint').textContent"), /DSN/);
+    assert.equal(await js("document.getElementById('dl-stl-btn').disabled"), false);
+    assert.match(await js("document.getElementById('stl-hint').textContent"), /DSN files can lack drill sizes/);
     if (only3d) return;
     await download('pcb', 'PCB', 'sonde_xilinx');
   } finally {

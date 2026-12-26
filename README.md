@@ -100,6 +100,14 @@ and RS-274X Gerber + Excellon drill export.
   Check pickup centres and orientations against the assembly preview,
   especially for asymmetric parts. Recompile after schematic edits.
   For a DSN, open the original KiCad board to export placements.
+- **3D model for an enclosure** — Choose **Export → Download 3D STL** for the
+  approved board in millimetres, ready for a slicer or CAD. The model rests on
+  Z = 0 and is centred on the board in X and Y. Clear **Include components**
+  for the bare board. Holes, slots, cutouts and thickness come from the KiCad
+  file. Parts marked DNP and blind vias are left out. Component bodies are
+  estimates, so check critical clearances against the manufacturers' models. A
+  DSN can lack drill sizes and is assumed to be 1.6 mm thick. Agents use
+  `export_files` with `kind: "stl"`.
 - **Schematic → real KiCad 9 PCB compiler (`src/eda/pcb-compiler.js`):**
   Compiles the verified schematic + footprints + RF antenna keepout zones into
   real `.kicad_pcb` + `.kicad_pro` files ready for autorouting.

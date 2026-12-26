@@ -261,6 +261,23 @@ non-obvious facts here in the same commit as the work.
   Read the missing fields and placement exclusions from the corresponding
   board bytes. R1 is actually at 270° and P5–P8 are excluded mounting
   holes. A DSN can name footprints but lacks the KiCad assembly flags.
+- **STL (`src/doc/stl.js`)** takes the component bodies from the 3D mesh and
+  builds the board itself. `drawPart` must therefore draw closed solids with
+  outward faces, also on the back, and no two may share an edge. The 3D shader
+  hides all these mistakes. The inspection lacks unplated holes, slots,
+  cutouts and the board thickness, so read them from the KiCad bytes. PIC
+  Programmer has seven unplated holes (six 4.3 mm, one 3.5 mm) that the 3D
+  view does not show. It can also take a cutout for the board when the outline
+  has KiCad 5 arcs (centre, start and angle), so the largest closed Edge.Cuts
+  loop wins. Corners are whole 0.1 µm steps, which keeps the triangulation
+  exact and shared edges identical. Of two overlapping
+  openings the larger one wins. The other is left out and counted in
+  `skipped_openings`, as are blind vias and openings across the edge. Export only measures the model (`measureStl`). A
+  grid keeps the triangulation near-linear, since 1,600 vias took 6 s without
+  one. Use the approved, up-to-date PCB, as for CPL. DSN works but assumes 1.6
+  mm and lacks some drills. MCP gets ASCII inline, where only a small bare
+  board fits in 64 KiB, and binary with `download: true`. `--3d` in the E2E
+  suite covers the downloads.
 - **Interactive assembly checklist (`src/doc/assemble.js`)** shares
   `placements()` with CPL and 3D so mounting holes, DNP and excluded
   footprints are omitted and KiCad side/value/footprint data stay aligned.

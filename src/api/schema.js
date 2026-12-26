@@ -494,14 +494,15 @@ export const TOOLS = [
   ),
   tool(
     'export_files',
-    'Exports the editable schematic project (.boardlab.json, reopened with load_project), a board snapshot (.kicad_pcb or .ses) or a fabrication package (RS-274X Gerbers for copper, solder mask, board outline + Excellon .drl drill file + manifest). Reports open_connections for an exported board or fabrication target. Warn the user if nonzero. Copper zones may need refilling in KiCad. If pcb_stale is true, recompile before requesting fab or manifest. Inline text stops at 64 KiB. Pass download: true for larger exports.',
+    'Exports the editable schematic project (.boardlab.json, reopened with load_project), a board snapshot (.kicad_pcb or .ses), a fabrication package (RS-274X Gerbers for copper, solder mask, board outline + Excellon .drl drill file + manifest) or a 3D model of the assembled board for enclosures and CAD (.stl). Reports open_connections for an exported board or fabrication target. Warn the user if nonzero. Copper zones may need refilling in KiCad. If pcb_stale is true, recompile before requesting fab, manifest or stl. Inline text stops at 64 KiB. Pass download: true for larger exports.',
     {
-      kind: str('What to export: "project" (requirements, blocks, parts and schematic of the current revision, without the PCB), "board" (routed .kicad_pcb or .ses), "fab" (RS-274X Gerbers + Excellon drill + manifest), or "manifest" (fab summary only).', {
-        enum: ['project', 'board', 'fab', 'manifest'],
+      kind: str('What to export: "project" (requirements, blocks, parts and schematic of the current revision, without the PCB), "board" (routed .kicad_pcb or .ses), "fab" (RS-274X Gerbers + Excellon drill + manifest), "manifest" (fab summary only), or "stl" (closed solids in millimetres, resting on Z = 0 and centred on the board in X and Y; component bodies are estimates). An STL is binary with download: true and ASCII text inline, and reports size_mm, board_mm, triangles and skipped_openings (cutouts, holes or blind vias that could not be included). Parts marked DNP are left out.', {
+        enum: ['project', 'board', 'fab', 'manifest', 'stl'],
       }),
       target: str('Which board state to export: "current" (default, approved revision) or "proposal".', {
         enum: ['current', 'proposal'],
       }),
+      include_components: bool('Only for kind "stl": true (default) for the board with its components, false for the bare board.'),
       download: bool('If true, triggers a local browser download or stores a private downloadable fileId with SHA-256 on the relay (required over 64 KiB).'),
     },
     ['kind']
