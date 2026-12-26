@@ -623,7 +623,8 @@ export function createSchematic2D(canvas, { onSelect = () => {}, onHover = () =>
 
     g.save();
     g.fillStyle = pal.bg;
-    g.fillRect(0, 0, w, h);
+    // Cover the last pixel even when a fractional device scale rounds the bitmap up.
+    g.fillRect(0, 0, w + 1 / dpr, h + 1 / dpr);
 
     // Subtle technical dot grid
     const gridPx = Math.max(14, Math.min(34, useCam.scale * 2));

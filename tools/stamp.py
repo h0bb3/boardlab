@@ -47,5 +47,6 @@ if __name__ == "__main__":
             sys.exit(1)
         print("src/version.js is current")
     else:
-        TARGET.write_text(stamp(), encoding="utf-8", newline="")
-        print("stamped", stamp().split("'")[1])
+        content = stamp()
+        TARGET.write_text(content, encoding="utf-8", newline="")
+        print("stamped", content.split("'")[1])

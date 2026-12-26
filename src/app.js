@@ -1366,7 +1366,7 @@ function renderAll() {
   $('run-route-btn').disabled =
     s.busy || !cur || pcbStale || (s.enginePref === 'server' && (!s.serverConsent || !s.serverAvailable));
 
-  // Export and its cached files always use the approved PCB, even during a preview.
+  // Board and fabrication files always use the approved PCB, even during a preview.
   const exportNotice = $('export-notice');
   const isDsn = cur?.format === 'dsn';
   const canExportFab = !!cur && !pcbStale && !isDsn;
@@ -1387,7 +1387,7 @@ function renderAll() {
       'Specctra .dsn routing produces a .ses session file. Import the .ses into KiCad (.kicad_pcb) before exporting Gerbers and drill files.';
   } else if (prop) {
     const count = warning ? ` with ${fmtOpenConnections(stats.open_connections)}` : '';
-    notice = `Export uses approved Revision ${rev.revision}${count}. Apply the pending proposal to include its routing.`;
+    notice = `Board and fabrication files use approved Revision ${rev.revision}${count}. Apply the pending proposal to include its routing.`;
   }
   exportNotice.hidden = !notice;
   if (exportNotice.textContent !== notice) exportNotice.textContent = notice;
@@ -1396,6 +1396,14 @@ function renderAll() {
   $('project-file-card').hidden = !proj;
   $('save-project-btn').disabled = s.busy;
   $('gen-fab-btn').disabled = !canExportFab || s.busy;
+
+  // A PNG follows the visible canvas, including a pending proposal or a previous PCB.
+  let pngLabel = '';
+  if (s.viewMode === 'blocks' && proj?.blocks.length) pngLabel = 'Blocks';
+  if (s.viewMode === 'schematic' && proj?.schematic.symbols.length) pngLabel = 'Schematic';
+  if (isPcbMode && act?.inspect) pngLabel = prop ? 'PCB preview' : pcbStale ? 'Previous PCB' : 'PCB';
+  $('view-png-label').textContent = pngLabel || 'No active view';
+  $('dl-view-png-btn').disabled = !pngLabel || s.busy;
 
   // The cursor marks a project step, even when its PCB is out of date.
   $('revision-history').hidden = !s.history.length;
@@ -2093,6 +2101,26 @@ $('drc-show-more').addEventListener('click', (e) => {
 $('drc-issue-list').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-issue-id]');
   if (btn) openIssue(btn, drcGroups.All.find(i => i.id === btn.dataset.issueId), false);
+});
+
+$('dl-view-png-btn').addEventListener('click', async () => {
+  const mode = store.state.viewMode;
+  const canvas = $(mode === 'pcb' ? 'board-canvas' : 'schematic-canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx || ctx.isContextLost?.()) return showToast('No drawing is available to download.');
+  const design = mode === 'pcb'
+    ? store.active().filename.split(/[/\\]/).pop().replace(/\.(kicad_pcb|dsn)$/i, '')
+    : store.currentProject().meta.id;
+  const filename = `${fileSlug(design)}-${mode}.png`;
+  try {
+    // Both renderers paint the theme background. Capture at the current zoom and pixel density.
+    const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!png) return showToast('Could not create a PNG of this view.');
+    triggerDownload(filename, png, 'image/png');
+    showToast(`Downloaded ${filename}`);
+  } catch {
+    showToast('Could not download the view as a PNG.');
+  }
 });
 
 $('save-project-btn').addEventListener('click', async () => {

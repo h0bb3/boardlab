@@ -10,6 +10,7 @@
 //       -> Stale PCB after a connector swap, previous board download, undo/redo and recompile
 //       -> Fabrication warnings on the approved board, including copper zones and pending proposals
 //       -> Save the schematic project, open it in a new tab and continue
+//       -> Download the live Blocks, zoomed Schematic and PCB canvases as PNGs
 //       -> Read-only revision history in Export, including redo branches and pending proposals
 //   - Manual routing over MCP: track, via, layer change, move, remove, apply + undo/redo
 //   - Marked copper on PIC Programmer: tap, area, pinch, reroute, discard, chat, apply + undo/redo, MCP
@@ -1941,6 +1942,74 @@ async function generateFab(cdp, sessionId, mobile, historyOpen = false) {
   assert.deepEqual(visible, { open: historyOpen, overflow: false, beforeHistory: true, package: true, firstFile: true });
 }
 
+/** Decode the actual download and compare it with the displayed canvas, including high-DPI pixels. */
+async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir) {
+  const device = mobile ? 'mobile' : 'desktop';
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (name, args) => cdp.run(sessionId, name, args);
+  const button = "document.getElementById('dl-view-png-btn')";
+  const downloadPath = path.join(profileDir, `views-${device}`);
+  const download = async (mode, label, design = 'zigbee-dongle') => {
+    const filename = `${design}-${mode}.png`;
+    const file = path.join(downloadPath, filename);
+    assert.equal(await js(`${button}.disabled`), false);
+    assert.equal(await js("document.getElementById('view-png-label').innerText"), label);
+    await js(`${button}.scrollIntoView({ block: 'nearest' })`);
+    const canvas = "document.querySelector('canvas:not([hidden])')";
+    const before = await js(`${canvas}.toDataURL()`);
+    if (mobile) await cdp.tap(sessionId, button);
+    else await cdp.click(sessionId, button);
+    for (let i = 0; i < 50 && !fs.existsSync(file); i++) await sleep(100);
+    assert.equal(await js("document.getElementById('toast').innerText"), `Downloaded ${filename}`);
+    const png = fs.readFileSync(file);
+    assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    const result = await js(`(async () => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,${png.toString('base64')}';
+      await img.decode();
+      const { width, height } = img;
+      const ctx = new OffscreenCanvas(width, height).getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      const pixels = ctx.getImageData(0, 0, width, height).data;
+      const el = ${canvas};
+      const live = el.getContext('2d').getImageData(0, 0, width, height).data;
+      return {
+        size: width === el.width && height === el.height,
+        same: pixels.every((v, i) => v === live[i]),
+        opaque: pixels.every((v, i) => i % 4 !== 3 || v === 255),
+        drawn: new Set(new Uint32Array(pixels.buffer)).size > 100,
+      };
+    })()`);
+    assert.deepEqual(result, { size: true, same: true, opaque: true, drawn: true }, filename);
+    assert.ok(before === await js(`${canvas}.toDataURL()`), 'Download must preserve the view');
+    await cdp.shot(sessionId, shotDir, `${device}-png-${design}-${mode}.png`);
+  };
+
+  await js(`document.querySelector('[data-tab="export"]').click()`);
+  await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+  try {
+    await run('load_project');
+    await download('blocks', 'Blocks');
+    await run('set_view', { mode: 'pcb' });
+    assert.equal(await js(`${button}.disabled`), true, 'No PCB has been compiled');
+    await run('set_view', { mode: 'schematic', highlight_net: 'UART_HOST_TX' });
+    await js("document.getElementById('theme-btn').click(); document.getElementById('zoom-in-btn').click()");
+    await download('schematic', 'Schematic');
+    await run('compile_to_pcb');
+    await run('route_board', { engine: 'wasm', apply: false });
+    await run('set_view', { back: false, fit: true });
+    await download('pcb', 'PCB preview');
+    assert.equal(await js('boardlab.state().proposal?.baseRevision'), 2);
+    await js("document.getElementById('theme-btn').click()");
+    await run('set_view', { back: true });
+    await run('load_board', { demo: 'sonde_xilinx-dsn' });
+    await download('pcb', 'PCB', 'sonde_xilinx');
+  } finally {
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'default' });
+  }
+  console.log(`  ${device} PNG downloads match Blocks, Schematic, PCB preview and imported DSN`);
+}
+
 /** Save the ZIP with the button, then read it with Python's zipfile. */
 async function checkGerberZip(cdp, sessionId, shotDir, mobile, mode, profileDir) {
   const device = mobile ? 'mobile' : 'desktop';
@@ -2104,6 +2173,8 @@ async function checkRevisionHistory(cdp, sessionId, shotDir, mobile) {
   assert.equal(await js("document.getElementById('revision-history').open"), false);
   if (!mobile) {
     await js(`document.querySelector('[data-tab="export"]').focus()`);
+    await cdp.press(sessionId, 'Tab', 'Tab', 9);
+    assert.equal(await js('document.activeElement.id'), 'dl-view-png-btn');
     await cdp.press(sessionId, 'Tab', 'Tab', 9);
     assert.equal(await js('document.activeElement.id'), 'save-project-btn');
     await cdp.press(sessionId, 'Tab', 'Tab', 9);
@@ -2525,9 +2596,9 @@ async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
 async function checkWorkspaceLayout(cdp, sessionId, shotDir) {
   const js = expr => cdp.evalJs(sessionId, expr);
   const run = (name, args) => cdp.run(sessionId, name, args);
-  const resize = async (width, height) => {
+  const resize = async (width, height, deviceScaleFactor = 1) => {
     await cdp.send('Emulation.setDeviceMetricsOverride', {
-      width, height, mobile: width <= 860, deviceScaleFactor: 1,
+      width, height, mobile: width <= 860, deviceScaleFactor,
     }, sessionId);
     await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))');
   };
@@ -2598,6 +2669,16 @@ async function checkWorkspaceLayout(cdp, sessionId, shotDir) {
   await run('load_project');
   await run('compile_to_pcb');
   assert.equal(await js("document.getElementById('sch-status-group').hidden"), true, 'PCB mode must hide #sch-status-group');
+  // A 1031 CSS px canvas rounds up to 1289 pixels. Even its last column must be opaque in a PNG.
+  await resize(1441, 901, 1.25);
+  for (const mode of ['schematic', 'pcb']) {
+    await run('set_view', { mode });
+    const alpha = await js(`(() => {
+      const el = document.querySelector('canvas:not([hidden])');
+      return el.getContext('2d').getImageData(el.width - 1, el.height - 1, 1, 1).data[3];
+    })()`);
+    assert.equal(alpha, 255, `${mode} background at 125% scale`);
+  }
   const checkCaption = async (stage) => {
     for (const [w, h] of [[1440, 900], [1024, 800], [861, 750], [540, 320], [568, 320], [390, 844]]) {
       await resize(w, h);
@@ -3012,6 +3093,7 @@ async function main() {
     await checkStalePcb(cdp, sessionId, shotDir, false, profileDir);
     await checkRevisionHistory(cdp, sessionId, shotDir, false);
     await checkExportWarnings(cdp, sessionId, shotDir, false, profileDir);
+    await checkViewPngs(cdp, sessionId, shotDir, false, profileDir);
     await checkProjectFile(cdp, shotDir, false, profileDir);
     await checkDragDrop(cdp, sessionId, shotDir, false);
 
@@ -3120,6 +3202,7 @@ async function main() {
     await checkStalePcb(cdp, mobSession, shotDir, true, profileDir);
     await checkRevisionHistory(cdp, mobSession, shotDir, true);
     await checkExportWarnings(cdp, mobSession, shotDir, true, profileDir);
+    await checkViewPngs(cdp, mobSession, shotDir, true, profileDir);
     await checkProjectFile(cdp, shotDir, true, profileDir);
     await checkReroute(cdp, mobSession, shotDir, true);
     await checkManualRouting(cdp, mobSession, shotDir, true);

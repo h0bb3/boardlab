@@ -38,6 +38,10 @@ and RS-274X Gerber + Excellon drill export.
 - **BOM as CSV:** Pick a batch size in **Parts** and press **Download BOM** for
   references, manufacturer and LCSC part numbers, quantities, unit prices and
   line totals.
+- **Save a view as PNG** — Choose **Blocks**, **Schematic** or **PCB**, then
+  open **Export** and select **Download view PNG**. The image keeps the current
+  zoom, theme, highlights and visible layers. You can save a PCB preview
+  before applying it. Use **Fit** first to include the whole design.
 - **Gerber ZIP:** After **Generate Gerbers & Excellon drill** in Export,
   **Download Gerber ZIP** packs the Gerber and drill files in one archive to
   upload to a PCB manufacturer.

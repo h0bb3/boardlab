@@ -206,6 +206,14 @@ non-obvious facts here in the same commit as the work.
   at the same value. Redraw on data changes and actual size or pixel ratio
   changes. Treat inspections as immutable and key drawing indexes by object
   identity. A preview and the approved board may share a design name.
+- **Download view PNG** in Export captures the visible canvas at its current
+  resolution, including zoom, highlights and any pending PCB preview. MCP
+  screenshots refit the camera. Board and fabrication files still use the
+  approved revision. Keep the PNG control below the fabrication package.
+  At 125% scale, 1031 CSS pixels round up to 1289 bitmap pixels. Both
+  renderers need to fill the last pixel completely for an opaque PNG.
+  Use the input filename for a standalone board. A DSN's internal design
+  name can include a directory, as in the Sonde Xilinx demo.
 - **Designer chat scrolling (`#chat-log`)** reconciles `<article data-msg-id>`
   nodes in place so open `.msg-trace` disclosures and keyboard focus survive
   streaming updates and full `renderAll()` redraws. Follow new text and
