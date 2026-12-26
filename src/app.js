@@ -13,6 +13,7 @@ import {
   fmtMm, fmtOpenConnections, fmtVias, issueSeverity,
 } from './doc/explain.js';
 import { mergeCopper } from './doc/copper.js';
+import { searchNets, summarizeNets } from './doc/nets.js';
 import { fileSlug, MAX_PROJECT_FILE_BYTES } from './doc/project-file.js';
 import { zipFiles } from './doc/zip.js';
 import { createStore } from './doc/state.js';
@@ -31,6 +32,8 @@ const drcFilters = document.querySelectorAll('[data-drc-filter]');
 const bomSearch = $('bom-search-input');
 const partSearch = $('part-search-input');
 const partCategory = $('part-cat-select');
+const netSearch = $('net-search-input');
+const netSort = $('net-sort');
 const compileButtons = [$('compile-pcb-btn'), $('banner-recompile-btn'), $('export-recompile-btn')];
 
 function escapeHtml(s) {
@@ -50,7 +53,10 @@ let activeTab = 'designer';
 let bomLines = [];
 let renderedBom = '';
 let renderedRevisions = '';
-let renderedNets;
+let renderedInspection;
+let netProject;
+let allNets = [];
+let routeHighlight = '';
 let renderedSchematic;
 let drcGroups = {};
 let drcFilter = 'All';
@@ -79,7 +85,7 @@ function showToast(msg) {
 
 const board2d = createBoard2D($('board-canvas'), {
   onMeasureChange: renderPcbTools,
-  rulerBounds() {
+  visibleBounds() {
     // On desktop the controls and banners float over the canvas. On phones they sit outside it.
     const canvas = $('board-canvas').getBoundingClientRect();
     let top = canvas.top, bottom = canvas.bottom;
@@ -630,7 +636,10 @@ function resetPanelScroll(tab) {
   }
   pendingScrollResets.delete(tab);
   $(`tab-${tab}`).scrollTop = 0;
-  if (tab === 'route') $('open-nets').scrollTop = 0;
+  if (tab === 'route') {
+    $('open-nets').scrollTop = 0;
+    $('all-nets').scrollTop = 0;
+  }
 }
 
 function switchTab(tab) {
@@ -972,21 +981,56 @@ function renderPartsTab(proj, s, cost) {
   $('cost-disclaimer').textContent = `${cost.extended_feeder_note} ${cost.cost_disclaimer}`;
 }
 
+function renderAllNetRows() {
+  const matches = searchNets(allNets, netSearch.value, netSort.value);
+  $('net-count').textContent = `${matches.length} of ${allNets.length} ${allNets.length === 1 ? 'net' : 'nets'}`;
+  $('net-clear-btn').disabled = !netSearch.value;
+  const empty = $('net-empty');
+  empty.hidden = !!matches.length;
+  empty.textContent = allNets.length ? 'No matching nets.' : 'No named nets on this PCB.';
+  const list = $('all-nets');
+  list.hidden = !matches.length;
+  list.replaceChildren(...matches.map(net => {
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.net = net.name;
+    button.setAttribute('aria-pressed', String(net.name === routeHighlight));
+    // A lone pad needs no connection, even on a board that has never been routed.
+    const open = net.open_connections;
+    const routed = !open && net.length_mm > 0;
+    const status = routed ? 'Routed' : `${open} open`;
+    const layers = Object.entries(net.length_by_layer_mm)
+      .map(([layer, mm]) => `${displayPcbText(layer)} ${fmtMm(mm, 1)}`).join(' · ');
+    button.innerHTML =
+      `<span class="mono">${escapeHtml(displayPcbText(net.name))}</span>` +
+      `<strong>${fmtMm(net.length_mm, 1)}</strong>` +
+      `<span class="net-counts">${fmtVias(net.via_count)} · ${net.pad_count} pad${net.pad_count === 1 ? '' : 's'}</span>` +
+      `<span class="net-status${open ? ' open' : routed ? ' routed' : ''}">${status}</span>` +
+      (layers ? `<span class="net-layers">${escapeHtml(layers)}</span>` : '');
+    button.addEventListener('click', () => highlightNet(net.name === routeHighlight ? '' : net.name, net.bounds_mm));
+    item.append(button);
+    return item;
+  }));
+  list.scrollTop = 0;
+}
+
 // A pad tap or an ERC fix can highlight a net before Route is visible.
-// Scroll only the list, without moving focus or the rest of the inspector.
+// Scroll only inside the lists, without moving focus or the rest of the inspector.
 function revealHighlightedNet() {
   pendingNetReveal = activeTab !== 'route';
   if (pendingNetReveal) return;
-  const list = $('open-nets');
-  const row = list.querySelector('[aria-pressed="true"]');
-  if (!row || !list.clientHeight) return;
-  const top = row.offsetTop;
-  const room = Math.max(0, list.clientHeight - row.offsetHeight);
-  if (top < list.scrollTop) list.scrollTop = top;
-  else if (top > list.scrollTop + room) list.scrollTop = top - room;
+  for (const list of [$('open-nets'), $('all-nets')]) {
+    const row = list.querySelector('[aria-pressed="true"]');
+    if (!row || !list.clientHeight) continue;
+    const top = row.offsetTop;
+    const room = Math.max(0, list.clientHeight - row.offsetHeight);
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (top > list.scrollTop + room) list.scrollTop = top - room;
+  }
 }
 
-function renderOpenNets(inspect, s, stale, canCompile) {
+function renderNetLists(inspect, s, stale, canCompile) {
   const list = $('open-nets');
   const total = $('open-total');
   const status = $('open-nets-status');
@@ -995,9 +1039,17 @@ function renderOpenNets(inspect, s, stale, canCompile) {
   total.textContent = count ?? '';
 
   // Inspections are snapshots. Keep the buttons (and keyboard focus) across view changes.
-  if (renderedNets !== inspect?.nets) {
-    renderedNets = inspect?.nets;
-    const nets = (renderedNets || [])
+  if (netProject !== s.history[0]) {
+    netProject = s.history[0];
+    netSearch.value = '';
+  }
+  const changed = renderedInspection !== inspect;
+  if (changed) {
+    renderedInspection = inspect;
+    $('all-nets-card').hidden = !inspect;
+    allNets = inspect ? summarizeNets(inspect) : [];
+    renderAllNetRows();
+    const nets = (inspect?.nets || [])
       .filter((n) => n.open_connections > 0)
       .sort((a, b) => b.open_connections - a.open_connections || a.name.localeCompare(b.name, 'en'));
     list.replaceChildren(...nets.map(({ name, open_connections: open }) => {
@@ -1020,11 +1072,13 @@ function renderOpenNets(inspect, s, stale, canCompile) {
     resetPanelScroll('route');
   }
   const highlight = s.viewMode === 'pcb' ? s.view.highlight_net : '';
-  const previous = list.querySelector('[aria-pressed="true"]')?.dataset.openNet;
-  for (const button of list.querySelectorAll('button')) {
-    button.setAttribute('aria-pressed', String(button.dataset.openNet === highlight));
+  if (changed || routeHighlight !== highlight) {
+    routeHighlight = highlight;
+    for (const button of document.querySelectorAll('.net-list button')) {
+      button.setAttribute('aria-pressed', String((button.dataset.openNet ?? button.dataset.net) === highlight));
+    }
+    if (highlight) revealHighlightedNet();
   }
-  if (highlight && highlight !== previous) revealHighlightedNet();
   $('clear-net-btn').hidden = !inspect || !highlight;
   const outdated = !!(inspect && stale);
   status.className = outdated ? 'status-box warn' : 'hint';
@@ -1041,11 +1095,12 @@ function renderOpenNets(inspect, s, stale, canCompile) {
   if (status.textContent !== message) status.textContent = message;
 }
 
-function highlightOpenNet(name) {
+function highlightNet(name, bounds) {
   const selection = name ? { kind: 'net', net: name, label: `Net ${displayPcbText(name)}` } : null;
   store.setSelection(selection, { mode: 'pcb', highlight_net: name, highlight_component: '', focus_issue: '' });
   commands.syncCanvases();
-  if (name) board2d.fit();
+  if (name && bounds) board2d.focusBounds(bounds);
+  else if (name) board2d.fit();
 }
 
 function issueRow(issue, erc) {
@@ -1362,7 +1417,7 @@ function renderAll() {
   }
 
   // Route tab: use the same inspection as the canvas and the Open KPI.
-  renderOpenNets(act?.inspect, s, pcbStale, canCompile);
+  renderNetLists(act?.inspect, s, pcbStale, canCompile);
   $('compile-card').hidden = !proj;
   if (proj) {
     $('compile-pcb-btn').textContent = cur ? 'Recompile schematic → KiCad 9 PCB' : 'Compile schematic → KiCad 9 PCB';
@@ -1693,10 +1748,10 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (!dropOverlay.hidden) hideDropOverlay();
   else if (!$('modal-backdrop').hidden) closeModal();
-  else if (store.state.viewMode === 'pcb' && board2d.tool === 'measure') {
-    if (!isWorkspaceBlocked() && !e.target.isContentEditable && !e.target.closest('input, textarea, select')) board2d.clearMeasure();
-  } else if (activeTab === 'route' && !$('clear-net-btn').hidden) highlightOpenNet('');
-  else if (!e.target.closest('input, textarea')) clearMarking();
+  else if (isWorkspaceBlocked() || e.target.isContentEditable || e.target.closest('input, textarea, select')) return;
+  else if (store.state.viewMode === 'pcb' && board2d.tool === 'measure') board2d.clearMeasure();
+  else if (activeTab === 'route' && !$('clear-net-btn').hidden) highlightNet('');
+  else clearMarking();
 });
 
 // Shortcuts click the toolbar buttons, so a disabled button also disables its keys.
@@ -2047,11 +2102,21 @@ $('erc-issue-list').addEventListener('click', (e) => {
 
 $('open-nets').addEventListener('click', (e) => {
   const button = e.target.closest('[data-open-net]');
-  if (button) highlightOpenNet(button.getAttribute('aria-pressed') === 'true' ? '' : button.dataset.openNet);
+  if (button) highlightNet(button.getAttribute('aria-pressed') === 'true' ? '' : button.dataset.openNet);
 });
-$('clear-net-btn').addEventListener('click', () => {
-  $('open-nets').querySelector('[aria-pressed="true"]')?.focus();
-  highlightOpenNet('');
+$('clear-net-btn').addEventListener('click', (e) => {
+  // The button disappears. Restore keyboard focus without opening a touch keyboard.
+  if (e.currentTarget.matches(':focus-visible')) {
+    (document.querySelector('.net-list [aria-pressed="true"]') || netSearch).focus();
+  }
+  highlightNet('');
+});
+netSearch.addEventListener('input', renderAllNetRows);
+netSort.addEventListener('change', renderAllNetRows);
+$('net-clear-btn').addEventListener('click', () => {
+  netSearch.value = '';
+  renderAllNetRows();
+  netSearch.focus();
 });
 
 for (const button of compileButtons) {

@@ -6,7 +6,8 @@
 //       Requirements & Blocks -> Parts (BOM search, batch estimates + live USB-C <-> USB-A swap)
 //       -> Schematic + real ERC (TX<->TX + RX<->RX) -> 1-step undoable fix (Undo + Redo verified)
 //       -> Compile to KiCad 9 PCB (with RF keepout) -> local WASM autoroute (0 open, 0 DRC errors)
-//       -> Open nets, preview + discard, apply + undo/redo -> RS-274X Gerbers + Excellon drill
+//       -> Open connections, search and zoom to routed nets, preview + discard, apply + undo/redo
+//       -> RS-274X Gerbers + Excellon drill
 //       -> Stale PCB after a connector swap, previous board download, undo/redo and recompile
 //       -> Fabrication warnings on the approved board, including copper zones and pending proposals
 //       -> Save the schematic project, open it in a new tab and continue
@@ -1090,13 +1091,15 @@ async function checkOpenRows(cdp, sessionId, stage) {
       total: total.hidden ? null : Number(total.textContent),
       status: document.getElementById('open-nets-status').innerText,
       preview: !!s.proposal, stale: !!rev.project?.stale?.pcb,
+      allNets: document.getElementById('all-nets-card').checkVisibility(),
       rows: all('#open-nets button').filter(b => b.checkVisibility())
         .map(b => [b.firstElementChild.textContent, Number(b.lastElementChild.textContent)]),
-      overflow: all('html, #tab-route, #open-nets-card, #open-nets, #open-nets button')
+      overflow: all('html, #tab-route, #open-nets-card, #all-nets-card, .net-search, .net-list, .net-list button')
         .filter(el => el.scrollWidth > el.clientWidth).map(el => el.id || el.dataset.openNet),
     };
   })()`);
   assert.deepEqual(data.overflow, [], stage);
+  assert.equal(data.allNets, !!data.expected, stage);
   if (!data.expected) {
     assert.equal(data.total, null, stage);
     assert.deepEqual(data.rows, []);
@@ -1149,6 +1152,82 @@ async function checkNetReveal(cdp, sessionId, mobile) {
   assert.equal(await js('boardlab.state().selection?.kind'), 'pad');
   assert.equal(await visibleNet(), 'USB_DP', 'Reveal the last row after a pad tap');
   await js(`boardlab.run('set_view', { issues: true })`);
+}
+
+/** Inspect the routed preview while the approved board has no traces. */
+async function checkAllNets(cdp, sessionId, shotDir, mobile) {
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const input = "document.getElementById('net-search-input')";
+  const first = "document.querySelector('#all-nets button')";
+  const count = () => js("document.getElementById('net-count').innerText");
+  const choose = async element => {
+    await js(`${element}.scrollIntoView({ block: 'nearest' })`);
+    if (mobile) return cdp.tap(sessionId, element);
+    await js(`${element}.focus()`);
+    await cdp.press(sessionId, 'Enter', 'Enter', 13, '\r');
+  };
+  const sort = value => js(`(() => {
+    const select = document.getElementById('net-sort');
+    select.value = '${value}';
+    select.dispatchEvent(new Event('change'));
+    return ${first}.dataset.net;
+  })()`);
+  assert.equal(await count(), '14 of 14 nets');
+  assert.equal(await sort('length'), 'GND');
+  assert.equal(await sort('vias'), '3V3');
+  await choose(first);
+  // The guided UART repair and a clean project can produce different routes.
+  const power = await js("boardlab.state().proposal.inspect.nets.find(n => n.name === '3V3')");
+  assert.ok(power.length_mm > 0 && power.via_count > 0);
+  assert.equal(await js(`${first}.querySelector('strong').innerText`), `${Number(power.length_mm.toFixed(1))} mm`);
+  assert.equal(await js(`${first}.querySelector('.net-counts').innerText`),
+    `${power.via_count} via${power.via_count === 1 ? '' : 's'} · 6 pads`);
+  assert.equal(await js(`${first}.querySelector('.net-status').innerText`), 'Routed');
+  const layers = await js(`${first}.querySelector('.net-layers').innerText`);
+  assert.match(layers, /F\.Cu [\d.]+ mm/);
+  assert.match(layers, /B\.Cu [\d.]+ mm/);
+  await choose("document.getElementById('clear-net-btn')");
+  assert.equal(await js('boardlab.state().view.highlight_net'), '');
+  assert.equal(await sort('name'), '3V3');
+  await js(`${input}.focus()`);
+  await cdp.send('Input.insertText', { text: 'ｕａｒｔ_HOST_tx' }, sessionId);
+  assert.equal(await count(), '1 of 14 nets');
+  await choose(first);
+  assert.equal(await js('boardlab.state().selection.net'), 'UART_HOST_TX');
+  assert.equal(await js(`${first}.getAttribute('aria-pressed')`), 'true');
+  if (!mobile) assert.ok(await js(`document.activeElement === ${first}`));
+
+  // At board Fit the two pads span less than a quarter of the bitmap. The
+  // guided route bends outside the left pad, so allow room for that trace.
+  const span = await js(`(async () => {
+    const { highlight } = (await import('./src/theme.js')).canvasPalette();
+    const rgb = parseInt(highlight.slice(1), 16);
+    const el = document.getElementById('board-canvas');
+    const pixels = el.getContext('2d').getImageData(0, 0, el.width, el.height).data;
+    let left = el.width, right = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if ((pixels[i] << 16 | pixels[i+1] << 8 | pixels[i+2]) !== rgb) continue;
+      const x = i / 4 % el.width;
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+    }
+    return [left / el.width, right / el.width];
+  })()`);
+  assert.ok(span[0] > 0.07 && span[0] < 0.12 && Math.abs(span[1] - 0.92) < 0.01, `UART_HOST_TX bounds: ${span}`);
+  await cdp.shot(sessionId, shotDir, `${mobile ? 'mobile' : 'desktop'}-all-nets.png`);
+  await choose(first);
+  assert.equal(await js('boardlab.state().selection'), null);
+  await choose(first);
+  await js(`${input}.focus()`);
+  await cdp.press(sessionId, 'f', 'KeyF', 70, 'f');
+  await cdp.press(sessionId, 'Escape', 'Escape', 27);
+  assert.equal(await count(), '0 of 14 nets');
+  assert.equal(await js("document.getElementById('flip-btn').getAttribute('aria-pressed')"), 'false');
+  assert.equal(await js('boardlab.state().view.highlight_net'), 'UART_HOST_TX');
+  await choose("document.getElementById('net-clear-btn')");
+  assert.ok(await js(`document.activeElement === ${input}`));
+  assert.equal(await count(), '14 of 14 nets');
+  assert.equal(await sort('open'), '3V3');
 }
 
 /** Exercise Route from the compiled Zigbee PCB. Leave the original board ready for the guided route. */
@@ -1261,9 +1340,12 @@ async function checkOpenNets(cdp, sessionId, shotDir, mobile) {
   assert.equal(await check('proposal'), 0);
   assert.equal(await js('boardlab.state().view.highlight_net'), '');
   await cdp.shot(sessionId, shotDir, `${device}-net-preview.png`);
+  await checkAllNets(cdp, sessionId, shotDir, mobile);
   await js("document.getElementById('banner-discard-btn').click()");
   await cdp.waitFor(sessionId, '!boardlab.state().proposal');
   assert.equal(await check('discard'), open);
+  assert.equal(await js('boardlab.state().view.highlight_net'), '');
+  assert.match(await js("document.querySelector('#all-nets button').innerText"), /GND\s+0 mm\s+0 vias · 11 pads\s+10 open/);
   assert.deepEqual(await history(), before);
   await js(`document.querySelector('[data-tab="designer"]').click()`);
   console.log(`  ${device} Route: ${open} open → preview 0 → discard ${open}, layers, long name and ${mobile ? 'touch' : 'keyboard'} in both themes passed`);
@@ -1282,6 +1364,9 @@ async function checkAppliedNets(cdp, sessionId) {
   assert.equal(await js('boardlab.state().cursor'), applied);
   assert.equal(await checkOpenRows(cdp, sessionId, 'redo'), 0);
   assert.equal(await js('boardlab.state().view.highlight_net'), '');
+  const gnd = await js("boardlab.state().history[boardlab.state().cursor].board.inspect.nets.find(n => n.name === 'GND')");
+  assert.ok(gnd.length_mm > 0);
+  assert.equal(await js("document.querySelector('#all-nets [data-net=\"GND\"] strong').innerText"), `${Number(gnd.length_mm.toFixed(1))} mm`);
   await js(`document.querySelector('[data-tab="designer"]').click()`);
 }
 
@@ -2085,7 +2170,8 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir) {
     const before = await js(`${canvas}.toDataURL()`);
     if (mobile) await cdp.tap(sessionId, button);
     else await cdp.click(sessionId, button);
-    for (let i = 0; i < 50 && !fs.existsSync(file); i++) await sleep(100);
+    // Chromium can reserve the filename with an empty file before the PNG arrives.
+    for (let i = 0; i < 50 && !fs.statSync(file, { throwIfNoEntry: false })?.size; i++) await sleep(100);
     assert.equal(await js("document.getElementById('toast').innerText"), `Downloaded ${filename}`);
     const png = fs.readFileSync(file);
     assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
@@ -2702,6 +2788,12 @@ async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
   await tab('route');
   const slash = `document.querySelector('[data-open-net="/VPP{slash}MCLR"]')`;
   assert.equal(await js(`${slash}.firstElementChild.innerText`), '/VPP/MCLR');
+  const search = "document.getElementById('net-search-input')";
+  await js(`${search}.focus()`);
+  await cdp.send('Input.insertText', { text: 'vpp/mclr' }, sessionId);
+  const match = "document.querySelector('#all-nets button')";
+  assert.equal(await js(`${match}.firstElementChild.innerText`), '/VPP/MCLR');
+  assert.equal(await js(`${match}.getAttribute('aria-pressed')`), 'true');
   await js(`${nets}.scrollTop = ${nets}.scrollHeight; document.getElementById('tab-route').scrollTop = 500`);
   const netTop = await js(`${nets}.scrollTop`);
   assert.ok(netTop > 100);
@@ -2709,6 +2801,9 @@ async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
   assert.equal(await js(`${checks}.scrollTop`), atBottom);
   await tab('route');
   assert.equal(await js(`${nets}.scrollTop`), netTop);
+  // Changing the selection closes the DRC explanation, after checking its scroll position.
+  await js(`${match}.click(); ${match}.click()`);
+  assert.equal((await run('get_selection')).selection.net, '/VPP{slash}MCLR');
   await tab('designer');
   await run('load_board', { demo: 'sonde_xilinx' });
   await tab('checks');
@@ -2716,6 +2811,9 @@ async function checkDrcIssues(cdp, sessionId, shotDir, mobile) {
   await check(60, 66);
   await tab('route');
   assert.equal(await js(`${nets}.scrollTop`), 0);
+  assert.equal(await js(`${search}.value`), '');
+  const isolated = `document.querySelector('#all-nets [data-net="unconnected-(J1-Pad1)"]')`;
+  assert.match(await js(`${isolated}.innerText`), /0 mm\s+0 vias · 1 pad\s+0 open/);
   assert.equal(await js("document.getElementById('tab-route').scrollTop"), 0);
   console.log(`  ${device} DRC: 0/60/61/121/125, severity filters and PIC 125, ${mobile ? 'touch' : 'keyboard'}, both themes, preview, discard and undo/redo passed`);
 }

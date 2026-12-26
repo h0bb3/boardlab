@@ -38,6 +38,11 @@ and RS-274X Gerber + Excellon drill export.
 - **BOM as CSV:** Pick a batch size in **Parts** and press **Download BOM** for
   references, manufacturer and LCSC part numbers, quantities, unit prices and
   line totals.
+- **Find a PCB net** — Open **Route → All nets** to search by name or sort
+  by copper length, open connections, via count or name. Select a row to
+  zoom to the net and see its trace length by layer. The list follows the
+  board on screen, including a routing preview. Select the row again to
+  clear the highlight. **Fit** brings the whole board back into view.
 - **Inspect the underside** — In **PCB**, choose **Flip** or press **F**.
   **Bottom view** mirrors the board horizontally and puts **B.Cu** above
   **F.Cu**. Labels stay readable. Flip again to return to the top. Both

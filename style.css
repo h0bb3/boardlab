@@ -1062,7 +1062,7 @@ code {
   margin-bottom: 3px;
 }
 
-#open-nets-card:has(#open-nets:not([hidden])) .card-head {
+#open-nets-card:has(#open-total:not([hidden])) .card-head {
   min-height: 34px;
 }
 
@@ -1078,11 +1078,12 @@ code {
   min-height: 34px;
 }
 
-#open-nets-status {
+#open-nets-status,
+#net-empty {
   margin: 0;
 }
 
-#open-nets {
+.net-list {
   position: relative;
   list-style: none;
   margin: 9px 0 0;
@@ -1094,11 +1095,11 @@ code {
   background: var(--surface);
 }
 
-#open-nets li + li {
+.net-list li + li {
   border-top: 1px solid var(--border);
 }
 
-#open-nets button {
+.net-list button {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1120,16 +1121,58 @@ code {
 }
 
 @media (hover: hover) {
-  #open-nets button:hover {
+  .net-list button:hover {
     background: var(--surface-alt);
   }
 }
 
-#open-nets button[aria-pressed='true'] {
+.net-list button[aria-pressed='true'] {
   background: var(--soft);
   color: var(--accent);
   box-shadow: inset 4px 0 var(--accent);
   font-weight: 700;
+}
+
+#all-nets button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+#all-nets .mono {
+  font-weight: 600;
+}
+
+#all-nets strong,
+.net-status {
+  text-align: right;
+}
+
+.net-counts,
+.net-status,
+.net-layers {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.net-status.routed {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.net-status.open {
+  color: var(--warn-ink);
+  font-weight: 600;
+}
+
+.net-layers {
+  grid-column: 1 / -1;
+}
+
+[aria-pressed='false'] .net-layers {
+  display: none;
 }
 
 .segmented {
@@ -1615,8 +1658,15 @@ code {
   color: var(--muted);
 }
 
-.catalog-search {
+.catalog-search,
+.net-search {
   grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.net-search button,
+.net-search select {
+  padding-inline: 7px;
+  font-size: 13px;
 }
 
 .bom-search .search-row {
@@ -1921,7 +1971,7 @@ code {
     padding: 5px 2px;
   }
 
-  #open-nets {
+  .net-list {
     max-height: clamp(150px, 18dvh, 220px);
   }
 

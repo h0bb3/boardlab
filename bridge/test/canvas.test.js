@@ -106,6 +106,23 @@ test('Ruler picks the nearest visible pad or via, and keeps only taps in board m
   assert.deepEqual(canvas.labels, []);
 });
 
+test('Net framing fits the visible canvas between overlays and keeps the selected side', () => {
+  const canvas = mockCanvas();
+  const view = createBoard2D(canvas, { visibleBounds: () => [100, 360] });
+  const pads = [
+    { net_id: 1, x_mm: 11, y_mm: 24 },
+    { net_id: 1, x_mm: 19, y_mm: 6 },
+  ].map(p => ({ ...p, shape: { kind: 'circle', r: 1 } }));
+  view.setData({ ...board, pads }, null, { highlight_net: 'A' });
+  view.flip();
+  const circles = [];
+  canvas.ctx.arc = (x, y, r) => circles.push([x, y, r].map(Math.round));
+  view.focusBounds([10, 5, 20, 25]);
+  // 260 px visible, 84% occupied. The upper left pad appears on the right.
+  assert.deepEqual(circles, [[244, 132, 11], [156, 328, 11]]);
+  assert.equal(view.flipped, true);
+});
+
 test('Pads on hidden layers cannot intercept a tap on visible copper', () => {
   const canvas = mockCanvas();
   let hit;

@@ -333,7 +333,26 @@
               <button type="button" id="clear-net-btn" class="mini-btn btn-secondary" hidden>Clear highlight</button>
             </div>
             <p id="open-nets-status" class="hint" role="status"></p>
-            <ul id="open-nets" aria-labelledby="open-nets-heading" hidden></ul>
+            <ul id="open-nets" class="net-list" aria-labelledby="open-nets-heading" hidden></ul>
+          </div>
+
+          <div id="all-nets-card" class="section-card" hidden>
+            <div class="card-head">
+              <h3 id="all-nets-heading">All nets</h3>
+              <span id="net-count" class="search-count" role="status"></span>
+            </div>
+            <div class="search-row net-search">
+              <input id="net-search-input" type="text" aria-label="Search nets" placeholder="Search" autocomplete="off" spellcheck="false" />
+              <button type="button" class="btn-ghost" id="net-clear-btn" aria-label="Clear net search" disabled>Clear</button>
+              <select id="net-sort" aria-label="Sort nets">
+                <option value="length">Longest copper</option>
+                <option value="open">Most open</option>
+                <option value="vias">Most vias</option>
+                <option value="name">Name (A–Z)</option>
+              </select>
+            </div>
+            <ul id="all-nets" class="net-list" aria-labelledby="all-nets-heading"></ul>
+            <p id="net-empty" class="hint" hidden>No matching nets.</p>
           </div>
 
           <div id="compile-card" class="section-card" hidden>

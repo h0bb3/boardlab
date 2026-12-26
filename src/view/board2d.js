@@ -46,7 +46,7 @@ function traceWidthPx(trace, scale) {
 
 export function createBoard2D(canvas, {
   onSelect = () => {}, onHover = () => {}, onMark = () => {}, onMeasureChange = () => {},
-  rulerBounds,
+  visibleBounds,
 } = {}) {
   const ctx = canvas.getContext('2d');
   let inspect = null;
@@ -116,12 +116,16 @@ export function createBoard2D(canvas, {
   function fit() {
     if (!inspect?.bounds_mm) return;
     const b = inspect.bounds_mm;
-    const bw = Math.max(1, b.width || 20);
-    const bh = Math.max(1, b.height || 20);
-    cam.cx = (b.min_x + b.max_x) * 0.5;
-    cam.cy = (b.min_y + b.max_y) * 0.5;
-    const margin = 0.84;
-    cam.scale = Math.max(cam.minScale, Math.min(cam.maxScale, Math.min((cssW * margin) / bw, (cssH * margin) / bh)));
+    frame([b.min_x, b.min_y, b.max_x, b.max_y], [0, cssH]);
+  }
+
+  // Centre a net between the toolbar / proposal banner and the bottom caption.
+  // The drawing projects board Y up, so moving down on screen increases cam.cy.
+  function frame([x0, y0, x1, y1], [top, bottom]) {
+    const scale = 0.84 * Math.min(cssW / Math.max(1, x1 - x0), (bottom - top) / Math.max(1, y1 - y0));
+    cam.scale = Math.max(cam.minScale, Math.min(cam.maxScale, scale));
+    cam.cx = (x0 + x1) / 2;
+    cam.cy = (y0 + y1) / 2 + (top + bottom - cssH) / (2 * cam.scale);
     draw();
   }
 
@@ -566,7 +570,7 @@ export function createBoard2D(canvas, {
       rulerBase = new OffscreenCanvas(canvas.width, canvas.height);
       rulerBase.getContext('2d').drawImage(canvas, 0, 0);
     }
-    drawRuler(ctx, canvasPalette(), cssW, rulerBounds?.() || [0, cssH], toScreen, start, tip, !!end);
+    drawRuler(ctx, canvasPalette(), cssW, visibleBounds?.() || [0, cssH], toScreen, start, tip, !!end);
   }
 
   function resetMeasure() {
@@ -844,6 +848,9 @@ export function createBoard2D(canvas, {
     },
     draw,
     fit,
+    focusBounds(bounds) {
+      frame(bounds, visibleBounds?.() || [0, cssH]);
+    },
     focusPoint,
     zoomBy,
     resize,

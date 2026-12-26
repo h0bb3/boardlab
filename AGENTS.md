@@ -263,6 +263,16 @@ non-obvious facts here in the same commit as the work.
   The guided UART fix already highlights `UART_HOST_TX` before compilation.
   Reveal the highlighted row inside the list on first opening Route and on
   highlight changes. Leave manual scrolling alone on other store updates.
+- **All nets in Route** uses the same highlight and active inspection.
+  Keep the search through routing, discard and Undo, and clear it on loading
+  another project. Match the displayed name with NFKC and case folding.
+  Count every segment of a routed polyline at full precision. Pad edges,
+  trace widths and via radii affect the zoom box only. Show “0 open” for
+  nets with no opens and no traces. On Sonde Xilinx, 16 single-pad nets
+  would otherwise read “Routed” before routing. Fit the zoom box between
+  the overlays and keep the current side. The guided UART fix and a clean
+  Zigbee project can produce different lengths and via counts on 3V3.
+  Compare the list with the router's figures for the board on screen.
 - **Marked copper (`src/doc/copper.js`, `src/doc/reroute.js`)** is a selection
   with `tracks` and `vias`, whether it came from a tap (`trace`, `via`) or from
   Mark, Shift or an area (`copper`). `reroute_selection` lifts exactly those
