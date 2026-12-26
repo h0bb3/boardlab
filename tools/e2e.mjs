@@ -1586,7 +1586,7 @@ async function checkStalePcb(cdp, sessionId, shotDir, mobile, profileDir) {
       return {
         banner: !el('stale-banner').hidden,
         routeBlocked: el('run-route-btn').disabled,
-        fabBlocked: el('gen-fab-btn').disabled,
+        fabBlocked: el('gen-fab-btn').disabled, cplBlocked: el('dl-cpl-btn').disabled,
         downloadBlocked: el('dl-board-btn').disabled,
         showRecompile: !el('export-recompile-btn').hidden,
         compileEnabled: ['banner-recompile-btn', 'compile-pcb-btn', 'export-recompile-btn'].map(id => !el(id).disabled),
@@ -1596,7 +1596,7 @@ async function checkStalePcb(cdp, sessionId, shotDir, mobile, profileDir) {
       };
     })()`);
     assert.deepEqual(ui, {
-      banner: stale, routeBlocked: stale, fabBlocked: stale, downloadBlocked: false,
+      banner: stale, routeBlocked: stale, fabBlocked: stale, cplBlocked: stale, downloadBlocked: false,
       compileEnabled: [canCompile, canCompile, canCompile],
       showRecompile: stale, showFiles: false, overflow: false,
     });
@@ -2338,6 +2338,127 @@ async function check3D(cdp, sessionId, shotDir, mobile, download, design) {
   console.log(`  ${mobile ? 'mobile' : 'desktop'} 3D: ${design} orbit, zoom, reset, masks, flip, opaque PNG and MCP passed`);
 }
 
+async function revealDownload(js, button) {
+  // Wait for the composited mobile scroll position before sending a touch.
+  await js(`${button}.scrollIntoView({ block: 'center' });
+    new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))`);
+}
+
+/** Aim at known body surfaces using the camera Chrome actually drew, independent of hit testing. */
+async function checkAssembly(cdp, sessionId, shotDir, mobile, profileDir, design) {
+  const device = mobile ? 'mobile' : 'desktop';
+  const zigbee = design === 'zigbee-dongle';
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const click = id => (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, `document.getElementById('${id}')`);
+  const canvas = "document.getElementById('board-3d-canvas')";
+  const hover = async (point, cursor) => {
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point }, sessionId);
+    await cdp.waitFor(sessionId, `getComputedStyle(${canvas}).cursor === '${cursor}'`, 3000);
+  };
+  const state = () => js('([boardlab.state().cursor, boardlab.state().history.map(r => r.label), boardlab.state().proposal?.sha256])');
+  const start = await state();
+  const project = (x, y, z) => js(`(() => {
+    const canvas = ${canvas}, r = canvas.getBoundingClientRect();
+    const gl = canvas.getContext('webgl2'), p = gl.getParameter(gl.CURRENT_PROGRAM);
+    const get = name => gl.getUniform(p, gl.getUniformLocation(p, name));
+    const m = get('rotation'), scale = get('scale'), offset = get('offset');
+    const v = i => m[i] * (${x}) + m[i+3] * (${y}) + m[i+6] * (${z});
+    const w = 1 - v(2) / get('distanceMM');
+    return { x: r.left + r.width * (1 + scale[0] * v(0) / w + offset[0]) / 2,
+      y: r.top + r.height * (1 - scale[1] * v(1) / w - offset[1]) / 2 };
+  })()`);
+  const mouse = (type, point, clickCount = 1) => cdp.send('Input.dispatchMouseEvent',
+    { type, ...point, button: 'left', clickCount }, sessionId);
+  async function tap(point, count = 1) {
+    if (mobile) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] }, sessionId);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, sessionId);
+    } else {
+      await mouse('mousePressed', point, count);
+      await mouse('mouseReleased', point, count);
+    }
+  }
+  const u1 = () => zigbee ? project(-5.2, -3, 2.53) : project(1.905, -0.3175, 4.3);
+  const other = () => zigbee ? project(-23.4, 0, 4) : project(-11.049, 1.5875, 3.39);
+  const selection = () => cdp.run(sessionId, 'get_selection');
+  const colour = ({ x, y }) => js(`(() => {
+    const el = ${canvas}, r = el.getBoundingClientRect();
+    const ctx = new OffscreenCanvas(el.width, el.height).getContext('2d');
+    ctx.drawImage(el, 0, 0);
+    return [...ctx.getImageData((${x} - r.left) * el.width / r.width, (${y} - r.top) * el.height / r.height, 1, 1).data];
+  })()`);
+  await click('pcb-3d-btn');
+  await click('fit-btn');
+  await js("document.getElementById('tab-export').scrollTop = 0");
+  await cdp.waitFor(sessionId, "document.getElementById('toast').hidden");
+  const point = await u1();
+  const before = await colour(point);
+  if (!mobile) await hover(point, 'pointer');
+  await tap(point);
+  const { selection: part, view, view_mode } = await selection();
+  assert.equal(view_mode, 'pcb');
+  assert.equal(part?.ref, 'U1');
+  assert.equal(part.kind, zigbee ? 'symbol' : 'component');
+  assert.equal(view.highlight_component, 'U1');
+  assert.equal(part.side, 'Top');
+  assert.deepEqual(part.point_mm, zigbee ? [20.8, -15] : [149.225, -113.665]);
+  if (zigbee) {
+    assert.ok(part.location.length === 2);
+    assert.equal(await js("document.querySelector('[data-bom-ref=U1]')?.getAttribute('aria-current')"), 'true');
+  }
+  const pill = await js("document.getElementById('selection-pill').innerText");
+  for (const word of ['U1', 'Top', 'mm', '0°', '"this"', ...(zigbee ?
+    ['CP2102N', 'CP2102N-A02-GQFN28', 'C6568', 'QFN-28'] : ['ECC83', 'Valve_ECC-83-1'])]) {
+    assert.ok(pill.includes(word), word + ' missing from ' + pill);
+  }
+  assert.ok(await js(`${canvas}.checkVisibility() && ['selection-label','selection-placement','selection-this','selection-pill','tab-export'].every(id => {
+    const el = document.getElementById(id);
+    return el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth;
+  })`), 'Component details must fit');
+  const [r, g, b] = await colour(await u1());
+  assert.ok(b > r + 60 && g > r + 60, JSON.stringify({ r, g, b }));
+  await cdp.shot(sessionId, shotDir, `${device}-3d-${design}-selected.png`);
+  if (!mobile) {
+    await tap(await other());
+    await tap(await other(), 2);
+    assert.equal((await selection()).selection?.ref, 'U1', 'Double-click Fit preserves the previous part');
+  }
+  await cdp.press(sessionId, 'Escape', 'Escape', 27);
+  assert.equal((await selection()).selection, null);
+  assert.ok(await js(`${canvas}.checkVisibility()`));
+  assert.deepEqual(await colour(point), before, 'Esc clears just the highlight');
+  await tap(await other());
+  const second = (await selection()).selection;
+  assert.equal(second?.ref, zigbee ? 'J1' : 'R1');
+  assert.deepEqual(second.point_mm, zigbee ? [4.8, -12] : [136.271, -111.76]);
+  assert.equal(second.rotation_deg, zigbee ? 0 : 270);
+  await cdp.shot(sessionId, shotDir, `${device}-3d-${design}-${second.ref}.png`);
+  const empty = await js(`(() => { const r = ${canvas}.getBoundingClientRect(); return { x: r.left + 5, y: r.top + r.height / 2 }; })()`);
+  if (!mobile) await hover(empty, 'grab');
+  await tap(empty);
+  assert.equal((await selection()).selection, null);
+  const button = "document.getElementById('dl-cpl-btn')";
+  const downloadPath = path.join(profileDir, 'cpl-' + device);
+  const file = path.join(downloadPath, design + '-cpl.csv');
+  await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+  assert.equal(await js(`${button}.disabled`), false);
+  await revealDownload(js, button);
+  await click('dl-cpl-btn');
+  for (let i = 0; i < 50 && !fs.statSync(file, { throwIfNoEntry: false })?.size; i++) await sleep(100);
+  const lines = fs.readFileSync(file, 'utf8').trimEnd().split('\r\n');
+  assert.equal(lines.shift(), 'Designator,Val,Package,Mid X,Mid Y,Rotation,Layer');
+  assert.equal(lines.length, zigbee ? 12 : 11);
+  assert.ok(lines.includes(zigbee ? 'U1,CP2102N,QFN-28 / Bridge-8P,20.8,-15,0,Top' :
+    'C1,10uF,Footprints:CP_Radial_D10.0mm_P5.00mm,141.605,-97.195,90,Top'));
+  if (zigbee) {
+    assert.ok(lines.includes('J1,USB-C 2.0,USB-C SMD,4.8,-12,0,Top'));
+    assert.ok(lines.includes('U3,E18-MS1-PCB,SMD Module 14×11 mm,39.2,-12,0,Top'));
+  }
+  assert.deepEqual(await state(), start, 'Picking and exporting leave history and the preview intact');
+  await click('pcb-3d-btn');
+  console.log(`  ${device} ${design}: 3D selection, highlight, Esc, empty space and ${lines.length} CPL rows passed`);
+}
+
 /** Decode the actual download and compare it with the displayed canvas, including high-DPI pixels. */
 async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir, only3d = false) {
   const device = mobile ? 'mobile' : 'desktop';
@@ -2355,7 +2476,7 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir, only3d
     const file = path.join(downloadPath, filename);
     assert.equal(await js(`${button}.disabled`), false);
     assert.equal(await js("document.getElementById('view-png-label').innerText"), label);
-    await js(`${button}.scrollIntoView({ block: 'nearest' })`);
+    await revealDownload(js, button);
     const canvas = "document.querySelector('canvas:not([hidden])')";
     const before = await js(`${canvas}.toDataURL()`);
     if (mobile) await cdp.tap(sessionId, button);
@@ -2392,6 +2513,7 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir, only3d
   await js(`document.querySelector('[data-tab="export"]').click()`);
   try {
     await run('load_project');
+    assert.equal(await js("document.getElementById('dl-cpl-btn').disabled"), true);
     if (only3d) {
       await run('compile_to_pcb');
       await run('route_board', { engine: 'wasm', apply: false });
@@ -2413,10 +2535,14 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir, only3d
       await js("document.getElementById('theme-btn').click()");
     }
     await check3D(cdp, sessionId, shotDir, mobile, download, 'zigbee-dongle');
+    await checkAssembly(cdp, sessionId, shotDir, mobile, profileDir, 'zigbee-dongle');
     await run('load_board', { demo: 'ecc83' });
     await check3D(cdp, sessionId, shotDir, mobile, download, 'ecc83');
-    if (only3d) return;
+    await checkAssembly(cdp, sessionId, shotDir, mobile, profileDir, 'ecc83');
     await run('load_board', { demo: 'sonde_xilinx-dsn' });
+    assert.equal(await js("document.getElementById('dl-cpl-btn').disabled"), true);
+    assert.match(await js("document.getElementById('cpl-hint').textContent"), /DSN/);
+    if (only3d) return;
     await download('pcb', 'PCB', 'sonde_xilinx');
   } finally {
     await cdp.send('Browser.setDownloadBehavior', { behavior: 'default' });

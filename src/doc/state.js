@@ -225,7 +225,7 @@ export function createStore() {
     // Trace, pad, via and check IDs can be reused for different objects.
     state.selectedIssueDetail = null;
     state.view.focus_issue = '';
-    if (['net', 'trace', 'via', 'copper', 'pad', 'issue', 'erc_issue'].includes(state.selection?.kind)) clearSelection();
+    if (['net', 'trace', 'via', 'copper', 'pad', 'component', 'issue', 'erc_issue'].includes(state.selection?.kind)) clearSelection();
   }
 
   function clearSelection() {

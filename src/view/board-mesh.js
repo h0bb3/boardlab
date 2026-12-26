@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Visual estimates in inspection mm, centred on the laminate. No CAD writes.
 import { getFootprint } from '../eda/library.js';
+import { placements } from '../doc/cpl.js';
 import { silkFootprints } from './fab.js';
 
 export const HALF_THICKNESS = 0.8;
@@ -195,7 +196,7 @@ function drawPart(part, quad, shadows) {
   }
 }
 
-export function buildBoardMesh(board, symbols = []) {
+export function buildBoardMesh(board, symbols = [], boardBytes) {
   const b = board.bounds_mm;
   const cx = (b.min_x + b.max_x) / 2, cy = (b.min_y + b.max_y) / 2;
   const outline = board.outline_mm?.length >= 3 ? board.outline_mm :
@@ -241,10 +242,32 @@ export function buildBoardMesh(board, symbols = []) {
   for (const pad of board.pads || []) drill(pad, pad.drill_mm);
   for (const via of board.vias || []) drill(via, via.drill_mm || 0.3);
 
+  const wallEnd = count / 10;
   const byRef = new Map(symbols.map(sym => [sym.ref, sym]));
-  for (const footprint of silkFootprints(board)) {
+  const parts = placements(board, symbols, boardBytes);
+  const components = [];
+  const silk = silkFootprints(board, parts);
+  for (const footprint of silk) {
     if (footprint.lands.length < 2) continue; // Mounting holes, single test points.
-    drawPart(partFrame(footprint, byRef.get(footprint.ref)), quad, shadows);
+    const part = partFrame(footprint, byRef.get(footprint.ref));
+    const start = count / 10;
+    drawPart(part, quad, shadows);
+    if (count === start * 10) continue;
+
+    // Include protruding shells and pins. Bounds and vertex indices are
+    // local to the mesh, while point_mm stays in absolute inspection mm.
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (let i = start * 10; i < count; i += 10) {
+      for (let axis = 0; axis < 3; axis++) {
+        min[axis] = Math.min(min[axis], vertices[i + axis]);
+        max[axis] = Math.max(max[axis], vertices[i + axis]);
+      }
+    }
+    const placement = parts.get(footprint.ref);
+    // DSN can give pin 1. Use the body centre, rounded to inspection precision.
+    if (board.format === 'dsn') placement.point_mm = [part.x, part.y].map(v => Number(v.toFixed(4)));
+    components.push({ placement, min, max, start, end: count / 10 });
   }
-  return { vertices: vertices.subarray(0, count), outline, holes, shadows };
+  return { vertices: vertices.subarray(0, count), outline, holes, shadows,
+    components, wallEnd, centre: [cx, cy], silk };
 }

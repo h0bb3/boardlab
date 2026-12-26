@@ -91,7 +91,7 @@ export function padFinish(g, pad, project) {
 
 // KiCad inspections may only have a pin centroid, and a DSN origin can be
 // pin 1. Derive the body and its free space from the actual land positions.
-export function silkFootprints(inspect) {
+export function silkFootprints(inspect, placements) {
   const byRef = new Map();
   for (const p of inspect.pads || []) {
     if (!p.comp_ref || !p.shape) continue;
@@ -99,7 +99,8 @@ export function silkFootprints(inspect) {
     byRef.get(p.comp_ref).push(p);
   }
   return (inspect.components || []).map(c => {
-    const back = c.side === 'back';
+    const part = placements?.get(c.ref_des);
+    const back = part ? part.side === 'Bottom' : c.side === 'back';
     const layer = back ? inspect.layers.length - 1 : 0;
     const lands = (byRef.get(c.ref_des) || []).filter(p => !p.is_smd || p.layers.includes(layer));
     const pads = lands.map(padBox);

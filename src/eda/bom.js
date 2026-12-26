@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-const cell = (value) => {
-  const s = String(value);
-  return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
-};
+import { csv } from '../doc/csv.js';
 
 /** The whole bill of materials of an estimateProjectCost() result, as RFC 4180 CSV. */
 export function bomCsv(estimate) {
@@ -21,5 +18,5 @@ export function bomCsv(estimate) {
     // Parts without a catalog match have no price, but they still have to be bought.
     ...estimate.unbound_refs.map((ref) => [ref, '', '', estimate.quantity, '', '']),
   ];
-  return rows.map((row) => `${row.map(cell).join(',')}\r\n`).join('');
+  return csv(rows);
 }

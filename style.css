@@ -252,6 +252,10 @@ code {
   cursor: grabbing;
 }
 
+#board-3d-canvas.over-part:not(:active) {
+  cursor: pointer;
+}
+
 .viewport-pane:has(#measure-btn[aria-pressed='true']) #board-canvas {
   cursor: crosshair;
 }
@@ -310,6 +314,27 @@ code {
   text-overflow: ellipsis;
 }
 
+#selection-pill:has(#selection-placement:not([hidden])) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-height: 5.5em;
+  overflow-y: auto;
+  border-color: var(--accent);
+}
+
+#selection-pill:has(#selection-placement:not([hidden])) #selection-label {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+#selection-placement {
+  grid-column: 1 / -1;
+  font-variant-numeric: tabular-nums;
+}
+
 #coords-pill {
   flex: none;
   max-width: 100%;
@@ -322,6 +347,13 @@ code {
   #schematic-canvas {
     position: absolute;
     inset: 0;
+  }
+}
+
+/* Reserve two lines so inspecting a component doesn't move the camera. */
+@media (min-width: 861px) and (height > 500px) {
+  .viewport-pane:has(#board-3d-canvas:not([hidden])) .bottom-bar {
+    min-height: 40px;
   }
 }
 
@@ -1075,6 +1107,10 @@ code {
   color: var(--muted);
   font-size: 12.5px;
   line-height: 1.45;
+}
+
+#cpl-hint {
+  margin-bottom: 0;
 }
 
 #open-nets-card .card-head {
@@ -2214,9 +2250,28 @@ code {
     display: flex;
   }
 
+  .viewport-pane:has(#board-3d-canvas:not([hidden])) .bottom-bar {
+    min-height: 36px;
+  }
+
+  .bottom-bar:has(#board-caption:not([hidden])) #selection-pill:has(#selection-placement:not([hidden])) {
+    display: grid;
+    max-width: 100%;
+  }
+
   /* Wrap the DRC count before it can squeeze out the selection. */
   #board-caption:has(strong) {
     max-width: max(192px, 50%);
+  }
+}
+
+@media (max-width: 600px), (max-height: 500px) and (orientation: landscape) {
+  .bottom-bar:has(#selection-placement:not([hidden])) #board-caption {
+    display: none;
+  }
+
+  .bottom-bar:has(#selection-placement:not([hidden])) #selection-pill {
+    max-width: 100%;
   }
 }
 

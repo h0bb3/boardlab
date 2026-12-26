@@ -56,8 +56,12 @@ and RS-274X Gerber + Excellon drill export.
 - **Rotate the assembled board** — Choose **PCB → 3D** in a browser with
   WebGL2. Drag to turn and tilt the board. Scroll or pinch to zoom. **Flip**
   (F) turns it over. Double-click or press **Fit** for the starting angle.
-  **Mask** shares its colour with **Fab**. Press **3D** again or **Esc** to
-  return to your 2D inspection. The preview assumes 1.6 mm FR-4 and estimates
+  **Mask** shares its colour with **Fab**. Tap a component to highlight it
+  and see its reference, package, side, position and rotation. On a current
+  schematic project, the same part is selected in the BOM and schematic.
+  Ask the Designer about “this” to see its connections. Tap empty space or
+  press **Esc** to clear the selection. Press **3D** again or **Esc** with
+  no part selected to return to 2D. The preview assumes 1.6 mm FR-4 and estimates
   the component bodies from the schematic and pad layout. Imported boards
   may have limited drill or placement information. Use the original CAD
   models for mechanical checks.
@@ -75,6 +79,18 @@ and RS-274X Gerber + Excellon drill export.
 - **Gerber ZIP:** After **Generate Gerbers & Excellon drill** in Export,
   **Download Gerber ZIP** packs the Gerber and drill files in one archive to
   upload to a PCB manufacturer.
+- **Pick & place** — Choose **Export → Download CPL CSV** for a
+  [JLCPCB placement list](https://jlcpcb.com/help/article/pick-place-file-for-pcb-assembly)
+  from the approved KiCad board. It includes surface-mount and through-hole
+  parts and skips footprints marked DNP or excluded from placement.
+  Positions use the KiCad footprint origins in Gerber millimetres. When
+  the origin is a through-hole lead, BoardLab estimates the centre from
+  the inspected pin positions.
+  Positive Y points up, so parts below the origin have negative Y.
+  Rotations are counterclockwise in degrees, as defined by the footprints.
+  Check pickup centres and orientations against the assembly preview,
+  especially for asymmetric parts. Recompile after schematic edits.
+  For a DSN, open the original KiCad board to export placements.
 - **Schematic → real KiCad 9 PCB compiler (`src/eda/pcb-compiler.js`):**
   Compiles the verified schematic + footprints + RF antenna keepout zones into
   real `.kicad_pcb` + `.kicad_pro` files ready for autorouting.

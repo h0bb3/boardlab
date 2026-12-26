@@ -242,6 +242,25 @@ non-obvious facts here in the same commit as the work.
   drill diameter. Keep all of this out of fabrication files and MCP previews.
   Download view PNG reads the retained opaque WebGL frame. The project E2E
   suite also accepts `--3d`, `--3d-live` and `--3d-mirror` for focused checks.
+- **3D picking** inverts the last WebGL frame in CSS pixels. A box can
+  span the empty space between header pins. Test the triangles in that
+  vertex range before highlighting it and let the board occlude the far
+  side. A connector can stick out past the edge. For current schematic
+  parts use the same symbol selection as BOM navigation. Imported and
+  stale boards use `kind: 'component'` so an old USB-C part cannot select
+  the new USB-A symbol. Esc clears a picked part before leaving 3D.
+  Double-click Fit must preserve the selection even over the ECC83 socket.
+- **Pick & place (`src/doc/cpl.js`)** shares placement data with 3D, but
+  exports only the approved, up-to-date KiCad board. Use the actual PCB
+  footprint origins in absolute Gerber mm, Y up. Zigbee J1 and U3 have
+  pin centroids several mm away from their placements at (4.8, −12)
+  and (39.2, −12). When the origin is a through-hole lead, fall back
+  to the inspected pin centre, e.g. ECC83 R1 at (136.271, −111.76).
+  KiCad inspections give a blank footprint, zero rotation and a side
+  inferred from pads.
+  Read the missing fields and placement exclusions from the corresponding
+  board bytes. R1 is actually at 270° and P5–P8 are excluded mounting
+  holes. A DSN can name footprints but lacks the KiCad assembly flags.
 - **PCB ruler** measures in board mm with positive Y up. Compare all visible
   pad and via centres within 12 CSS pixels together. The normal hit test
   prioritises DRC and vias, so it can choose a more distant point. Keep taps

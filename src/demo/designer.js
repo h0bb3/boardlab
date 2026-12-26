@@ -571,6 +571,13 @@ export function createDesigner({ store, commands }) {
         });
         return;
       }
+      if (!netMatch && sel?.kind === 'component') {
+        store.addMessage({
+          role: 'designer', tool: 'get_selection',
+          text: [sel.label, sel.package, sel.side, `${sel.point_mm.join(', ')} mm`, `${sel.rotation_deg}°`].filter(Boolean).join(' · '),
+        });
+        return;
+      }
       if (!netMatch && sel?.kind === 'symbol') {
         const proj = store.currentProject();
         const sym = proj?.schematic?.symbols?.find((s) => s.ref === sel.ref);

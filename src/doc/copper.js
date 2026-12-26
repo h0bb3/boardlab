@@ -2,6 +2,7 @@
 // Marked copper: which tracks and vias "this" refers to, and how to lift them out of a .kicad_pcb.
 // Shared by the browser tab and headless MCP. Coordinates are inspect millimetres (Y up).
 
+import { topLevelForms } from './kicad.js';
 import { displayPcbText, fmtMm, fmtVias } from './explain.js';
 import { boxShape, gap, trackShape, viaShape } from './geometry.js';
 
@@ -141,20 +142,6 @@ export function selectionForAgent(selection, limit = 40) {
     tracks: selection.tracks.slice(0, limit),
     vias: selection.vias.slice(0, limit),
   };
-}
-
-/** Top-level forms of a .kicad_pcb as [start, end) text ranges. */
-function* topLevelForms(text) {
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === '"') {
-      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === '\\') i++;
-    } else if (c === '(') {
-      if (++depth === 2) start = i;
-    } else if (c === ')' && depth-- === 2) yield [start, i + 1];
-  }
 }
 
 const ATOM = String.raw`("(?:[^"\\]|\\.)*"|[^\s()]+)`;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Local WebGL2 assembly preview. The 2D inspection camera and MCP stay independent.
 import { isDark } from '../theme.js';
+import { insidePolygon } from '../doc/geometry.js';
 import { buildBoardMesh, HALF_THICKNESS } from './board-mesh.js';
 import { bindCanvasPointers } from './canvas-pointers.js';
 
@@ -12,6 +13,7 @@ uniform mat3 rotation;
 uniform vec2 size, scale, offset;
 uniform float distanceMM, face;
 uniform int pass;
+uniform ivec2 selected;
 out vec3 n, eye;
 out vec4 material;
 out vec2 uv;
@@ -26,6 +28,9 @@ void main() {
   vec3 p = position;
   n = rotation * normal;
   material = finish;
+  if (pass == 3 && gl_VertexID >= selected.x && gl_VertexID < selected.y) {
+    material = vec4(mix(finish.rgb, vec3(0.08, 0.95, 1.0), 0.82), 0.18);
+  }
   if (pass != 3) {
     if (pass == 1) corner *= 1.35;
     p = vec3(corner * size * 0.5, face * ${HALF_THICKNESS});
@@ -116,6 +121,7 @@ function createRenderer(canvas) {
   const uniform = name => gl.getUniformLocation(program, name);
   const pass = uniform('pass'), face = uniform('face'), matrix = uniform('rotation');
   const scale = uniform('scale'), offset = uniform('offset'), dark = uniform('dark');
+  const selected = uniform('selected');
   const buffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
   for (const [loc, length, start] of [[0, 3, 0], [1, 3, 3], [2, 4, 6]]) {
@@ -151,11 +157,12 @@ function createRenderer(canvas) {
     if (gl.getError() !== gl.NO_ERROR) throw new Error('Could not upload the PCB');
   }
 
-  function draw(rotation, size, shift) {
+  function draw({ rotation, size, shift }, component) {
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.uniformMatrix3fv(matrix, false, rotation);
     gl.uniform2fv(scale, size);
     gl.uniform2fv(offset, shift);
+    gl.uniform2i(selected, component?.start ?? 0, component?.end ?? 0);
     gl.uniform1i(dark, isDark());
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.disable(gl.DEPTH_TEST);
@@ -199,6 +206,76 @@ export function boardRotation(turn, tilt, flip) {
 const cameraDistance = (w, h) => Math.max(24, Math.hypot(w, h) * 2.1);
 const defaultTurn = 0.45, defaultTilt = -0.76;
 
+function hitsBox(origin, dir, { min, max }, limit) {
+  let near = 0;
+  for (let i = 0; i < 3; i++) {
+    if (Math.abs(dir[i]) < 1e-10) {
+      if (origin[i] < min[i] || origin[i] > max[i]) return false;
+      continue;
+    }
+    const a = (min[i] - origin[i]) / dir[i], b = (max[i] - origin[i]) / dir[i];
+    near = Math.max(near, Math.min(a, b));
+    limit = Math.min(limit, Math.max(a, b));
+    if (near > limit) return false;
+  }
+  return true;
+}
+
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+const cross = (a, b) => [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]];
+
+// Refine each box hit against the triangles actually drawn. A ray can pass
+// between pins or through the empty corner of a rotated component's box.
+function intersect(vertices, start, end, origin, dir, limit) {
+  for (let i = start * 10; i < end * 10; i += 30) {
+    const a = vertices.subarray(i, i + 3);
+    const ab = sub(vertices.subarray(i + 10, i + 13), a);
+    const ac = sub(vertices.subarray(i + 20, i + 23), a);
+    const p = cross(dir, ac), det = dot(ab, p);
+    if (Math.abs(det) < 1e-10) continue;
+    const s = sub(origin, a), u = dot(s, p) / det;
+    if (u < -1e-8 || u > 1 + 1e-8) continue;
+    const q = cross(s, ab), v = dot(dir, q) / det;
+    if (v < -1e-8 || u + v > 1 + 1e-8) continue;
+    const t = dot(ac, q) / det;
+    if (t > 0 && t < limit) limit = t;
+  }
+  return limit;
+}
+
+export function pickComponent(mesh, { rotation: m, size, shift, distance, width, height }, x, y) {
+  // Undo the vertex shader's perspective projection in CSS pixels. The
+  // transpose of the orbit matrix takes the eye and ray back to board mm.
+  const px = (2 * x / width - 1 - shift[0]) / size[0];
+  const py = (1 - 2 * y / height - shift[1]) / size[1];
+  const origin = [m[2], m[5], m[8]].map(z => z * distance);
+  const dir = origin.map((v, i) => m[3*i] * px + m[3*i + 1] * py - v);
+  let nearest = Infinity, hit = null;
+  for (const component of mesh.components) {
+    if (!hitsBox(origin, dir, component, nearest)) continue;
+    const t = intersect(mesh.vertices, component.start, component.end, origin, dir, nearest);
+    if (t < nearest) {
+      nearest = t;
+      hit = component;
+    }
+  }
+  if (!hit) return null;
+
+  // A far-side part may be visible past the board edge. Test the actual
+  // surface and walls, including concavities and drilled holes.
+  if (Math.abs(origin[2]) > HALF_THICKNESS &&
+      Math.sign(origin[2]) * (origin[2] + nearest * dir[2]) > HALF_THICKNESS) return hit;
+  for (const z of [-HALF_THICKNESS, HALF_THICKNESS]) {
+    const t = (z - origin[2]) / dir[2];
+    if (!(t > 0 && t < nearest)) continue;
+    const x = mesh.centre[0] + origin[0] + t * dir[0];
+    const y = mesh.centre[1] + origin[1] + t * dir[1];
+    if (insidePolygon([x, y], mesh.outline) && !mesh.holes.some(([u, v, r]) => (x-u)**2 + (y-v)**2 < r*r)) return null;
+  }
+  return intersect(mesh.vertices, 0, mesh.wallEnd, origin, dir, nearest) < nearest ? null : hit;
+}
+
 // Size the initial view around the projected assembly, including protruding
 // parts. Keep the same pixels/mm during orbit, even when viewed edge-on.
 function framing(vertices, { width, height }, flipped) {
@@ -218,8 +295,8 @@ function framing(vertices, { width, height }, flipped) {
   return { width: right - left, height: top - bottom, x: (right + left) / 2, y: (top + bottom) / 2 };
 }
 
-export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onUnavailable }) {
-  let renderer, project, inspect, mesh, mask, frame;
+export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSelect, onUnavailable }) {
+  let renderer, project, inspect, mesh, mask, frame, camera, selected;
   let turn, tilt, flipAngle, target, animation;
   let zoom = 1;
   let lastLayout = '';
@@ -234,8 +311,13 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onUnav
     const px = 0.88 * Math.min(rect.width / frame.width, height / frame.height);
     const sx = px * 2 / rect.width, sy = px * 2 / rect.height;
     const rotation = boardRotation(turn, tilt, flipAngle);
-    renderer.draw(rotation, [sx * zoom, sy * zoom],
-      [-frame.x * sx, 1 - (end + top) / rect.height - frame.y * sy]);
+    camera = {
+      rotation, size: [sx * zoom, sy * zoom],
+      shift: [-frame.x * sx, 1 - (end + top) / rect.height - frame.y * sy],
+      width: rect.width, height: rect.height,
+      distance: cameraDistance(inspect.bounds_mm.width, inspect.bounds_mm.height),
+    };
+    renderer.draw(camera, selected);
     if (bottom !== (rotation[8] < 0)) {
       bottom = !bottom;
       onSide(bottom);
@@ -287,8 +369,25 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onUnav
     zoom = Math.min(8, Math.max(0.25, zoom * factor));
     draw();
   }
+  const pick = (x, y) => camera && pickComponent(mesh, camera, x, y);
+  const clearHover = () => canvas.classList.remove('over-part');
+  canvas.addEventListener('pointerleave', clearHover);
+  // Pointerup has no click count. Save the selection before the first
+  // mouse click so a double-click on a part still means only Fit.
+  let beforeClick;
+  canvas.addEventListener('mousedown', e => {
+    if (e.detail === 1) beforeClick = selected;
+  });
   bindCanvasPointers(canvas, {
-    hover() {}, tap() {}, zoomBy,
+    hover(x, y, e) {
+      if (e.pointerType === 'touch' || e.buttons) return clearHover();
+      canvas.classList.toggle('over-part', !!pick(x, y));
+    },
+    tap(x, y) {
+      const hit = pick(x, y);
+      if (hit !== selected) onSelect(hit?.placement ?? null);
+    },
+    zoomBy,
     panBy(dx, dy) {
       const rate = Math.PI / Math.max(220, Math.min(canvas.clientWidth, canvas.clientHeight));
       turn += dx * rate;
@@ -300,32 +399,37 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onUnav
     e.preventDefault();
     zoomBy(e.deltaY < 0 ? 1.18 : 1 / 1.18);
   }, { passive: false });
-  canvas.addEventListener('dblclick', fit);
+  canvas.addEventListener('dblclick', () => {
+    if (selected !== beforeClick) onSelect(beforeClick?.placement ?? null);
+    fit();
+  });
   new ResizeObserver(() => resize()).observe(canvas);
 
   function close() {
     cancelAnimationFrame(animation);
     if (!renderer) return;
     renderer.dispose();
-    renderer = project = inspect = mesh = null;
+    clearHover();
+    renderer = project = inspect = mesh = camera = selected = null;
     canvas.width = canvas.height = 1;
   }
   canvas.addEventListener('webglcontextlost', e => {
     e.preventDefault();
     if (renderer) onUnavailable();
   });
-  function show(board, { root, symbols, colour, flipped }) {
+  function show(board, { root, symbols, boardBytes, selectedRef, colour, flipped }) {
     try {
       renderer ??= createRenderer(canvas);
       const changed = inspect !== board;
       if (changed) {
+        beforeClick = null;
         // Routing, discarding and undoing replace the geometry. Only a
         // new project or a resized board needs a new camera.
         const refit = project !== root || !inspect || board.bounds_mm.width !== inspect.bounds_mm.width ||
           board.bounds_mm.height !== inspect.bounds_mm.height;
         project = root;
         inspect = board;
-        mesh = buildBoardMesh(board, symbols);
+        mesh = buildBoardMesh(board, symbols, boardBytes);
         if (refit) reset(flipped);
       }
       const repaint = changed || mask !== colour;
@@ -333,7 +437,10 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onUnav
         mask = colour;
         renderer.upload(board, mesh, mask, paintFace);
       }
-      resize(repaint);
+      const hit = selectedRef ? mesh.components.find(c => c.placement.ref === selectedRef) : null;
+      const redraw = repaint || hit !== selected;
+      selected = hit;
+      resize(redraw);
     } catch (error) {
       console.warn('PCB preview:', error.message);
       onUnavailable();

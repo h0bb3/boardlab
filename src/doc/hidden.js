@@ -2,23 +2,9 @@
 // Obstacles the router's loader simplifies away: the drawn copper of custom pads, and every
 // Edge.Cuts line beyond the one outline it keeps, such as a cutout. Read from the .kicad_pcb text.
 
+import { child, children, parse } from './kicad.js';
 import { boxShape, gap, insidePolygon, pointToSegment, shapeOf } from './geometry.js';
 
-function parse(text) {
-  const stack = [[]];
-  for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|[()]|[^\s()"]+/g)) {
-    if (token === '(') stack.push([]);
-    else if (token === ')') {
-      if (stack.length < 2) break;
-      const done = stack.pop();
-      stack.at(-1).push(done);
-    } else stack.at(-1).push(token.startsWith('"') ? token.slice(1, -1).replace(/\\(.)/g, '$1') : token);
-  }
-  return stack[0][0];
-}
-
-const child = (node, name) => node.find(n => Array.isArray(n) && n[0] === name);
-const children = (node, name) => node.filter(n => Array.isArray(n) && n[0] === name);
 const point = node => [Number(node[1]), Number(node[2])];
 
 // Points on the circle through three points, or a straight line when they do not bend.

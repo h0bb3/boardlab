@@ -415,8 +415,8 @@ export function createBoard2D(canvas, {
     }
     if (mask) {
       if (outline.length >= 3) drawMaskTexture(g, w, h);
-      stack.silk ??= silkFootprints(useInspect);
-      drawSilkscreen(g, stack.silk, useCam, proj, useInspect.bounds_mm,
+      const silk = opts.silk ?? (stack.silk ??= silkFootprints(useInspect));
+      drawSilkscreen(g, silk, useCam, proj, useInspect.bounds_mm,
         white ? '#222733' : '#fffef3', highlight, hlComp);
       for (const layer of layers) drawPads(layer.pads);
     }
@@ -588,7 +588,7 @@ export function createBoard2D(canvas, {
 
   // Reuse the Fab pass on a separate camera. The store can notify the 3D
   // viewer before the live 2D canvas has received this inspection.
-  function paintFace(g, board, mask, flipped, { outline, holes, shadows }) {
+  function paintFace(g, board, mask, flipped, { outline, holes, shadows, silk }) {
     const b = board.bounds_mm;
     const { width, height } = g.canvas;
     const scale = width / b.width;
@@ -596,7 +596,7 @@ export function createBoard2D(canvas, {
       fab: true, assembled: true, mask, flipped, scale };
     g.save();
     g.scale(1, height / (b.height * scale));
-    renderToContext(g, width, b.height * scale, { inspect: board, cam, view: {}, outline, holes });
+    renderToContext(g, width, b.height * scale, { inspect: board, cam, view: {}, outline, holes, silk });
     // Bake soft contact shadows once. Source-atop preserves the cutouts.
     g.globalCompositeOperation = 'source-atop';
     g.fillStyle = '#09121988';

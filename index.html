@@ -84,7 +84,7 @@
 
         <canvas id="schematic-canvas" aria-label="Interactive 2D Block Diagram and Schematic canvas"></canvas>
         <canvas id="board-canvas" aria-label="Interactive 2D PCB canvas" hidden></canvas>
-        <canvas id="board-3d-canvas" aria-label="3D PCB preview with estimated components. Drag to rotate, scroll or pinch to zoom, double-click to fit." hidden></canvas>
+        <canvas id="board-3d-canvas" aria-label="3D PCB preview with estimated components. Tap a part to inspect it. Drag to rotate, scroll or pinch to zoom, double-click to fit." hidden></canvas>
 
         <div id="stale-banner" class="stale-banner" hidden>
           <div class="proposal-info">
@@ -112,9 +112,10 @@
         </button>
 
         <div class="view-overlay bottom-bar">
-          <span id="selection-pill" class="meta-pill">
+          <span id="selection-pill" class="meta-pill" aria-live="polite">
             <span id="selection-label">Tap any block, symbol, pad, trace, or issue ring</span>
             <span id="selection-this" hidden>("this")</span>
+            <span id="selection-placement" hidden></span>
           </span>
           <span id="board-caption" class="meta-pill mono" hidden></span>
           <span id="coords-pill" class="meta-pill mono">0.00, 0.00</span>
@@ -443,6 +444,13 @@
               <button type="button" id="dl-fab-bundle-btn" class="btn-secondary" aria-describedby="fab-warning">Download JSON bundle</button>
             </div>
             <ul id="fab-notes" class="bullet-list"></ul>
+          </div>
+          <div class="section-card">
+            <div class="card-head">
+              <h3>Pick &amp; place</h3>
+              <button type="button" id="dl-cpl-btn" class="btn-secondary" aria-describedby="cpl-hint" disabled>Download CPL CSV</button>
+            </div>
+            <div id="cpl-hint" class="hint"></div>
           </div>
           <div class="section-card card-head">
             <h3 id="view-png-label">No active view</h3>

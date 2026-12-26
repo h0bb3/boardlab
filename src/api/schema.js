@@ -304,7 +304,7 @@ export const TOOLS = [
   ),
   tool(
     'get_selection',
-    'What the user selected in the 2D viewer (block, schematic symbol/net/ERC issue, or PCB component/pad/net/trace/via/marked copper/DRC issue) with coordinates and active view mode. A trace, via, or marking (kind "copper") lists the exact tracks and vias that reroute_selection replaces, at most 40 of each, with track_count and via_count. Call this when the user refers to "this", "here", or "that".'
+    'What the user selected in the 2D or 3D viewer (block, schematic symbol/net/ERC issue, or PCB component/pad/net/trace/via/marked copper/DRC issue) with coordinates and active view mode. A trace, via, or marking (kind "copper") lists the exact tracks and vias that reroute_selection replaces, at most 40 of each, with track_count and via_count. Call this when the user refers to "this", "here", or "that".'
   ),
   tool(
     'load_board',

@@ -5,7 +5,7 @@ import { inspectNative, loadDemoFiles } from '../native-router.js';
 import { createZigbeeProject } from '../../src/eda/project.js';
 import { compileProjectToKicad } from '../../src/eda/pcb-compiler.js';
 import { buildBoardMesh } from '../../src/view/board-mesh.js';
-import { boardRotation } from '../../src/view/board3d.js';
+import { boardRotation, pickComponent } from '../../src/view/board3d.js';
 
 const board = {
   bounds_mm: { min_x: 100, max_x: 120, min_y: -50, max_y: -40, width: 20, height: 10 },
@@ -80,12 +80,30 @@ test('Imported KiCad and DSN boards use pad bounds even when origins and drill d
     const mesh = buildBoardMesh(inspect);
     assert.ok(mesh.vertices.every(Number.isFinite), demo);
     assert.ok(mesh.shadows.length >= 10, demo);
+    if (demo.endsWith('-dsn')) {
+      for (const { placement } of mesh.components) {
+        assert.ok(placement.point_mm.every(v => Number(v.toFixed(4)) === v));
+      }
+    }
     assert.equal(mesh.shadows.some(s => s.back), !demo.startsWith('ecc83'), demo);
     if (demo.startsWith('ecc83')) {
       // P5 to P8 are mounting holes. They must stay clear of component bodies.
       assert.ok(mesh.shadows.every(s => s.x > 126 && s.x < 168), demo);
     }
   }
+});
+
+test('A bottom through-hole part and its legend use the KiCad side even when both pads span every layer', () => {
+  const pads = [106, 108].map(x_mm => ({
+    comp_ref: 'R1', is_smd: false, x_mm, y_mm: -45, layers: [0, 1],
+    shape: { kind: 'circle', cx: 0, cy: 0, r: 0.6 },
+  }));
+  const components = [{ ref_des: 'R1', side: 'front', x_mm: 107, y_mm: -45 }];
+  const bytes = Buffer.from('(kicad_pcb (footprint "Axial" (layer "B.Cu") (at 107 45 180) (property "Reference" "R1")))');
+  const mesh = buildBoardMesh({ ...board, format: 'kicad_pcb', pads, components }, [], bytes);
+  assert.equal(mesh.silk[0].back, true);
+  assert.equal(mesh.components[0].placement.side, 'Bottom');
+  assert.ok(mesh.components[0].max[2] <= -0.8);
 });
 
 test('3D flip mirrors board X, keeps Y and reverses the surface normal after orbit', () => {
@@ -95,4 +113,58 @@ test('3D flip mirrors board X, keeps Y and reverses the surface normal after orb
     assert.ok(Math.abs(bottom[i] - sign * top[i]) < 1e-10);
   }
   assert.ok(top[8] > 0 && bottom[8] < 0);
+});
+
+test('Boxes cover only their own solids and picking respects the board, side and perspective', () => {
+  const pads = [106, 108].map(x_mm => ({
+    comp_ref: 'C9', is_smd: true, x_mm, y_mm: -45, layers: [1],
+    shape: { kind: 'rect', lx: -0.5, ly: -0.4, rx: 0.5, uy: 0.4 },
+  }));
+  const mesh = buildBoardMesh({ ...board, pads, components: [
+    { ref_des: 'C9', side: 'back', x_mm: 107, y_mm: -45, rotation_deg: -180 },
+  ] });
+  const [cap] = mesh.components;
+  assert.equal(cap.placement.ref, 'C9');
+  assert.equal(cap.placement.side, 'Bottom');
+  assert.equal(cap.placement.rotation_deg, 180);
+  assert.deepEqual(cap.placement.point_mm, [107, -45]);
+  assert.ok(cap.max[2] <= -0.8 && cap.min[2] < -1.4);
+  assert.equal(cap.start, mesh.wallEnd);
+  assert.equal(cap.end * 10, mesh.vertices.length);
+  for (let i = 0; i < 3; i++) {
+    assert.deepEqual([cap.min[i], cap.max[i]].map(v => +v.toFixed(4)),
+      extent(mesh.vertices.subarray(cap.start * 10), i));
+  }
+  const camera = {
+    rotation: boardRotation(0, 0, 0), size: [0.1, 0.2], shift: [0.1, -0.2],
+    distance: 45, width: 400, height: 200,
+  };
+  assert.equal(pickComponent(mesh, camera, 160, 120), null, 'Top face hides C9');
+  camera.rotation = boardRotation(0, 0, Math.PI);
+  assert.equal(pickComponent(mesh, camera, 280, 120), cap);
+  assert.equal(pickComponent(mesh, camera, 160, 120), null);
+  camera.rotation = boardRotation(0.7, -0.39, Math.PI);
+  camera.size = [0.21, 0.42];
+  const m = camera.rotation;
+  const w = 1 - (-3 * m[2] - 1.5 * m[8]) / 45;
+  assert.equal(pickComponent(mesh, camera, 220 + 42 * (-3 * m[0] - 1.5 * m[6]) / w,
+    120 - 42 * (-3 * m[1] - 1.5 * m[7]) / w), cap);
+});
+
+test('A ray through a gap in the nearest box reaches the part behind it', () => {
+  const vertices = new Float32Array(60);
+  for (const [i, z] of [2, 4].entries()) {
+    vertices.set([-2, -2, z], i * 30);
+    vertices.set([2, -2, z], i * 30 + 10);
+    vertices.set([i ? -2 : 2, 2, z], i * 30 + 20);
+  }
+  const [rear, front] = [2, 4].map((z, i) => ({
+    start: 3 * i, end: 3 * i + 3, min: [-2, -2, z], max: [2, 2, z],
+  }));
+  const mesh = { vertices, components: [rear, front] };
+  const camera = { rotation: boardRotation(0, 0, 0), distance: 50, size: [0.1, 0.1], shift: [0, 0], width: 200, height: 200 };
+  assert.equal(pickComponent(mesh, camera, 100, 110), front);
+  assert.equal(pickComponent(mesh, camera, 110, 100), rear);
+  assert.equal(pickComponent(mesh, camera, 100, 90), null);
+  assert.equal(pickComponent(mesh, camera, 100, 100), front, 'Parallel to both X and Y slabs');
 });

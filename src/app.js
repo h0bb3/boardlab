@@ -13,6 +13,7 @@ import {
   fmtMm, fmtOpenConnections, fmtVias, issueSeverity,
 } from './doc/explain.js';
 import { mergeCopper } from './doc/copper.js';
+import { cplCsv } from './doc/cpl.js';
 import { searchNets, summarizeNets } from './doc/nets.js';
 import { fileSlug, MAX_PROJECT_FILE_BYTES } from './doc/project-file.js';
 import { zipFiles } from './doc/zip.js';
@@ -89,7 +90,8 @@ function visibleBounds(id) {
   // On desktop the controls and banners float over the canvas. On phones they sit outside it.
   const canvas = $(id).getBoundingClientRect();
   let top = canvas.top, bottom = canvas.bottom;
-  for (const el of document.querySelectorAll('.top-bar, #stale-banner, #proposal-banner, #board-caption, #selection-pill')) {
+  const footer = id === 'board-3d-canvas' ? '.bottom-bar' : '#board-caption, #selection-pill';
+  for (const el of document.querySelectorAll(`.top-bar, #stale-banner, #proposal-banner, ${footer}`)) {
     const r = el.getBoundingClientRect();
     if (r.bottom <= canvas.top || r.top >= canvas.bottom) continue;
     if (r.top < canvas.top + canvas.height / 2) top = Math.max(top, r.bottom);
@@ -126,8 +128,29 @@ const board2d = createBoard2D($('board-canvas'), {
 });
 
 let in3d = false;
+function select3D(part) {
+  const project = store.currentProject();
+  // A previous PCB can have a different component at the same reference.
+  const sym = part && !project?.stale?.pcb && project?.schematic.symbols.find(s => s.ref === part.ref);
+  let selection = null;
+  if (part) {
+    const { ref, value, package: pkg, mpn, lcsc, side, point_mm, rotation_deg } = part;
+    const label = [...new Set([ref, value, mpn, lcsc].filter(Boolean))].map(displayPcbText).join(' · ');
+    selection = {
+      ...(sym ? symbolSelection(sym) : { kind: 'component', ref }),
+      label, value, package: pkg, mpn, lcsc, side, point_mm, rotation_deg,
+    };
+  }
+  store.setSelection(selection, {
+    highlight_component: project?.stale?.pcb ? '' : part?.ref || '',
+    highlight_net: '', focus_issue: '',
+  });
+  commands.syncCanvases();
+}
+
 const board3d = createBoard3D($('board-3d-canvas'), {
   paintFace: board2d.paintFace,
+  onSelect: select3D,
   visibleBounds: () => visibleBounds('board-3d-canvas'),
   onSide(bottom) {
     $('flip-btn').setAttribute('aria-pressed', String(bottom));
@@ -853,7 +876,8 @@ function renderBom() {
     renderedBom = html;
   }
   for (const btn of list.querySelectorAll('[data-bom-ref]')) {
-    btn.setAttribute('aria-current', String(btn.dataset.bomRef === store.state.selection?.ref));
+    const sel = store.state.selection;
+    btn.setAttribute('aria-current', String(sel?.kind !== 'component' && btn.dataset.bomRef === sel?.ref));
   }
 }
 
@@ -1345,12 +1369,20 @@ function renderAll() {
   }
 
   // Selection pill
+  const part = in3d && s.selection?.side ? s.selection : null;
   $('coords-pill').hidden = in3d;
-  $('selection-this').hidden = in3d || !s.selection;
+  $('selection-this').hidden = in3d ? !part : !s.selection;
+  $('selection-placement').hidden = !part;
+  if (part) {
+    const [x, y] = part.point_mm;
+    $('selection-placement').textContent = [
+      displayPcbText(part.package), part.side, `${x}, ${y} mm`, `${part.rotation_deg}°`,
+    ].filter(Boolean).join(' · ');
+  }
   const pcbHint = board2d.tool === 'measure' ? 'Tap two points · Clear to reset'
     : board2d.tool === 'mark' ? 'Tap tracks and vias, or drag an area'
     : 'Tap a pad, trace, via, or DRC ring';
-  $('selection-label').textContent = in3d ? 'Drag to rotate'
+  $('selection-label').textContent = in3d ? part?.label || 'Tap a part · Drag to rotate'
     : s.selection ? s.selection.label
     : isPcbMode && act ? pcbHint
     : proj ? `${proj.meta.name} (${s.viewMode}) · tap any block, symbol, or ERC ring`
@@ -1382,7 +1414,8 @@ function renderAll() {
     // When the retained board is stale, use the symbols that produced it.
     const source = pcbStale ? s.history.find(r => r.board === rev.board && !r.project?.stale?.pcb)?.project : proj;
     board3d.show(act.inspect, {
-      root: s.history[0], symbols: source?.schematic.symbols, colour: board2d.mask, flipped: board2d.flipped,
+      root: s.history[0], symbols: source?.schematic.symbols, boardBytes: act.boardBytes,
+      selectedRef: part?.ref, colour: board2d.mask, flipped: board2d.flipped,
     });
     if (!in3d) return; // WebGL failed and onUnavailable has already restored 2D.
   } else {
@@ -1526,6 +1559,11 @@ function renderAll() {
   $('project-file-card').hidden = !proj;
   $('save-project-btn').disabled = s.busy;
   $('gen-fab-btn').disabled = !canExportFab || s.busy;
+  $('dl-cpl-btn').disabled = !canExportFab || s.busy;
+  $('cpl-hint').textContent = isDsn ? 'DSN files lack complete placement data. Open the KiCad PCB to export a CPL.'
+    : pcbStale ? 'Recompile the PCB to update component placements.'
+    : !cur ? 'Compile or open a KiCad PCB to export component placements.'
+    : `Approved Revision ${rev.revision} · mm, Y up. Verify PCB positions and rotations before assembly. 3D bodies are estimates.`;
 
   // A PNG follows the visible canvas, including a pending proposal or a previous PCB.
   let pngLabel = '';
@@ -1807,6 +1845,7 @@ document.addEventListener('keydown', (e) => {
   if (!dropOverlay.hidden) hideDropOverlay();
   else if (!$('modal-backdrop').hidden) closeModal();
   else if (isWorkspaceBlocked() || e.target.isContentEditable || e.target.closest('input, textarea, select')) return;
+  else if (in3d && store.state.selection?.side) select3D(null);
   else if (in3d) $('pcb-3d-btn').click();
   else if (store.state.viewMode === 'pcb' && board2d.tool === 'measure') board2d.clearMeasure();
   else if (activeTab === 'route' && !$('clear-net-btn').hidden) highlightNet('');
@@ -2304,6 +2343,20 @@ $('dl-board-btn').addEventListener('click', async () => {
   const res = await commands.run('export_files', { kind: 'board', target: 'current', download: true });
   if (res.ok) showToast(`Downloaded ${res.result.filename}`);
   else showToast(res.error);
+});
+
+$('dl-cpl-btn').addEventListener('click', () => {
+  const board = store.current();
+  const project = store.currentProject();
+  if (!board || project?.stale?.pcb || store.state.busy) return;
+  const design = board.filename.split(/[/\\]/).pop().replace(/\.kicad_pcb$/i, '');
+  const filename = `${fileSlug(design)}-cpl.csv`;
+  try {
+    triggerDownload(filename, cplCsv(board, project?.schematic.symbols), 'text/csv');
+    showToast(`Downloaded ${filename}`);
+  } catch (error) {
+    showToast(error.message);
+  }
 });
 
 function showFabToast(message, open) {
