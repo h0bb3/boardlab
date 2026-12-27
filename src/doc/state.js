@@ -156,7 +156,7 @@ export function createStore() {
     const sel = state.selection;
     if (sel?.kind === 'symbol') {
       const sym = nextEntry.project?.schematic.symbols.find((s) => s.ref === sel.ref);
-      if (!sym || sym.part_id !== sel.part_id || (sel.point_mm && nextEntry.project.stale?.pcb)) clearSelection();
+      if (sel.pin || !sym || sym.part_id !== sel.part_id || (sel.point_mm && nextEntry.project.stale?.pcb)) clearSelection();
     }
     if (impact !== null) state.lastImpact = impact;
     if (viewMode) state.viewMode = viewMode;

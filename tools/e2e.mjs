@@ -2884,6 +2884,163 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir, only3d
   console.log(`  ${device} PNG downloads match Blocks, Schematic, PCB preview and imported DSN`);
 }
 
+/** Logical pin → schematic or PCB pad, shared nets and both local downloads. */
+async function checkPinout(cdp, sessionId, shotDir, mobile, { profileDir }) {
+  const device = mobile ? 'mobile' : 'desktop';
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (name, args) => cdp.run(sessionId, name, args);
+  const el = selector => `document.querySelector('${selector}')`;
+  const press = async selector => {
+    await js(`${el(selector)}.scrollIntoView({ block: 'nearest' })`);
+    await (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, el(selector));
+  };
+  const choose = ref => js(`(() => {
+    const s = document.getElementById('pinout-ref');
+    s.value = '${ref}';
+    s.dispatchEvent(new Event('change'));
+  })()`);
+  // The coordinate readout follows the actual canvas projection, even on touch devices.
+  const centreX = (id, offset = 0) => js(`(() => {
+    const canvas = document.getElementById('${id}'), rect = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(new PointerEvent('pointermove', { clientX: rect.left + rect.width / 2 + ${offset}, clientY: rect.top + rect.height / 2 }));
+    return parseFloat(document.getElementById('coords-pill').textContent.replace('grid ', ''));
+  })()`);
+  const shot = async (name, focus) => {
+    if (focus && mobile) await js(`${el(focus)}.scrollIntoView({ block: 'center' })`);
+    else await js("document.getElementById('tab-parts').scrollTop = 0");
+    const overflow = await js(`[...document.querySelectorAll('html, #tab-parts, #parts-mode-bar, #pinout-section, #pinout-sheet, #pinout-table, .pinout-downloads')]
+      .filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.id || el.className)`);
+    assert.deepEqual(overflow, [], name);
+    assert.ok(await js(`[...document.querySelectorAll('#pinout-map [data-pin]')].every(g => {
+      const hit = g.querySelector('.pin-hit').getBoundingClientRect();
+      return [...g.querySelectorAll('text')].every(t => {
+        const r = t.getBoundingClientRect();
+        return r.left >= hit.left - 1 && r.right <= hit.right + 1;
+      });
+    })`), 'Every diagram label fits its hit area');
+    if (shotDir) {
+      await cdp.waitFor(sessionId, "document.getElementById('toast').hidden");
+      await sleep(180);
+      await cdp.shot(sessionId, shotDir, `${device}-pinout-${name}.png`);
+    }
+  };
+  const theme = () => js("import('./src/theme.js').then(m => m.currentTheme())");
+  const original = await theme();
+  const history = () => js('([boardlab.state().cursor, boardlab.state().history.map(r => r.label), boardlab.state().proposal?.sha256])');
+  await run('load_project');
+  await press('[data-tab="parts"]');
+  await press('#parts-mode-pinout');
+  assert.deepEqual(await js("[...document.querySelectorAll('#pinout-ref option')].map(o=>o.value)"), ['J1', 'J2', 'U1', 'U2', 'U3']);
+  await choose('J2');
+  await press('#pinout-map [data-pin="1"]');
+  const { selection, view_mode, view } = await run('get_selection');
+  assert.deepEqual([view_mode, selection.kind, selection.ref, selection.pin, selection.location, view.highlight_net],
+    ['schematic', 'symbol', 'J2', '2', [97, 29], 'SWDIO']);
+  if (await theme() !== 'light') await press('#theme-btn');
+  assert.equal(await centreX('schematic-canvas'), 97);
+  assert.ok(Math.abs(await centreX('schematic-canvas', 30) - 97) <= 2.1, 'Zoom into the pin');
+  await shot('swd-light');
+  await press('#pinout-table [aria-label^="Go to U3.7 "]');
+  assert.equal(await js(`${el('#pinout-ref')}.value`), 'U3');
+  assert.equal((await run('get_selection')).selection.pin, '7');
+  assert.equal((await run('get_board_state')).revision, 1);
+  await run('compile_to_pcb');
+  await run('set_view', { pads: false, front: false });
+  await press('#pinout-table tr[data-pin="6"] strong');
+  const picked = await run('get_selection');
+  assert.equal(picked.view_mode, 'pcb');
+  assert.deepEqual([picked.selection.kind, picked.selection.component, picked.selection.pin, picked.selection.point_mm],
+    ['pad', 'U3', '7', [37.8, -16.6]]);
+  assert.ok(picked.view.pads && picked.view.front && picked.view.highlight_net === 'SWDIO');
+  assert.equal(await js(`${el('#pinout-table tr[data-pin="5"] td:last-child')}.innerText`), 'R3.1');
+  await press('#theme-btn');
+  assert.ok(Math.abs(await centreX('board-canvas') - 37.8) <= 0.04);
+  assert.ok(Math.abs(await centreX('board-canvas', 30) - 37.8) < 1.7, 'Zoom into the pad');
+  await shot('radio-dark');
+  await press('#fab-btn');
+  if (await js(`${el('#flip-btn')}.getAttribute('aria-pressed') === 'false'`)) await press('#flip-btn');
+  await js(`${el('#pinout-map [data-pin="0"]')}.focus()`);
+  await cdp.press(sessionId, 'Enter', 'Enter', 13, '\r');
+  assert.equal((await run('get_selection')).selection.pin, '1');
+  assert.equal(await js(`${el('#flip-btn')}.getAttribute('aria-pressed')`), 'false');
+  await press('#fab-btn');
+  await run('route_board', { engine: 'wasm' });
+  const before = await history();
+  const sheet = await run('inspect_pinout');
+  assert.equal(sheet.target, 'proposal');
+  assert.deepEqual(sheet.shared_nets.find(g => g.net === 'SWDIO').pins, ['J2.2', 'U3.7']);
+  await press('#pinout-map [data-pin="2"]');
+  const tx = (await run('get_selection')).selection;
+  assert.equal(tx.net, 'UART_HOST_RX');
+  assert.deepEqual(tx.point_mm, [35, -10]);
+  assert.equal(tx.id, await js("boardlab.state().proposal.inspect.pads.find(p => p.comp_ref === 'U3' && p.pin_name === '3').id"));
+  await shot('preview');
+  const downloadPath = path.join(profileDir, 'pinout-' + device);
+  await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+  try {
+    for (const ext of ['svg', 'csv']) {
+      const file = path.join(downloadPath, 'zigbee_3_0_usb_dongle' + (ext === 'svg' ? '-u3' : '') + '-pinout.' + ext);
+      await press('#dl-pinout-' + ext);
+      for (let i = 0; i < 50 && !fs.statSync(file, { throwIfNoEntry: false })?.size; i++) await sleep(100);
+      const data = fs.readFileSync(file, 'utf8');
+      if (ext === 'svg') {
+        assert.match(data, /Zigbee 3\.0 USB Dongle/);
+        assert.match(data, /U3 · E18-MS1-PCB/);
+        assert.match(data, /UART_HOST_RX/);
+        assert.ok(await js(`new DOMParser().parseFromString(${JSON.stringify(data)}, 'image/svg+xml').documentElement.localName === 'svg'`));
+      } else {
+        assert.equal(data.trimEnd().split('\r\n').length, 31);
+        assert.match(data, /U3,E18-MS1-PCB,7,SWDIO,bidirectional,SWDIO,Signal,F.Cu,37.8,-16.6\r\n/);
+        assert.match(data, /J2,SWD 1x4,2,SWDIO/);
+      }
+    }
+  } finally {
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'default' });
+  }
+  assert.deepEqual(await history(), before);
+  await run('discard_proposal');
+  await run('set_requirement', { key: 'usb_connector', value: 'USB-A' });
+  await choose('J1');
+  assert.equal(await js(`${el('#pinout-stale')}.hidden`), false);
+  await run('set_view', { mode: 'pcb' });
+  await press('#pinout-map [data-pin="3"]');
+  assert.equal((await run('get_selection')).view_mode, 'schematic');
+  assert.equal((await run('get_selection')).selection.net, 'GND');
+  await run('undo');
+  assert.equal(await js(`${el('#pinout-count')}.innerText`), '6 pins');
+  // A list of passive peers has no links. Reopening must not duplicate it.
+  await run('connect_pins', { net: 'CC1', pins: ['R2.1', 'R3.1', 'C1.1'] });
+  const more = el('#pinout-table tr[data-pin="4"] details');
+  for (const open of [true, false, true]) {
+    await js(`new Promise(resolve => {
+      const details = ${more};
+      details.addEventListener('toggle', () => resolve(true), { once: true });
+      details.open = ${open};
+    })`);
+    assert.equal(await js(`${more}.querySelectorAll('span').length`), 2);
+  }
+  await run('load_board', { demo: 'pic_programmer' });
+  await press('#parts-mode-pinout');
+  await choose('U1');
+  await press('#pinout-map [data-pin="6"]');
+  assert.equal((await run('get_selection')).view.highlight_net, '');
+  assert.equal(await js(`${el('#pinout-table tr[data-pin="6"] strong')}.innerText`), 'NC');
+  await press('#pinout-table tr[data-pin="4"] strong');
+  const pic = (await run('inspect_pinout', { ref: 'U1' })).components[0].pins[4];
+  assert.deepEqual([pic.name, pic.net], ['SDA', '/DATA-RB7']);
+  assert.deepEqual((await run('get_selection')).selection.point_mm, pic.pads[0].point_mm);
+  await shot('pic-dark');
+  await press('#theme-btn');
+  await shot('pic-light');
+  await choose('U5');
+  await press('#pinout-map [data-pin="11"]');
+  assert.equal((await run('get_selection')).view.highlight_net, '/CLOCK-RB6');
+  assert.equal(await js(`${el('#pinout-map [data-pin="11"] .pin-detail')}.textContent`), 'ICSPC/RB6 I/O');
+  await shot('pic-u5', '#pinout-map [data-pin="11"]');
+  if (await theme() !== original) await press('#theme-btn');
+  console.log(`  ${device} Pinout passed on schematic, PCB, preview and imported PIC, including SVG & CSV`);
+}
+
 /** Exercise interactive Assemble (iBOM) checklist: grouping, side filter, multi-highlight in 2D/Fab/3D, persistence and reset. */
 async function checkAssemble(cdp, sessionId, shotDir, mobile, { shared = false, checkReload = false } = {}) {
   const device = mobile ? 'mobile' : 'desktop';
@@ -3041,7 +3198,8 @@ async function checkAssemble(cdp, sessionId, shotDir, mobile, { shared = false, 
   // 2) Imported KiCad board (ecc83): Assemble opens immediately, omits mounting holes
   await run('load_board', { demo: 'ecc83' });
   await js("document.querySelector('[data-tab=\"parts\"]').click()");
-  assert.equal(await js("document.getElementById('parts-mode-bar').hidden"), true);
+  assert.equal(await js("document.getElementById('parts-mode-bom').hidden"), true);
+  assert.equal(await js("document.getElementById('parts-mode-assemble').getAttribute('aria-pressed')"), 'true');
   assert.equal(await js("document.getElementById('assemble-section').hidden"), false);
   assert.equal(await js("document.getElementById('parts-empty-card').hidden"), false);
   assert.equal(await js("document.getElementById('assemble-progress-text').innerText"), '0 / 11 placed (0%)');
@@ -3951,7 +4109,7 @@ async function main() {
     await cdp.send('Runtime.enable', {}, sessionId);
     await cdp.send('Log.enable', {}, sessionId);
 
-    // Also run just the standalone 3D or Assemble checks against either published page.
+    // Also run focused checks against either published page.
     const site = process.argv[2];
     if (['--3d', '--3d-live', '--3d-mirror'].includes(site)) {
       const url = site === '--3d-live' ? 'https://boardlab.vibedit.app/' :
@@ -3970,11 +4128,11 @@ async function main() {
       console.log('3D checks passed without console or page errors');
       return;
     }
-    if (/^--(assemble|trace-current|impedance)(-live|-mirror)?$/.test(site)) {
+    if (/^--(assemble|trace-current|impedance|pinout)(-live|-mirror)?$/.test(site)) {
       const shared = site.endsWith('-mirror');
       const url = site.endsWith('-live') ? 'https://boardlab.vibedit.app/' :
         shared ? 'https://h0bb3.github.io/boardlab/' : baseUrl + '/';
-      const check = site.startsWith('--assemble') ? checkAssemble : site.startsWith('--impedance') ? checkImpedance : checkTraceCurrent;
+      const check = site.startsWith('--pinout') ? checkPinout : site.startsWith('--assemble') ? checkAssemble : site.startsWith('--impedance') ? checkImpedance : checkTraceCurrent;
       console.log('Running', check.name, 'on', url);
       for (const mobile of [false, true]) {
         await cdp.send('Emulation.setDeviceMetricsOverride', {
@@ -3983,7 +4141,7 @@ async function main() {
         await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: 2 }, sessionId);
         await cdp.send('Page.navigate', { url }, sessionId);
         await cdp.waitFor(sessionId, 'window.boardlab?.state().history[0]?.project');
-        await check(cdp, sessionId, shotDir, mobile, { shared, checkReload: !mobile });
+        await check(cdp, sessionId, shotDir, mobile, { shared, checkReload: !mobile, profileDir });
       }
       assert.deepEqual(cdp.errors, []);
       console.log(check.name, 'passed without console or page errors');
@@ -4187,6 +4345,9 @@ async function main() {
       assert.equal(psJson.erc.passed, true);
       assert.equal(psJson.pcb_compiled, true);
 
+      const pinout = await client.callTool({ name: 'inspect_pinout', arguments: { ref: 'J2' } });
+      assert.equal(JSON.parse(pinout.content[0].text).components[0].pins[1].net, 'SWDIO');
+
       // Live PNG previews from BOTH Schematic canvas AND PCB canvas!
       for (const vm of ['blocks', 'schematic', 'pcb']) {
         const prev = await client.callTool({ name: 'preview_board', arguments: { view_mode: vm, width: 720, height: 460 } });
@@ -4278,6 +4439,7 @@ async function main() {
     await checkAssemble(cdp, sessionId, shotDir, false);
     await checkTraceCurrent(cdp, sessionId, shotDir, false);
     await checkImpedance(cdp, sessionId, shotDir, false);
+    await checkPinout(cdp, sessionId, shotDir, false, { profileDir });
     await checkProjectFile(cdp, shotDir, false, profileDir);
     await checkDragDrop(cdp, sessionId, shotDir, false);
 
@@ -4390,6 +4552,7 @@ async function main() {
     await checkAssemble(cdp, mobSession, shotDir, true);
     await checkTraceCurrent(cdp, mobSession, shotDir, true);
     await checkImpedance(cdp, mobSession, shotDir, true);
+    await checkPinout(cdp, mobSession, shotDir, true, { profileDir });
     await checkProjectFile(cdp, shotDir, true, profileDir);
     await checkReroute(cdp, mobSession, shotDir, true);
     await checkManualRouting(cdp, mobSession, shotDir, true);

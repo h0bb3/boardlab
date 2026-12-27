@@ -357,15 +357,15 @@ export function createBoard2D(canvas, {
       g.fill();
     }
 
+    let selectedPad;
     function drawPads(pads) {
       for (const p of pads) {
         const [px, py] = proj(p.x_mm, p.y_mm);
-        const isCompHl = (hlComp && p.comp_ref === hlComp) || Boolean(asmHl?.has(p.comp_ref));
+        const isPicked = active && picked?.kind === 'pad' && picked.id === p.id;
+        if (isPicked) selectedPad = p;
+        const isCompHl = (hlComp && p.comp_ref === hlComp && hlComp !== picked?.component) || asmHl?.has(p.comp_ref);
         const isCompPlaced = Boolean(asmPlaced?.has(p.comp_ref));
-        const isHl =
-          (hlNetId > 0 && p.net_id === hlNetId) ||
-          isCompHl ||
-          (picked?.kind === 'pad' && picked.id === p.id);
+        const isHl = (hlNetId > 0 && p.net_id === hlNetId) || isCompHl || isPicked;
         g.globalAlpha = isHl ? 1 : hlNetId > 0 ? 0.42 : asmHl ? 0.48 : isCompPlaced ? 0.64 : 1;
         const color = p.is_smd ? (p.layers?.[0] === 0 ? pal.padTop : pal.padBot) : pal.padTht;
         const placedCol = mask ? (white ? '#258756' : '#4cc88a') : pal.placedPad;
@@ -635,6 +635,19 @@ export function createBoard2D(canvas, {
         }
       }
       g.restore();
+    }
+
+    // Identify the exact land even when several pads share its net.
+    if (selectedPad && useCam === cam) {
+      const [x, y] = proj(selectedPad.x_mm, selectedPad.y_mm);
+      g.beginPath();
+      g.arc(x, y, Math.max(12, useCam.scale * 0.75), 0, Math.PI * 2);
+      g.strokeStyle = pal.drill;
+      g.lineWidth = 5;
+      g.stroke();
+      g.strokeStyle = highlight;
+      g.lineWidth = 2.5;
+      g.stroke();
     }
 
     // The live caption is in the viewer toolbar. PNGs have no DOM overlays.

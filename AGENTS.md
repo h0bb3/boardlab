@@ -297,6 +297,25 @@ non-obvious facts here in the same commit as the work.
   `placements()` map into `board2d` so bottom through-hole footprints
   draw on the back face in Fab. The E2E suite also accepts `--assemble`,
   `--assemble-live` and `--assemble-mirror`.
+- **Parts → Pinout (`src/doc/pinout.js`)** shows logical numbers from
+  the design. The demo CP2102N symbol has eight pins. A diagram is no
+  guide to package orientation or manufacturer pin numbering. Count
+  distinct numbered pins, with a table and CSV row for every land.
+  PIC Programmer J1 has nine pins plus two unassigned bolts numbered
+  zero. P3 has 40 pins plus two unnumbered holes. On imported KiCad
+  boards recover `pinfunction`, `pintype` and value from the board bytes.
+  Treat KiCad `unconnected-(...)` nets as NC. A `no_connect` type on a
+  real net must leave the connection visible. Index smaller parts too,
+  so U3.6 shows its link to R3.1 even though R3 has no diagram.
+  Classify a whole net together. On Sonde Xilinx the passive connectors
+  share the supply `/PWR_3,3-5V` and `/VCC_SENSE-ERROR*` is a signal.
+  Keep exact names in MCP and CSV, decoding `{slash}` in display labels.
+  Both MCP queues and the UI read the active inspection, including
+  proposals. When a retained PCB is stale, use the new schematic alone
+  and focus there. A pin location is its wire endpoint in grid units.
+  The SVG covers one component and the CSV all components with at least
+  three pins. Focused Chromium checks accept `--pinout`, `--pinout-live`
+  and `--pinout-mirror`.
 - **PCB ruler** measures in board mm with positive Y up. Compare all visible
   pad and via centres within 12 CSS pixels together. The normal hit test
   prioritises DRC and vias, so it can choose a more distant point. Keep taps

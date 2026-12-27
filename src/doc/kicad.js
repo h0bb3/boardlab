@@ -30,3 +30,17 @@ export function parse(text) {
 
 export const child = (node, name) => node.find(n => Array.isArray(n) && n[0] === name);
 export const children = (node, name) => node.filter(n => Array.isArray(n) && n[0] === name);
+
+/** KiCad footprints with their reference and value, including legacy modules. */
+export function* footprints(bytes) {
+  const text = new TextDecoder().decode(bytes);
+  for (const [start, end] of topLevelForms(text)) {
+    if (!/^\(\s*(footprint|module)\s/.test(text.slice(start, start + 32))) continue;
+    const fp = parse(text.slice(start, end));
+    const prop = name => children(fp, 'fp_text').find(n => n[1] === name.toLowerCase())?.[2]
+      || children(fp, 'property').find(n => n[1] === name)?.[2];
+    const ref = prop('Reference');
+    if (!ref) continue;
+    yield { fp, ref, value: prop('Value') || '' };
+  }
+}

@@ -38,6 +38,18 @@ and RS-274X Gerber + Excellon drill export.
 - **BOM as CSV:** Pick a batch size in **Parts** and press **Download BOM** for
   references, manufacturer and LCSC part numbers, quantities, unit prices and
   line totals.
+- **Pinout** — Open **Parts → Pinout** and choose a component with at
+  least three numbered pins. Select a pin in the diagram or table to zoom
+  to its schematic endpoint or PCB pad. **Also on net** takes you to
+  another pin on the same net. Try **J2.2 → U3.7** on the Zigbee dongle.
+  Pins on smaller parts appear as plain text in that column.
+  The diagram follows the design's logical numbering. Check the physical
+  pinout in the datasheet, especially for simplified demo symbols.
+  **Download Pinout SVG** saves the selected component on white.
+  **Download Pinout CSV** includes all listed components and one row per
+  pad, with layers and Y-up coordinates in mm when a current board exists.
+  The read-only MCP tool `inspect_pinout` returns the full sheet or a
+  single reference such as `{ "ref": "J2" }` with its shared nets.
 - **Interactive assembly checklist (Assemble / iBOM):** Open **Parts → Assemble**
   on any compiled project or imported `.kicad_pcb`/`.dsn` board to group
   placed components by value/MPN, package and side (**Top** / **Bottom**),
@@ -181,7 +193,7 @@ and RS-274X Gerber + Excellon drill export.
   - Optionally enable **Browser AI** directly in your browser using your own
     API key (Anthropic, Google Gemini, OpenRouter) or a local Ollama /
     OpenAI-compatible endpoint — streaming replies, Stop/cancel button, and a
-    real tool-calling loop over all 33 BoardLab commands. Keys stay strictly
+    real tool-calling loop over all BoardLab commands. Keys stay strictly
     in your browser (`sessionStorage` by default; `localStorage` only on
     explicit opt-in, and never on the GitHub Pages mirror
     <https://h0bb3.github.io/boardlab/>, whose storage other sites share) and are never sent to `vibedit.app` or any server proxy.
@@ -192,10 +204,10 @@ and RS-274X Gerber + Excellon drill export.
   - Standalone local server (`bridge/server.js`): adds headless native MCP
     (`POST /BoardLab/mcp`), read-only `GET /BoardLab/api/parts`, and
     UI-consented multi-threaded routing (`POST /BoardLab/api/route`).
-  - 33 canonical MCP tools: `project_status`, `load_project`,
+  - 35 canonical MCP tools: `project_status`, `load_project`,
     `set_requirement`, `add_block`, `search_parts`, `bind_part`, `add_symbol`,
     `connect_pins`, `set_no_connect`, `check_schematic`, `compile_to_pcb`,
-    `estimate_cost`, `get_board_state`, `get_selection`, `load_board`,
+    `estimate_cost`, `get_board_state`, `inspect_pinout`, `get_selection`, `load_board`,
     `route_board`, `reroute_selection`, `get_copper`, `calculate_trace_current`, `trace_impedance`, `add_track`, `add_via`,
     `move_copper`, `remove_copper`, `inspect_diff`, `apply_proposal`, `discard_proposal`,
     `run_drc`, `explain_issue`, `set_view`, `preview_board`, `export_files`,

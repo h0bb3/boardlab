@@ -650,6 +650,17 @@ export function createSchematic2D(canvas, { onSelect = () => {}, onHover = () =>
       renderBlocks(g, w, h, useProj, useCam, pal);
     } else {
       renderSchematic(g, w, h, useProj, useCam, useView, pal);
+      if (useCam === cam && selection?.kind === 'symbol' && selection.pin) {
+        const [x, y] = toScreen(...selection.location);
+        g.beginPath();
+        g.arc(x, y, 10, 0, Math.PI * 2);
+        g.strokeStyle = pal.bg;
+        g.lineWidth = 5;
+        g.stroke();
+        g.strokeStyle = pal.wireHl;
+        g.lineWidth = 3;
+        g.stroke();
+      }
     }
     g.restore();
   }

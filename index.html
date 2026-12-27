@@ -185,14 +185,42 @@
           </div>
         </section>
 
-        <!-- Tab 2: Requirements, LCSC/JLCPCB Catalog, BOM Cost & Assemble Checklist -->
+        <!-- Tab 2: Requirements, LCSC/JLCPCB Catalog, BOM Cost, Pinout & Assemble Checklist -->
         <section id="tab-parts" class="tab-body" role="tabpanel" hidden>
           <div id="parts-mode-bar" class="segmented parts-mode-bar" role="group" aria-label="Parts panel view" hidden>
             <button type="button" id="parts-mode-bom" aria-pressed="true">Parts &amp; BOM</button>
             <button type="button" id="parts-mode-assemble" aria-pressed="false">
               Assemble <span id="assemble-tab-progress" class="pill-ro">0/0</span>
             </button>
+            <button type="button" id="parts-mode-pinout" aria-pressed="false">Pinout</button>
           </div>
+
+          <section id="pinout-section" aria-label="Pinout" hidden>
+            <p id="pinout-empty" class="hint" hidden>No components with three or more numbered pins.</p>
+            <div id="pinout-sheet">
+              <div class="section-card">
+                <div class="pinout-head">
+                  <select id="pinout-ref" aria-label="Pinout component"></select>
+                  <span id="pinout-count" class="search-count"></span>
+                </div>
+                <div id="pinout-stale" class="status-box warn" hidden>Showing schematic pins. Recompile for updated pad locations.</div>
+                <div class="pin-legend">
+                  <span data-category="Power">Power</span><span data-category="Ground">Ground</span><span data-category="Signal">Signal</span><span data-category="NC">NC</span>
+                </div>
+                <div id="pinout-map"></div>
+                <p id="pinout-hint" class="hint"></p>
+              </div>
+              <table id="pinout-table">
+                <thead><tr><th>Pin</th><th>Net / function</th><th>Also on net</th></tr></thead>
+                <tbody></tbody>
+              </table>
+              <div class="pinout-downloads">
+                <button type="button" id="dl-pinout-svg" class="btn-secondary">Download Pinout SVG</button>
+                <button type="button" id="dl-pinout-csv" class="btn-secondary">Download Pinout CSV</button>
+              </div>
+              <p class="hint" id="pinout-scope"></p>
+            </div>
+          </section>
 
           <div id="assemble-section" hidden>
             <div class="section-card">

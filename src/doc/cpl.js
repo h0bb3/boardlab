@@ -1,22 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Assembly data shared by the 3D inspector and the pick-and-place download.
 import { getPart } from '../eda/library.js';
-import { csv } from './csv.js';
-import { child, children, parse, topLevelForms } from './kicad.js';
+import { csv, literal } from './csv.js';
+import { child, children, footprints } from './kicad.js';
 
 // For KiCad the router groups pins by reference. It reports an empty
 // footprint, a guessed side and zero rotation even on rotated footprints.
 // Read the missing fields from the same board, including legacy modules.
 function footprintInfo(bytes) {
-  const text = new TextDecoder().decode(bytes);
   const info = new Map();
-  for (const [start, end] of topLevelForms(text)) {
-    if (!/^\(\s*(footprint|module)\s/.test(text.slice(start, start + 32))) continue;
-    const fp = parse(text.slice(start, end));
-    const prop = name => children(fp, 'fp_text').find(n => n[1] === name.toLowerCase())?.[2]
-      || children(fp, 'property').find(n => n[1] === name)?.[2];
-    const ref = prop('Reference');
-    if (!ref) continue;
+  for (const { fp, ref, value } of footprints(bytes)) {
     const attrs = child(fp, 'attr') || [];
     const dnp = attrs.includes('dnp');
     const excluded = attrs.includes('exclude_from_pos_files') || dnp || attrs.includes('virtual');
@@ -32,7 +25,7 @@ function footprintInfo(bytes) {
       return pad[2] === 'thru_hole' && Number(xy?.[1]) === 0 && Number(xy?.[2]) === 0;
     });
     info.set(ref, {
-      footprint: fp[1], value: prop('Value'), rotation: Number(at?.[3] ?? 0),
+      footprint: fp[1], value, rotation: Number(at?.[3] ?? 0),
       point: at && !onLead ? [Number(at[1]), -Number(at[2])] : null,
       back: child(fp, 'layer')?.[1] === 'B.Cu',
       excluded, dnp, duplicate: previous && !previous.excluded,
@@ -62,10 +55,6 @@ export function placements(inspect, symbols = [], boardBytes) {
   }
   return parts;
 }
-
-// Imported text may be interpreted as a spreadsheet formula. Leave signed
-// numeric coordinates alone so the file retains the Gerbers' Y-up origin.
-const literal = s => /^\s*[=+@-]/.test(s) ? "'" + s : s;
 
 export function cplCsv({ inspect, boardBytes }, symbols) {
   if (inspect.format !== 'kicad_pcb') throw new Error('CPL needs a KiCad PCB with placement data.');

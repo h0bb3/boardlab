@@ -43,6 +43,7 @@ import { createBoard3D } from './view/board3d.js';
 import { fabFlipHint } from './view/fab.js';
 import { createSchematic2D, symbolSelection } from './view/schematic2d.js';
 import { createTraceCurrent } from './view/trace-current.js';
+import { createPinout } from './view/pinout.js';
 import { createImpedance } from './view/impedance.js';
 
 const $ = (id) => document.getElementById(id);
@@ -74,7 +75,7 @@ const routerClient = createRouterClient();
 const EMPTY_SYMBOLS = Object.freeze([]);
 const assembleStore = createAssembleStore({ keySuffix: isTestMode ? '.test' : '' });
 let activeTab = 'designer';
-let partsSubView = 'bom'; // 'bom' | 'assemble' (for schematic projects with a compiled PCB)
+let partsSubView = 'bom'; // 'bom' | 'assemble' | 'pinout'
 let assembleSideFilter = 'All';
 let assembleBoardKey = '';
 let assembleProjectRoot;
@@ -952,16 +953,54 @@ function locatePart(ref) {
   }
 }
 
-function isAssembleVisible(proj, act) {
-  return Boolean(act && (!proj || partsSubView === 'assemble'));
+const updatePinout = createPinout({
+  download(filename, data, mime) {
+    triggerDownload(filename, data, mime);
+    showToast(`Downloaded ${filename}`);
+  },
+  locate({ ref }, pin, pad) {
+    if (store.state.busy) return;
+    const project = store.currentProject();
+    const sym = project?.schematic.symbols.find(s => s.ref === ref);
+    const net = pin.category === 'NC' ? '' : pin.net;
+    const label = displayPcbText(`${ref} pin ${pin.number} · ${pin.net}`);
+    const fields = { pin: pin.number, net, label };
+    const view = { highlight_net: net, highlight_component: ref, focus_issue: '' };
+    in3d = false;
+    assembleSelectedGroupId = '';
+    if (pad && (!sym || store.state.viewMode === 'pcb')) {
+      const { layers } = store.active().inspect;
+      const front = pad.layers.includes(layers[0].name);
+      const back = pad.layers.includes(layers.at(-1).name);
+      if (board2d.fab && !front && !back) board2d.setFab(false);
+      if (board2d.fab && front !== back && board2d.flipped !== back) board2d.flip();
+      if (!board2d.fab) {
+        view.pads = true;
+        if (front !== back) view[front ? 'front' : 'back'] = true;
+      }
+      const [x, y] = pad.point_mm;
+      store.setSelection({ kind: 'pad', component: ref, ref, id: pad.id, point_mm: pad.point_mm, ...fields },
+        { ...view, mode: 'pcb' });
+      commands.syncCanvases();
+      board2d.focusBounds([x - 6, y - 6, x + 6, y + 6]);
+    } else if (sym) {
+      store.setSelection({ ...symbolSelection(sym, pin.location), ...fields }, { ...view, mode: 'schematic' });
+      commands.syncCanvases();
+      schematic2d.focusPoint(...pin.location, 3.2, 15);
+    }
+  },
+});
+
+function isAssembleVisible(act) {
+  return Boolean(act && partsSubView === 'assemble');
 }
 
-function isAssembleActive(proj, act) {
-  return activeTab === 'parts' && isAssembleVisible(proj, act);
+function isAssembleActive(act) {
+  return activeTab === 'parts' && isAssembleVisible(act);
 }
 
-function currentAssembleOverlay(proj, act) {
-  const active = isAssembleActive(proj, act);
+function currentAssembleOverlay(act) {
+  const active = isAssembleActive(act);
   const placements = assemblePlacementsRef;
   if (!active || !assembleBoardKey) {
     return {
@@ -1099,8 +1138,8 @@ function createAssembleGroupNode(group) {
 function renderAssemblePanel(proj, act, pcbStale) {
   const modeBar = $('parts-mode-bar');
   const section = $('assemble-section');
-  const showModeBar = Boolean(proj && act);
-  const showAssemble = isAssembleVisible(proj, act);
+  const showModeBar = Boolean(proj || act);
+  const showAssemble = isAssembleVisible(act);
 
   modeBar.hidden = !showModeBar;
   section.hidden = !showAssemble;
@@ -1109,7 +1148,10 @@ function renderAssemblePanel(proj, act, pcbStale) {
   const progress = assembleProgress(assembleGroupsCache, placedKeys);
 
   if (showModeBar) {
-    $('parts-mode-bom').setAttribute('aria-pressed', String(partsSubView !== 'assemble'));
+    $('parts-mode-bom').hidden = !proj;
+    $('parts-mode-assemble').hidden = !act;
+    $('parts-mode-bom').setAttribute('aria-pressed', String(partsSubView === 'bom'));
+    $('parts-mode-pinout').setAttribute('aria-pressed', String(partsSubView === 'pinout'));
     $('parts-mode-assemble').setAttribute('aria-pressed', String(partsSubView === 'assemble'));
     $('assemble-tab-progress').textContent = `${progress.placed}/${progress.total}`;
   }
@@ -1199,18 +1241,21 @@ function renderAssemblePanel(proj, act, pcbStale) {
 
 function renderPartsTab(proj, s, cost, act, pcbStale) {
   renderAssemblePanel(proj, act, pcbStale);
+  const pinout = partsSubView === 'pinout';
+  $('pinout-section').hidden = !pinout;
+  if (pinout && activeTab === 'parts') updatePinout(store.currentRev(), s);
   // Keep the full estimate available for input events without rerunning the catalog or pricing.
   bomLines = cost?.bom_lines ?? [];
   renderBom();
   const emptyCard = $('parts-empty-card');
   const content = $('parts-project-content');
   if (!proj) {
-    emptyCard.hidden = false;
+    emptyCard.hidden = pinout;
     content.hidden = true;
     return;
   }
   emptyCard.hidden = true;
-  content.hidden = Boolean(act && partsSubView === 'assemble');
+  content.hidden = partsSubView !== 'bom';
   if (content.hidden) return;
 
   // USB-C / USB-A live toggle
@@ -1610,7 +1655,7 @@ function renderAll() {
   // Keep Assemble checklist data synchronized with the active PCB inspection.
   if (assembleProjectRoot !== s.history[0]) {
     assembleProjectRoot = s.history[0];
-    partsSubView = 'bom';
+    partsSubView = !proj && act ? 'assemble' : 'bom';
     resetPanelScroll('parts');
   }
   const nextBoardKey = act ? boardChecklistKey({ project: sourceProject, filename: act.filename, inspect: act.inspect }) : '';
@@ -1635,7 +1680,7 @@ function renderAll() {
       assembleSelectedGroupId = '';
     }
   }
-  const asmOverlay = currentAssembleOverlay(proj, act);
+  const asmOverlay = currentAssembleOverlay(act);
 
   const flipped = in3d ? board3d.flipped : board2d.flipped;
   $('schematic-canvas').hidden = isPcbMode;
@@ -2234,7 +2279,7 @@ document.addEventListener('keydown', (e) => {
   if (!dropOverlay.hidden) hideDropOverlay();
   else if (!$('modal-backdrop').hidden) closeModal();
   else if (isWorkspaceBlocked() || e.target.isContentEditable || e.target.closest('input, textarea, select')) return;
-  else if (assembleSelectedGroupId && isAssembleActive(store.currentProject(), store.active('active'))) {
+  else if (assembleSelectedGroupId && isAssembleActive(store.active('active'))) {
     assembleSelectedGroupId = '';
     renderAll();
   }
@@ -2512,6 +2557,11 @@ $('chat-form').addEventListener('submit', (e) => {
 $('parts-mode-bom').addEventListener('click', () => {
   if (partsSubView === 'bom') return;
   partsSubView = 'bom';
+  renderAll();
+});
+$('parts-mode-pinout').addEventListener('click', () => {
+  partsSubView = 'pinout';
+  resetPanelScroll('parts');
   renderAll();
 });
 $('parts-mode-assemble').addEventListener('click', () => {

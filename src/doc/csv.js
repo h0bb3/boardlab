@@ -8,3 +8,7 @@ const cell = (value) => {
 export function csv(rows) {
   return rows.map((row) => `${row.map(cell).join(',')}\r\n`).join('');
 }
+
+// Imported text may be interpreted as a spreadsheet formula. Apply to
+// text fields only so signed numeric coordinates remain numbers.
+export const literal = s => /^\s*[=+@-]/.test(s) ? "'" + s : s;

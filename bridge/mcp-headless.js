@@ -18,6 +18,7 @@ import {
 } from '../src/doc/explain.js';
 import { describeCopper, editCopper, editReply, requireKnownArgs } from '../src/doc/edit.js';
 import { traceCurrentForBoard } from '../src/doc/trace-calc.js';
+import { inspectPinout } from '../src/doc/pinout.js';
 import { traceImpedanceForBoard } from '../src/doc/impedance.js';
 import { markedCopper, requireSeenProposal, rerouteCopper } from '../src/doc/reroute.js';
 import { openedLabel, openProjectFile, projectFile } from '../src/doc/project-file.js';
@@ -379,6 +380,10 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
       // --- Step 1 tools ---
       if (name === 'get_board_state') {
         return okJson(statePayload());
+      }
+      if (name === 'inspect_pinout') {
+        requireKnownArgs(name, a);
+        return okJson(inspectPinout(currentRev(), proposal, a));
       }
       if (name === 'get_selection') {
         return okJson({

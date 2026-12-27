@@ -1971,10 +1971,169 @@ code {
   white-space: nowrap;
 }
 
-/* Interactive Assemble (iBOM) checklist */
+/* Parts, assembly and logical pinouts */
 .parts-mode-bar {
   margin: 0;
+  display: flex;
   flex: none;
+  flex-wrap: wrap;
+}
+
+.parts-mode-bar button {
+  flex: 1 0 auto;
+  padding-inline: 8px;
+  font-size: 13px;
+}
+
+#pinout-section {
+  min-width: 0;
+}
+
+#pinout-sheet {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+#pinout-sheet .section-card {
+  padding: 9px;
+}
+
+.pinout-head,
+.pin-legend,
+.pinout-downloads {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#pinout-ref {
+  min-width: 0;
+  flex: 1;
+  font-weight: 650;
+  text-overflow: ellipsis;
+}
+
+#pinout-stale {
+  margin-top: 6px;
+}
+
+.pin-legend {
+  justify-content: center;
+  gap: 14px;
+  margin: 8px 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pin-legend span::before {
+  content: '';
+  display: inline-block;
+  margin-right: 4px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--pin-colour);
+}
+
+#pinout-sheet [data-category="Power"] { --pin-colour: light-dark(#b8452c, #ff9276); }
+#pinout-sheet [data-category="Ground"] { --pin-colour: light-dark(#335db2, #8cb4ff); }
+#pinout-sheet [data-category="Signal"] { --pin-colour: light-dark(#0b7569, #62d6bc); }
+#pinout-sheet [data-category="NC"] { --pin-colour: light-dark(#627379, #a2b3b8); }
+
+#pinout-map .pin-badge { fill: var(--pin-colour); }
+#pinout-map .pin-lead { stroke: var(--pin-colour); }
+#pinout-map .pin-number { fill: var(--accent-ink); }
+
+#pinout-map svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 420px;
+  margin: auto;
+}
+
+#pinout-map [role="button"] {
+  cursor: pointer;
+  touch-action: manipulation;
+  outline: none;
+}
+
+#pinout-map .pin-net { fill: var(--ink); }
+#pinout-map .pin-detail { fill: var(--muted); }
+#pinout-map .pin-hit { fill: transparent; }
+#pinout-map [role="button"]:is(:hover, :focus-visible, [aria-pressed="true"]) .pin-hit {
+  fill: var(--soft);
+  stroke: var(--accent);
+}
+
+#pinout-map [role="button"]:focus-visible .pin-hit {
+  stroke-width: 2.5;
+}
+
+#pinout-hint {
+  text-align: center;
+  margin: 5px 0 0;
+  font-size: 12px;
+}
+
+#pinout-table {
+  border-collapse: collapse;
+  table-layout: fixed;
+  width: 100%;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+#pinout-table :is(td, th) {
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  padding: 5px 3px;
+}
+
+#pinout-table th:first-child { width: 44px; }
+#pinout-table th:last-child { width: 32%; }
+#pinout-table strong { font-size: 13px; color: var(--ink); }
+#pinout-table td:not(:last-child) { cursor: pointer; }
+#pinout-table tr:has([aria-pressed="true"]) { background: var(--soft); }
+#pinout-table button {
+  min-height: 30px;
+  font-size: 12px;
+  padding: 3px 5px;
+  font-weight: 650;
+  max-width: 100%;
+  color: var(--accent);
+  margin: 1px;
+}
+
+#pinout-table button[data-category] {
+  width: 34px;
+  background: var(--pin-colour);
+  color: var(--accent-ink);
+  border: none;
+}
+
+#pinout-table td span {
+  display: inline-block;
+  max-width: 100%;
+  margin: 3px 5px;
+}
+
+#pinout-table summary {
+  color: var(--accent);
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.pinout-downloads {
+  flex-wrap: wrap;
+}
+
+.pinout-downloads button {
+  flex: 1 0 auto;
+  padding: 6px;
+  font-size: 12px;
 }
 
 #parts-mode-assemble {

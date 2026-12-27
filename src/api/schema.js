@@ -80,6 +80,7 @@ export const READS = new Set([
   'estimate_cost',
   'get_board_state',
   'get_selection',
+  'inspect_pinout',
   'get_copper',
   'calculate_trace_current',
   'trace_impedance',
@@ -303,6 +304,11 @@ export const TOOLS = [
   tool(
     'get_board_state',
     'Summary of the open PCB project: name, input format (.kicad_pcb or .dsn), revision number, undo/redo depth, dimensions (mm), layers, design rules, net/pad/trace/via/open counts, pending routing proposal status, latest DRC counts, active view mode, selection, and available demos.'
+  ),
+  tool(
+    'inspect_pinout',
+    'Read components with at least three numbered pins, their functions, electrical types, exact nets (NC if disconnected), categories and shared nets. Locations are schematic grid points. Pads use the active PCB or preview in mm (Y up), omitted before compilation or when stale. Logical design pins can differ from manufacturer package numbers.',
+    { ref: str('Optional exact component reference, e.g. J2. Shared nets include all peers, even those on parts with fewer than three pins.') }
   ),
   tool(
     'get_selection',
