@@ -425,11 +425,30 @@ non-obvious facts here in the same commit as the work.
   and follows Edge.Cuts curves within 0.01 mm (`ROUTER_ERROR` in `hidden.js`). Compared on 2026-12-27 with KiCad 9.0.9's own plot, rasterised by gerbv at
   20 µm: drill files are identical on Zigbee, ECC83, Sonde Xilinx, PIC Programmer
   and both fixtures, as are the outlines apart from subpixel differences on
-  curves. The known differences are pours (not filled) and pads
-  with `remove_unused_layers`, which keep their land on every layer. gerbv refuses
-  `-O` and `-W` with many decimals and takes minutes on filled pours.
+  curves. The known differences are pours (not filled), and text and drawings on
+  copper layers, which are left out without a manifest note. The router loads
+  neither curved tracks nor tracks with `layers` (an open mask), so they come from
+  the file (`tracks`), with a note that the router and DRC do not see them.
+  gerbv refuses `-O` and `-W` with many decimals and takes minutes on filled pours.
   It also draws KiCad's macro apertures wrongly for custom pads, so plot with
   `--disable-aperture-macros`.
+- **Unused layers (`router/src/unused.rs`)** follow `FlashLayer` in KiCad 9.
+  Only a `thru_hole` pad or a via can lose its land, never its mask opening.
+  `keep_end_layers` keeps the outermost layers of the hole, for a blind via its
+  own two, and turns removal on by itself, since KiCad's last token decides.
+  KiCad 10 adds `start_end_only`. A layer counts as connected when something
+  overlaps the hole there, and for connections every conditional layer has only
+  its hole, also where a pour keeps the land. A pad or via that meets the hole on
+  one layer counts on every layer it joins. Tracks and vias first take the net of
+  the pads they join, when those agree. Pours count only by
+  `zone_layer_connections` from KiCad's last fill. One nanometre decides whether a
+  whole land stays, so use the file's coordinates, never the router's 0.1 µm.
+  The router, DRC, DFM and 3D view see a land on every layer. That is cautious
+  for clearances but not for connections: a track that ends on a removed land
+  counts as connected there, so the manifest warns about it. The export reads the
+  routed file when it routes in the same run. Compared on 2026-12-27 with KiCad
+  9.0.9: `fab-unused` differs by single pixels on edges, and 72 random boards
+  with 28,000 lands differ on five: an arc without length, and shorted nets.
 - **Solder mask openings (`Opening` in `router/src/fabsrc.rs`)** come from the
   board file alone. The margin is the pad's own, else the footprint's, else
   `pad_to_mask_clearance`, else 0. A margin of 0 on a pad or footprint counts in
@@ -740,6 +759,9 @@ Liberation Sans (homarchy) and fails with only DejaVu Sans, which is wider
 On mira-ai Liberation Sans is installed but is not the default. Point
 `FONTCONFIG_FILE` at a file that includes `/etc/fonts/fonts.conf` and prepends
 it to `system-ui` and `sans-serif`, and the unmodified suite passes there too.
+Since the DFM card came, the 3D centring checks (`mark is off centre`) can still
+fail on mira-ai, also on an untouched `main` (2026-12-27). Run the suite on
+homarchy when they do.
 
 The suite overwrites the tracked router WASM even on frontend-only changes.
 Match the Rust version in the binary's `producers` section to reproduce it

@@ -163,6 +163,8 @@ and RS-274X Gerber + Excellon drill export.
   arcs. Plated holes (`-PTH.drl`) and unplated holes (`-NPTH.drl`) have separate
   Excellon files, with slots as `G85`. Blind and buried vias get one file for
   each layer span.
+  Pads and vias that remove unused layers have copper only where something
+  connects, as in KiCad.
   The solder mask opens over each pad by the KiCad margin of
   the pad, its footprint or the board. The manifest notes any opening the files
   leave out, such as untented vias.

@@ -10,11 +10,14 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::Path;
 
+use crate::board::{Board, ItemKind};
+use crate::fab::via_drill;
 use crate::geom::IntPoint;
 use crate::kicad::{
     extract_at, extract_layer_atom, extract_stroke_width, extract_xy, fp_local_to_board,
 };
 use crate::sexp::{parse, Sexp};
+use crate::unused::{net_of, unused, Conductor, Kind, Piece, Rule, Unused};
 
 pub type Pt = (f64, f64);
 
@@ -140,6 +143,20 @@ impl Land {
         (w > SAME && h > SAME).then_some(Flash { offset: self.place((0.0, 0.0)), w, h, rect })
     }
 
+    /// Its copper around this centre, with round ends as pens.
+    fn copper(&self, (x, y): Pt) -> Vec<Ink> {
+        let short = self.w.min(self.h);
+        let half = ((self.w - short) * 0.5, (self.h - short) * 0.5);
+        let mut parts = match self.shape {
+            Shape::Circle | Shape::Oval => {
+                vec![Ink { pts: vec![self.place((-half.0, -half.1)), self.place(half)], filled: false, pen: short }]
+            }
+            _ => self.ink(0.0),
+        };
+        parts.iter_mut().flat_map(|p| &mut p.pts).for_each(|p| *p = (x + p.0, y + p.1));
+        parts
+    }
+
     fn can_shrink(&self) -> bool {
         !matches!(self.shape, Shape::Drawn(_))
     }
@@ -169,6 +186,16 @@ pub struct FileVia {
     pub to_layer: usize,
     /// The diameter on each layer that has one of its own.
     pub sizes: Vec<Option<f64>>,
+    /// Its place among the conductors, as in `FabSource::unused`.
+    pub conductor: usize,
+}
+
+/// The copper of a plated or surface-mount pad on one layer.
+#[derive(Debug, Clone)]
+pub struct PadCopper {
+    /// Only for a pad the router simplifies, such as one with rounded corners.
+    pub land: Option<Land>,
+    pub conductor: usize,
 }
 
 #[derive(Debug, Default)]
@@ -177,9 +204,11 @@ pub struct FabSource {
     pub holes: Vec<PadHole>,
     pub bare: Vec<BareLand>,
     pub vias: Vec<FileVia>,
-    /// The plated and surface-mount pads at a point and layer, in file order. Only a pad the
-    /// router simplifies, such as one with rounded corners, has its copper here.
-    pub pads: HashMap<(i32, i32, usize), VecDeque<Option<Land>>>,
+    /// Tracks the router does not load, and their layers: curved ones and those that open the mask.
+    pub tracks: Vec<(usize, Stroke)>,
+    /// The plated and surface-mount pads at a point and layer, in file order.
+    pub pads: HashMap<(i32, i32, usize), VecDeque<PadCopper>>,
+    pub unused: Unused,
     pub openings: Vec<Opening>,
     /// Something on Edge.Cuts, such as text, that is not a drawing this can read.
     pub unread_edges: bool,
@@ -431,7 +460,7 @@ fn own_margin(node: &Sexp, zero_is_none: bool) -> Option<f64> {
 }
 
 /// `margin` is the solder mask margin that the pad has unless it names its own.
-fn add_pad(pad: &Sexp, frame: (f64, f64, f64), names: &HashMap<&str, usize>, margin: f64, old: bool, out: &mut FabSource) {
+fn add_pad(pad: &Sexp, frame: (f64, f64, f64), names: &HashMap<&str, usize>, margin: f64, old: bool, wires: &mut Vec<Conductor>, out: &mut FabSource) {
     let Some([_, _, kind, shape, ..]) = pad.as_list() else { return };
     // A pad's saved angle is its total angle on the board, counter-clockwise.
     let (lx, ly, turn) = extract_at(pad).unwrap_or((0.0, 0.0, 0.0));
@@ -451,8 +480,38 @@ fn add_pad(pad: &Sexp, frame: (f64, f64, f64), names: &HashMap<&str, usize>, mar
     if plated {
         for &l in &copper {
             let simplified = |land: &Land| matches!(land.shape, Shape::Rounded { .. } | Shape::Drawn(_));
-            out.pads.entry((center.x, center.y, l)).or_default().push_back(land(l).filter(simplified));
+            out.pads.entry((center.x, center.y, l)).or_default().push_back(PadCopper { land: land(l).filter(simplified), conductor: wires.len() });
         }
+    }
+    let drill = pad.find_first("drill").and_then(|d| d.as_list()).unwrap_or(&[]);
+    let sizes: Vec<f64> = drill.iter().skip(1).filter_map(|v| v.as_f64()).filter(|v| *v > 0.0).collect();
+    let hole = sizes.first().map(|&w| {
+        let h = sizes.get(1).copied().unwrap_or(w);
+        let half = (w.max(h) - w.min(h)) * 0.5;
+        let a = (if w > h { turn } else { turn - 90.0 }).to_radians();
+        (w, h, (half * a.cos(), half * a.sin()))
+    });
+    if let Some(&first) = copper.first() {
+        let through = kind.as_atom() == Some("thru_hole");
+        // To the nanometre, as KiCad does. The router's own unit is a hundred times larger.
+        let (s, c) = frame.2.to_radians().sin_cos();
+        let nm = |v: f64| (v * 1e6).round() / 1e6;
+        let at = (nm(frame.0) + nm(lx * c + ly * s), -nm(frame.1) - nm(ly * c - lx * s));
+        let rule = if through { Rule::read(pad, &copper, (0, last), names) } else { Rule::default() };
+        let (w, h, (dx, dy)) = hole.unwrap_or_default();
+        let wall = Ink { pts: vec![(at.0 - dx, at.1 - dy), (at.0 + dx, at.1 + dy)], filled: false, pen: w.min(h) };
+        wires.push(Conductor {
+            kind: Kind::Pad,
+            net: net_of(pad),
+            pieces: copper.iter().map(|&layer| {
+                let own = if rule.conditional.contains(&layer) { None } else { land(layer) };
+                Piece { layer, ink: own.map_or_else(|| vec![wall.clone()], |l| l.copper(at)) }
+            }).collect(),
+            lands: rule.conditional.iter().filter_map(|&layer| Some(Piece { layer, ink: land(layer)?.copper(at) })).collect(),
+            // KiCad takes a pad without a plated hole for its first layer only.
+            span: if through { (0, last) } else { (first, first) },
+            rule,
+        });
     }
     for (side, layer) in [("F.Mask", 0), ("B.Mask", last)] {
         if !on.iter().any(|l| *l == "*.Mask" || *l == side) {
@@ -467,15 +526,8 @@ fn add_pad(pad: &Sexp, frame: (f64, f64, f64), names: &HashMap<&str, usize>, mar
         out.unshrunk_mask |= grow < 0.0 && !land.can_shrink();
         out.openings.push(Opening { center, land, grow, front: side == "F.Mask" });
     }
-    let Some(drill) = pad.find_first("drill").and_then(|d| d.as_list()) else { return };
-    let sizes: Vec<f64> = drill.iter().skip(1).filter_map(|v| v.as_f64()).filter(|v| *v > 0.0).collect();
-    let Some(&w) = sizes.first() else { return };
-    let h = sizes.get(1).copied().unwrap_or(w);
-    let half_slot = ((w - h).abs() > 1e-4).then(|| {
-        let half = (w.max(h) - w.min(h)) * 0.5;
-        let a = (if w > h { turn } else { turn - 90.0 }).to_radians();
-        (half * a.cos(), half * a.sin())
-    });
+    let Some((w, h, half)) = hole else { return };
+    let half_slot = ((w - h).abs() > 1e-4).then_some(half);
     out.holes.push(PadHole { center, diameter: w.min(h), half_slot, plated });
     if plated {
         return;
@@ -584,6 +636,36 @@ fn primitive(node: &Sexp) -> Option<Ink> {
     Some(Ink { pts: flatten(start, &steps, 0.0005), filled, pen })
 }
 
+/// The drill the router gave a via that has none in the file, after `before` others at its centre.
+fn loaded_drill(board: &Board, at: IntPoint, before: usize) -> Option<f64> {
+    board.items.iter().filter_map(|item| match item.kind {
+        ItemKind::Via { center, padstack_idx, from_layer, .. } if item.alive && center == at => {
+            Some(via_drill(board, &board.padstacks[padstack_idx], from_layer))
+        }
+        _ => None,
+    }).nth(before)
+}
+
+/// A setting that is on: `(free)` or `(free yes)`.
+fn is_set(node: &Sexp, key: &str) -> bool {
+    node.find_first(key).and_then(|n| n.as_list()).is_some_and(|l| !matches!(l.get(1).and_then(|v| v.as_atom()), Some("no" | "false")))
+}
+
+/// A track, straight or curved, and its layer.
+fn track(node: &Sexp, names: &HashMap<&str, usize>) -> Option<(usize, Stroke)> {
+    // One that also opens the mask lists both layers.
+    let layer = ["layer", "layers"].iter().filter_map(|k| node.find_first(k)?.as_list())
+        .flat_map(|l| &l[1..]).find_map(|l| names.get(l.as_atom()?).copied())?;
+    let ((x, y), step) = if node.is_head("arc") {
+        let (s, m, e) = arc_points(node)?;
+        (s, Step::Arc((m.0, -m.1), (e.0, -e.1)))
+    } else {
+        let e = extract_xy(node, "end")?;
+        (extract_xy(node, "start")?, Step::Line((e.0, -e.1)))
+    };
+    Some((layer, Stroke { start: (x, -y), steps: vec![step], width: number(node, "width").unwrap_or(0.0) }))
+}
+
 /// Whether KiCad covers a via with solder mask on this side, when this says so: a list of the
 /// covered sides, or an answer for each side.
 fn tented(node: &Sexp, side: &str) -> Option<bool> {
@@ -640,8 +722,9 @@ fn class_drills(pcb: &Sexp) -> HashMap<String, (Option<f64>, Option<f64>)> {
     out
 }
 
-/// `layers` are the copper layers of the loaded board, from the front.
-pub fn read(path: &Path, layers: &[&str]) -> Result<FabSource, String> {
+/// `board` is the same board as the router loaded it.
+pub fn read(path: &Path, board: &Board) -> Result<FabSource, String> {
+    let layers: Vec<&str> = board.layers.iter().map(|l| l.name.as_str()).collect();
     let text = fs::read_to_string(path).map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
     let roots = parse(&text)?;
     let pcb = roots.iter().find(|n| n.is_head("kicad_pcb"))
@@ -654,6 +737,7 @@ pub fn read(path: &Path, layers: &[&str]) -> Result<FabSource, String> {
         }
     }
     let mut out = FabSource::default();
+    let mut wires: Vec<Conductor> = Vec::new();
     let classes = class_drills(pcb);
     let last = layers.len().saturating_sub(1);
     let setup = pcb.find_first("setup");
@@ -674,7 +758,7 @@ pub fn read(path: &Path, layers: &[&str]) -> Result<FabSource, String> {
                     match part.head().unwrap_or("") {
                         "pad" => {
                             out.machining |= machined(part);
-                            add_pad(part, frame, &names, margin, old, &mut out);
+                            add_pad(part, frame, &names, margin, old, &mut wires, &mut out);
                         }
                         head if head.starts_with("fp_") || matches!(head, "dimension" | "property" | "zone" | "table" | "barcode") => {
                             out.other_openings |= on_mask(part, private) && !hidden(part);
@@ -705,21 +789,47 @@ pub fn read(path: &Path, layers: &[&str]) -> Result<FabSource, String> {
                 out.machining |= machined(node);
                 out.other_openings |= [("front", from_layer == 0, covered[0]), ("back", to_layer == last, covered[1])].into_iter()
                     .any(|(side, reaches, board)| reaches && !tented(node, side).unwrap_or(board));
-                out.vias.push(FileVia {
-                    center: fp_local_to_board(0.0, 0.0, 0.0, x, y),
-                    drill: number(node, "drill").or(class).filter(|d| *d > 0.0),
-                    from_layer,
-                    to_layer,
-                    sizes: (0..=last).map(|l| number(own_layer(node, l, last, &names)?, "size").filter(|d| *d > 0.0)).collect(),
+                let drill = number(node, "drill").or(class).filter(|d| *d > 0.0);
+                let sizes: Vec<Option<f64>> = (0..=last)
+                    .map(|l| number(own_layer(node, l, last, &names)?, "size").filter(|d| *d > 0.0)).collect();
+                let through: Vec<usize> = (from_layer..=to_layer).collect();
+                let center = fp_local_to_board(0.0, 0.0, 0.0, x, y);
+                let rule = Rule::read(node, &through, (from_layer, to_layer), &names);
+                let hole = || drill.or_else(|| loaded_drill(board, center, out.vias.iter().filter(|v| v.center == center).count())).unwrap_or(0.0);
+                let round = |layer: usize, pen: f64| Piece { layer, ink: vec![Ink { pts: vec![(x, -y)], filled: false, pen }] };
+                let land = |layer: usize| sizes[layer].or_else(|| number(node, "size")).unwrap_or(0.0);
+                let conductor = wires.len();
+                wires.push(Conductor {
+                    kind: if is_set(node, "free") { Kind::FreeVia } else { Kind::Via },
+                    net: net_of(node),
+                    pieces: through.iter().map(|&l| round(l, if rule.conditional.contains(&l) { hole() } else { land(l) })).collect(),
+                    lands: rule.conditional.iter().map(|&l| round(l, land(l))).collect(),
+                    span: (from_layer, to_layer),
+                    rule,
                 });
+                out.vias.push(FileVia { center, drill, from_layer, to_layer, sizes, conductor });
             }
-            head if head.starts_with("gr_") || matches!(head, "dimension" | "target" | "segment" | "arc" | "zone" | "table" | "barcode") => {
+            "segment" | "arc" => {
+                out.other_openings |= on_mask(node, &[]);
+                let Some((layer, stroke)) = track(node, &names) else { continue };
+                // Within 10 nm, since a whole land can depend on whether the track reaches the hole.
+                let pts = flatten(stroke.start, &stroke.steps, 0.00001);
+                let ink = vec![Ink { pts, filled: false, pen: stroke.width }];
+                wires.push(Conductor {
+                    kind: Kind::Track, net: net_of(node), pieces: vec![Piece { layer, ink }], span: (layer, layer), rule: Rule::default(), lands: Vec::new(),
+                });
+                if node.is_head("arc") || extract_layer_atom(node).is_none() {
+                    out.tracks.push((layer, stroke));
+                }
+            }
+            head if head.starts_with("gr_") || matches!(head, "dimension" | "target" | "zone" | "table" | "barcode") => {
                 out.other_openings |= on_mask(node, &[]);
                 add_edge(node, None, &mut out);
             }
             _ => {}
         }
     }
+    out.unused = unused(&wires);
     Ok(out)
 }
 

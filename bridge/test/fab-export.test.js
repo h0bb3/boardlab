@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The fabrication files against the board file: every hole, slot, cutout and arc.
-// fab-holes, fab-kicad5 and fab-mask were compared pixel by pixel with KiCad 9.0.9's own plot in gerbv.
+// fab-holes, fab-kicad5, fab-mask and fab-unused were compared pixel by pixel with KiCad 9.0.9's own plot in gerbv.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -76,7 +76,7 @@ async function exported(files) {
 }
 
 test('Excellon, Drills and the DFM check see the same holes, and the outline Gerber the same board', async () => {
-  for (const files of [...['ecc83', 'sonde_xilinx', 'pic_programmer'].map(loadDemoFiles), fixture('fab-holes'), fixture('fab-kicad5'), fixture('fab-mask')]) {
+  for (const files of [...['ecc83', 'sonde_xilinx', 'pic_programmer'].map(loadDemoFiles), fixture('fab-holes'), fixture('fab-kicad5'), fixture('fab-mask'), fixture('fab-unused')]) {
     const { manifest, text, drills, board } = await exported(files);
     const line = (d, long, plated, x, y) => [d.toFixed(3), long.toFixed(3), plated, x.toFixed(2), y.toFixed(2)].join(' ');
     const drilled = drills.flatMap(f => f.holes.map(h => line(h.d, h.long, f.plated, h.x, h.y))).sort();
@@ -304,8 +304,89 @@ test('mask openings the files leave out are named in the manifest', async () => 
     [{ board: '(solder_mask_min_width 0.25)' }, /at least 0\.25 mm wide/],
     [{ shape: 'trapezoid', more: '(rect_delta 0 0.6)', pad: '(solder_mask_margin -0.1)' }, /negative solder mask margin/],
   ]) {
-    const { notes } = await opens(masked(options));
+    const notes = (await opens(masked(options))).notes.filter(n => !/router and DRC do not see/.test(n));
     assert.equal(notes.length, note ? 1 : 0, JSON.stringify([options, notes]));
     if (note) assert.match(notes[0], note);
   }
+});
+
+const LAYERS = ['F_Cu.gtl', 'In1_Cu.g2', 'In2_Cu.g3', 'B_Cu.gbl'];
+/** The layers, 1 to 4, with a round land `size` mm wide at X 10, Y 10. */
+const landed = async (body, size) => {
+  const { text, manifest } = await exported({
+    filename: 'x.kicad_pcb', proBytes: null,
+    boardBytes: Buffer.from(`(kicad_pcb (version 20241229) (generator "test") (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user)) (net 0 "") (net 1 "A") (net 2 "B") ${frame} ${body})`),
+  });
+  const on = LAYERS.map((l, i) => {
+    const code = new RegExp(`%ADD(\\d+)C,${size.toFixed(6)}\\*%`).exec(text(l))?.[1];
+    return code && new RegExp(`^D${code}\\*\\nX10000000Y-10000000D03`, 'm').test(text(l)) ? i + 1 : '';
+  }).join('');
+  const says = words => manifest.notes.some(n => words.test(n));
+  return { on, text, noted: says(/remove unused layers/), loose: says(/reach only the land/), unseen: says(/router and DRC do not see them/) };
+};
+const [ALL, ENDS] = ['(remove_unused_layers yes) (keep_end_layers no)', '(remove_unused_layers yes) (keep_end_layers yes)'];
+
+test('pads and vias that remove unused layers have copper only where KiCad gives them some', async () => {
+  const track = (layer, x = 10, net = 1) => `(segment (start ${x} 10) (end ${x} 20) (width 0.2) (layer "${layer}") (net ${net}))`;
+  const pad = (settings, more = '') => `(footprint "T:P" (layer "F.Cu") (at 10 10) (pad "1" thru_hole circle (at 0 0) (size 2 2) (drill 1) (layers "*.Cu" "*.Mask") ${settings} (net 1 "A")) ${more})`;
+  const via = (settings, kind = '', layers = '"F.Cu" "B.Cu"') => `(via ${kind} (at 10 10) (size 2) (drill 1) (layers ${layers}) ${settings} (net 1))`;
+  const beside = (x, size, net = 1) => `(pad "2" thru_hole circle (at ${x} 0) (size ${size} ${size}) (drill 0.5) (layers "*.Cu") (net ${net} "X"))`;
+  for (const [body, on] of [
+    [pad(''), '1234'], [pad('(remove_unused_layers no)'), '1234'], [pad(ALL), ''], [pad(ENDS), '14'], [via(ALL), ''], [via(ENDS), '14'],
+    // KiCad 7 writes the settings without yes.
+    [via('(remove_unused_layers) (keep_end_layers)'), '14'], [via('(remove_unused_layers)'), ''],
+    [pad(ENDS) + track('In1.Cu'), '124'], [pad(ALL) + track('In2.Cu'), '3'], [via(ALL) + track('F.Cu') + track('In2.Cu'), '13'],
+    [via(ENDS, 'blind', '"In1.Cu" "B.Cu"'), '24'], [via(ENDS, 'blind', '"In1.Cu" "B.Cu"') + track('In2.Cu'), '234'],
+    // A track has to reach the hole. Only touching its edge, or crossing the land, is not enough.
+    [pad(ALL) + track('In1.Cu', 10.59), '2'], [pad(ALL) + track('In1.Cu', 10.6), ''], [pad(ALL) + track('In1.Cu', 10.8), ''],
+    // KiCad gives a track the net of the pad it touches, unless the pad has none.
+    [pad(ALL) + track('In1.Cu', 10, 2), '2'], [pad(ALL).replace('(net 1 "A")', '') + track('In1.Cu', 10, 2), ''],
+    // A free via keeps its own net, while the track beside it goes over to that of the pad.
+    [via(`${ALL} (free yes)`) + track('F.Cu'), '1'],
+    [via(`${ALL} (free yes)`) + track('F.Cu') + '(footprint "T:Q" (layer "F.Cu") (at 10 20) (pad "1" thru_hole circle (at 0 0) (size 3 3) (drill 1) (layers "*.Cu") (net 2 "B")))', ''],
+    // Two vias at one centre, the second without a drill of its own.
+    ['(via micro (at 10 10) (size 0.8) (drill 0.1) (layers "F.Cu" "In1.Cu") (net 1))(via blind (at 10 10) (size 2) (layers "In2.Cu" "B.Cu") ' + ALL + ' (net 1))' + track('B.Cu', 10.2), '4'],
+    // One nanometre of overlap is enough, also for a curve.
+    [pad(ALL) + track('In1.Cu', 10.599999), '2'],
+    [pad(ALL) + '(arc (start 6.4002 7) (mid 9.4002 10) (end 6.4002 13) (width 0.2) (layer "F.Cu") (net 1))', '1'],
+    [pad(ALL) + '(segment (start 10 10) (end 10 20) (width 0.2) (layers "F.Cu" "F.Mask") (net 1))', '1'],
+    // KiCad 10 can leave the layers between the ends without copper whatever connects there.
+    [via('(start_end_only yes)') + track('In1.Cu'), '14'],
+    [pad('').replace('"1" thru_hole', '"remove_unused_layers" thru_hole'), '1234'],
+    [pad(ALL) + '(arc (start 9.4 5) (mid 10.4 10) (end 9.4 15) (width 0.2) (layer "In2.Cu") (net 1))', '3'],
+    // Pours count by the layers KiCad saved when it filled them.
+    [pad(`${ENDS} (zone_layer_connections "In2.Cu")`), '134'], [via(`${ALL} (zone_layer_connections "F.Cu" "In1.Cu")`), '12'],
+    // That land joins the pour, not the hole beside it.
+    [pad(`${ALL} (zone_layer_connections "F.Cu")`, beside(1.4, 2).replace('(net', `${ALL} (net`)) + track('B.Cu'), '14'],
+    // Another hole counts on each layer it joins, if its copper reaches this hole.
+    [pad(ALL, beside(1, 1.2)), '1234'], [pad(ALL, beside(1.2, 1.2)), ''], [pad(ALL, beside(1, 1.2, 2)), ''],
+    [pad(ALL, '(pad "2" smd rect (at 0 0) (size 3 3) (layers "B.Cu") (net 1 "A"))'), '4'],
+  ]) {
+    const got = await landed(body, 2);
+    assert.equal(got.on, on, body);
+    assert.equal(got.noted, !['1234', '234'].includes(on), body);
+  }
+  // The solder mask still opens over a pad without copper.
+  const bareHole = await landed(pad(ALL).replace('"*.Cu" "*.Mask"', '"*.Cu" "F.Mask"'), 2);
+  assert.match(bareHole.text('F_Mask.gts'), /X10000000Y-10000000D03/);
+});
+
+test('a track that ends on a removed land gets a warning', async () => {
+  const pad = `(footprint "T:P" (layer "F.Cu") (at 10 10) (pad "1" thru_hole circle (at 0 0) (size 2 2) (drill 1) (layers "*.Cu") ${ALL} (net 1 "A")))`;
+  const track = (x, net = 1) => `(segment (start ${x} 10) (end 20 10) (width 0.2) (layer "F.Cu") (net ${net}))`;
+  assert.equal((await landed(pad + track(10.8), 2)).loose, true);
+  assert.equal((await landed(pad + track(10), 2)).loose, false);
+  assert.equal((await landed(pad + track(12), 2)).loose, false);
+});
+
+test('tracks the router does not load are in the copper files', async () => {
+  const masked = await landed('(segment (start 5 5) (end 15 5) (width 0.3) (layers "F.Cu" "F.Mask") (net 1))', 2);
+  assert.match(masked.text('F_Cu.gtl'), /X5000000Y-5000000D02\*\nX15000000Y-5000000D01\*/);
+  const plain = await landed('(segment (start 5 5) (end 15 5) (width 0.3) (layer "F.Cu") (net 1))', 2);
+  assert.equal(plain.text('F_Cu.gtl').match(/D01\*/g).length, 1, 'other tracks are drawn once');
+  const { text, unseen } = await landed('(arc (start 5 5) (mid 10 10) (end 15 5) (width 0.3) (layer "In1.Cu") (net 1))', 2);
+  assert.match(text('In1_Cu.g2'), /C,0\.300000\*%[\s\S]*X5000000Y-5000000D02\*\nG03\*\nX15000000Y-5000000I5000000J0D01\*\nG01\*/);
+  assert.doesNotMatch(text('F_Cu.gtl'), /D01\*/);
+  assert.deepEqual([masked.unseen, plain.unseen, unseen], [true, false, true]);
 });

@@ -34,6 +34,7 @@ mod pulltight;
 mod ses;
 mod sexp;
 mod trace;
+mod unused;
 mod viamin;
 
 use std::env;
@@ -460,8 +461,9 @@ fn main() {
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty())
             .unwrap_or("board");
-        let names: Vec<&str> = board.layers.iter().map(|l| l.name.as_str()).collect();
-        let source = if is_kicad_pcb { fabsrc::read(&in_path, &names).map(Some) } else { Ok(None) };
+        // After routing, the file just written holds the new tracks too.
+        let file = if drc_only { &in_path } else { &out_path };
+        let source = if is_kicad_pcb { fabsrc::read(file, &board).map(Some) } else { Ok(None) };
         if let Err(e) = source.and_then(|s| fab::export_fab(&board, s.as_ref(), dir, stem)) {
             eprintln!("error: {e}");
             process::exit(1);

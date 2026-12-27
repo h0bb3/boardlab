@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use crate::board::{Board, ItemKind, PadShape};
+use crate::board::{Board, ItemKind, PadShape, Padstack};
 use crate::fabsrc::{arc_circle, bounds, flatten, FabSource, FileVia, Land, Pt, Step, Stroke};
 use crate::geom::IntPoint;
 use crate::inspect::{fmt_f64, json_str, pt_mm, to_mm};
@@ -351,6 +351,12 @@ fn excellon(function: &str, tools: &BTreeMap<i64, Vec<Hit>>) -> String {
     out
 }
 
+/// The drill of a via as the router loaded it.
+pub fn via_drill(board: &Board, ps: &Padstack, layer: usize) -> f64 {
+    let radius = if ps.drill_radius > 0 { ps.drill_radius } else { (ps.radius_on(layer) / 2).max(1) };
+    to_mm(board, (radius * 2) as f64)
+}
+
 pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, stem: &str) -> Result<String, String> {
     let layer_count = board.layers.len().max(1);
     let mut copper_layers: Vec<GerberLayer> = Vec::with_capacity(layer_count);
@@ -387,6 +393,8 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
         file_vias.entry((via.center.x, via.center.y)).or_default().push_back(via);
     }
 
+    let unused = |conductor: usize, layer: usize| source.is_some_and(|s| s.unused.lands.contains(&(conductor, layer)));
+
     for it in &board.items {
         if !it.alive {
             continue;
@@ -401,8 +409,9 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
                 for (l, sh) in shapes.iter().enumerate() {
                     if let Some(pad) = sh {
                         let own = file_pads.get_mut(&(center.x, center.y, l)).and_then(|v| v.pop_front());
-                        if let Some(gl) = copper_layers.get_mut(l) {
-                            match own.flatten() {
+                        let left_out = own.as_ref().is_some_and(|o| unused(o.conductor, l));
+                        if let Some(gl) = copper_layers.get_mut(l).filter(|_| !left_out) {
+                            match own.and_then(|o| o.land) {
                                 Some(land) => draw_land(gl, pt_mm(board, *center), &land, 0.0),
                                 None => emit_pad_shape(gl, board, *center, pad),
                             }
@@ -441,18 +450,16 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
                 guessed_drill |= source.is_some() && own.is_none_or(|v| v.drill.is_none());
                 let (from, to) = own.map_or((*from_layer, *to_layer), |v| (v.from_layer, v.to_layer));
                 for l in from..=to {
+                    if own.is_some_and(|v| unused(v.conductor, l)) {
+                        continue;
+                    }
                     if let Some(gl) = copper_layers.get_mut(l) {
                         let d_mm = own.and_then(|v| *v.sizes.get(l)?)
                             .unwrap_or_else(|| to_mm(board, (ps.radius_on(l).max(1) * 2) as f64));
                         gl.flash_circle(x, y, d_mm);
                     }
                 }
-                let drill_r = if ps.drill_radius > 0 {
-                    ps.drill_radius
-                } else {
-                    (ps.radius_on(from) / 2).max(1)
-                };
-                let d_mm = own.and_then(|v| v.drill).unwrap_or_else(|| to_mm(board, (drill_r * 2) as f64));
+                let d_mm = own.and_then(|v| v.drill).unwrap_or_else(|| via_drill(board, ps, from));
                 let set = if (from, to) == whole { DrillSet::Plated } else { DrillSet::Span(from, to) };
                 drills.add(set, d_mm, (x, y), None);
             }
@@ -473,6 +480,11 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
                 if let Some(gl) = copper_layers.get_mut(*l) {
                     draw_land(gl, at, shape, 0.0);
                 }
+            }
+        }
+        for (l, track) in src.tracks.iter().filter(|(_, t)| t.width > 0.0) {
+            if let Some(gl) = copper_layers.get_mut(*l) {
+                gl.draw_stroke(track);
             }
         }
         for o in &src.openings {
@@ -604,6 +616,15 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
     }
     if source.is_some_and(|s| s.machining) {
         notes.push("The board has backdrills, counterbores or countersinks, which these files leave out. Export the fabrication files from KiCad.");
+    }
+    if source.is_some_and(|s| !s.unused.lands.is_empty()) {
+        notes.push("Some pads or vias are set to remove unused layers. As in KiCad, they have copper only where a track, via or pad connects, where the last zone fill saved in the board file connects, and on the end layers if they are kept. Refill zones in KiCad first if they have changed.");
+    }
+    if source.is_some_and(|s| s.unused.loose) {
+        notes.push("Some tracks reach only the land of a pad or via, not its hole, on a layer where that land is removed. They may be unconnected, and BoardLab's DRC does not see it. Extend them to the hole in KiCad, or keep the land there.");
+    }
+    if source.is_some_and(|s| !s.tracks.is_empty()) {
+        notes.push("The board has curved tracks or tracks that open the solder mask. They are in the copper files, but BoardLab's router and DRC do not see them. Run DRC in KiCad before ordering.");
     }
     if source.is_some_and(|s| s.unread_edges) {
         notes.push("Text or another object on Edge.Cuts cannot be exported and is missing from the outline Gerber. Check the outline in KiCad.");
