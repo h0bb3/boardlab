@@ -25,6 +25,13 @@ void main() {
     gl_Position = vec4(corner, 0.99, 1.0);
     return;
   }
+  if (pass == 4) {
+    vec3 dp = rotation * position;
+    eye = vec3(0, 0, distanceMM) - dp;
+    float dw = eye.z / distanceMM;
+    gl_Position = vec4(dp.xy * scale + offset * dw, -dp.z * 1.5 / distanceMM, dw);
+    return;
+  }
   vec3 p = position;
   n = rotation * normal;
   material = finish;
@@ -58,12 +65,17 @@ precision highp int;
 uniform int pass;
 uniform sampler2D surface;
 uniform bool dark;
+uniform vec4 drillColor;
 in vec3 n, eye;
 in vec4 material;
 in vec2 uv;
 in float heightMM;
 out vec4 pixel;
 void main() {
+  if (pass == 4) {
+    pixel = drillColor;
+    return;
+  }
   if (pass == 0) {
     float falloff = smoothstep(0.1, 1.55, length(uv - vec2(-0.15, 0.22)));
     vec3 centre = dark ? vec3(0.16, 0.225, 0.24) : vec3(0.977, 0.988, 0.99);
@@ -105,6 +117,65 @@ void main() {
   pixel = vec4(lit, 1);
 }`;
 
+/** Build 3D highlight collars (top ring, bottom ring, and barrel) for selected drill holes & slots. */
+export function buildDrillHighlightMesh(holes, centre) {
+  if (!holes?.length) return new Float32Array(0);
+  const segs = 24;
+  const zOut = HALF_THICKNESS + 0.08;
+  // 6 triangles (18 vertices, 54 floats) per segment per hole.
+  const out = new Float32Array(holes.length * segs * 54);
+  let ptr = 0;
+  const tri = (a, b, c) => {
+    out[ptr++] = a[0]; out[ptr++] = a[1]; out[ptr++] = a[2];
+    out[ptr++] = b[0]; out[ptr++] = b[1]; out[ptr++] = b[2];
+    out[ptr++] = c[0]; out[ptr++] = c[1]; out[ptr++] = c[2];
+  };
+  const quad = (a, b, c, d) => {
+    tri(a, b, c);
+    tri(a, c, d);
+  };
+  for (const hole of holes) {
+    const r = Math.max(0.12, (hole.diameter_mm || 0.3) * 0.5);
+    const ringW = Math.max(0.45, Math.min(1.05, r * 0.45));
+    const reach = hole.slot_length_mm && hole.slot_length_mm > hole.diameter_mm
+      ? (hole.slot_length_mm - hole.diameter_mm) * 0.5
+      : 0;
+    const rad = ((hole.angle_deg || 0) * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const ox = hole.x_mm - centre[0];
+    const oy = hole.y_mm - centre[1];
+    const inner = [];
+    const outer = [];
+    for (let i = 0; i < segs; i++) {
+      const a = ((i + 0.5) * 2 * Math.PI) / segs;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const shift = Math.sign(ca) * reach;
+      const iu = r * ca + shift;
+      const iv = r * sa;
+      const ou = (r + ringW) * ca + shift;
+      const ov = (r + ringW) * sa;
+      inner.push([ox + iu * cos - iv * sin, oy + iu * sin + iv * cos]);
+      outer.push([ox + ou * cos - ov * sin, oy + ou * sin + ov * cos]);
+    }
+    for (let i = 0; i < segs; i++) {
+      const j = (i + 1) % segs;
+      const [ix0, iy0] = inner[i];
+      const [ix1, iy1] = inner[j];
+      const [ox0, oy0] = outer[i];
+      const [ox1, oy1] = outer[j];
+      // Top annular ring
+      quad([ix0, iy0, zOut], [ox0, oy0, zOut], [ox1, oy1, zOut], [ix1, iy1, zOut]);
+      // Bottom annular ring
+      quad([ix1, iy1, -zOut], [ox1, oy1, -zOut], [ox0, oy0, -zOut], [ix0, iy0, -zOut]);
+      // Inner barrel wall
+      quad([ix0, iy0, -zOut], [ix1, iy1, -zOut], [ix1, iy1, zOut], [ix0, iy0, zOut]);
+    }
+  }
+  return out;
+}
+
 function createRenderer(canvas) {
   // Retain the completed frame for PNG download even between gestures.
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: true, preserveDrawingBuffer: true });
@@ -127,6 +198,9 @@ function createRenderer(canvas) {
   const uniform = name => gl.getUniformLocation(program, name);
   const pass = uniform('pass'), face = uniform('face'), matrix = uniform('rotation');
   const scale = uniform('scale'), offset = uniform('offset'), dark = uniform('dark');
+  const drillColor = uniform('drillColor');
+  const meshVao = gl.createVertexArray();
+  gl.bindVertexArray(meshVao);
   const buffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
   for (const [loc, length, start] of [[0, 3, 0], [1, 3, 3], [2, 4, 6]]) {
@@ -137,10 +211,18 @@ function createRenderer(canvas) {
   gl.bindBuffer(gl.ARRAY_BUFFER, stateBuffer);
   gl.enableVertexAttribArray(3);
   gl.vertexAttribPointer(3, 1, gl.UNSIGNED_BYTE, false, 0, 0);
+  const drillVao = gl.createVertexArray();
+  gl.bindVertexArray(drillVao);
+  const drillBuffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, drillBuffer);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+  gl.bindVertexArray(meshVao);
   const textures = [gl.createTexture(), gl.createTexture()];
   const maxSize = Math.min(3072, gl.getParameter(gl.MAX_TEXTURE_SIZE));
   const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
   let count = 0;
+  let drillCount = 0;
   let states = new Uint8Array(4);
   function upload(board, mesh, mask, paintFace) {
     const { width, height } = board.bounds_mm;
@@ -186,12 +268,20 @@ function createRenderer(canvas) {
     gl.bufferData(gl.ARRAY_BUFFER, states, gl.DYNAMIC_DRAW);
   }
 
-  function draw({ rotation, size, shift }) {
+  function setDrills(mesh, drills) {
+    const verts = drills?.holes?.length ? buildDrillHighlightMesh(drills.holes, mesh.centre) : new Float32Array(0);
+    drillCount = verts.length / 3;
+    gl.bindBuffer(gl.ARRAY_BUFFER, drillBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
+  }
+
+  function draw({ rotation, size, shift, white }) {
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.uniformMatrix3fv(matrix, false, rotation);
     gl.uniform2fv(scale, size);
     gl.uniform2fv(offset, shift);
     gl.uniform1i(dark, isDark());
+    gl.bindVertexArray(meshVao);
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.disable(gl.DEPTH_TEST);
     gl.uniform1i(pass, 0);
@@ -211,15 +301,35 @@ function createRenderer(canvas) {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.uniform1i(pass, 3);
     gl.drawArrays(gl.TRIANGLES, 0, count);
+    if (drillCount > 0) {
+      gl.bindVertexArray(drillVao);
+      gl.uniform1i(pass, 4);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthFunc(gl.LEQUAL);
+      gl.uniform4fv(drillColor, white ? [0.145, 0.267, 0.796, 0.96] : [0.06, 0.95, 1.0, 0.96]);
+      gl.drawArrays(gl.TRIANGLES, 0, drillCount);
+      gl.depthFunc(gl.GREATER);
+      gl.depthMask(false);
+      gl.uniform4fv(drillColor, white ? [0.145, 0.267, 0.796, 0.40] : [0.06, 0.95, 1.0, 0.40]);
+      gl.drawArrays(gl.TRIANGLES, 0, drillCount);
+      gl.depthMask(true);
+      gl.depthFunc(gl.LESS);
+      gl.disable(gl.BLEND);
+      gl.bindVertexArray(meshVao);
+    }
   }
 
   function dispose() {
     gl.deleteBuffer(buffer);
     gl.deleteBuffer(stateBuffer);
+    gl.deleteBuffer(drillBuffer);
+    gl.deleteVertexArray(meshVao);
+    gl.deleteVertexArray(drillVao);
     for (const texture of textures) gl.deleteTexture(texture);
     gl.deleteProgram(program);
   }
-  return { upload, setStates, draw, dispose };
+  return { upload, setStates, setDrills, draw, dispose };
 }
 
 // Column-major Y flip, then turn on the table and tilt about screen X.
@@ -331,6 +441,8 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
   let zoom = 1;
   let lastLayout = '';
   let lastStateKey = '';
+  let lastDrillRef = null;
+  let lastDrillId = '';
   let bottom = false;
 
   function draw() {
@@ -347,6 +459,7 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
       shift: [-frame.x * sx, 1 - (end + top) / rect.height - frame.y * sy],
       width: rect.width, height: rect.height,
       distance: cameraDistance(inspect.bounds_mm.width, inspect.bounds_mm.height),
+      white: mask === 'white',
     };
     renderer.draw(camera);
     if (bottom !== (rotation[8] < 0)) {
@@ -455,13 +568,15 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
     clearHover();
     renderer = project = inspect = mesh = camera = selected = null;
     lastStateKey = '';
+    lastDrillRef = null;
+    lastDrillId = '';
     canvas.width = canvas.height = 1;
   }
   canvas.addEventListener('webglcontextlost', e => {
     e.preventDefault();
     if (renderer) onUnavailable();
   });
-  function show(board, { root, symbols, boardBytes, selectedRef, colour, flipped, assemble }) {
+  function show(board, { root, symbols, boardBytes, selectedRef, colour, flipped, assemble, drills }) {
     try {
       renderer ??= createRenderer(canvas);
       const changed = inspect !== board;
@@ -481,6 +596,8 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
         mask = colour;
         renderer.upload(board, mesh, mask, paintFace);
         lastStateKey = '';
+        lastDrillRef = null;
+        lastDrillId = '';
       }
       const hit = selectedRef ? mesh.components.find(c => c.placement.ref === selectedRef) : null;
       const hlKey = assemble?.active && assemble.highlightRefs?.size ? [...assemble.highlightRefs].sort().join(',') : '';
@@ -491,7 +608,15 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
         lastStateKey = stateKey;
         renderer.setStates(mesh, selectedRef, assemble);
       }
-      const redraw = repaint || stateChanged || hit !== selected;
+      const nextDrillId = drills?.groupId || '';
+      const nextDrillHoles = drills?.holes?.length ? drills.holes : null;
+      const drillChanged = nextDrillId !== lastDrillId || nextDrillHoles !== lastDrillRef;
+      if (drillChanged) {
+        lastDrillId = nextDrillId;
+        lastDrillRef = nextDrillHoles;
+        renderer.setDrills(mesh, nextDrillHoles ? drills : null);
+      }
+      const redraw = repaint || stateChanged || drillChanged || hit !== selected;
       selected = hit;
       resize(redraw);
     } catch (error) {

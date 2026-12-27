@@ -27,6 +27,7 @@ import {
   toggleRefPlaced,
 } from './doc/assemble.js';
 import { cplCsv } from './doc/cpl.js';
+import { summarizeDrills } from './doc/drills.js';
 import { measureStl } from './doc/stl.js';
 import { searchNets, summarizeNets } from './doc/nets.js';
 import { fileSlug, MAX_PROJECT_FILE_BYTES } from './doc/project-file.js';
@@ -73,6 +74,7 @@ const isTestMode = params.has('test');
 const store = createStore();
 const routerClient = createRouterClient();
 const EMPTY_SYMBOLS = Object.freeze([]);
+const EMPTY_DRILLS = Object.freeze({ groupId: '', group: null, holes: Object.freeze([]) });
 const assembleStore = createAssembleStore({ keySuffix: isTestMode ? '.test' : '' });
 let activeTab = 'designer';
 let partsSubView = 'bom'; // 'bom' | 'assemble' | 'pinout'
@@ -87,6 +89,16 @@ let assembleInspectRef = null;
 let assembleSymbolsRef = null;
 let assembleBytesRef = null;
 let assembleListSignature = '';
+let drillSelectedId = '';
+let drillProjectRoot;
+let drillInspectRef = null;
+let drillBytesRef = null;
+let drillSummaryCache = null;
+let drillApprovedInspectRef = null;
+let drillApprovedBytesRef = null;
+let drillApprovedCache = null;
+let drillListSignature = '';
+let renderedDrillSummary = '';
 let bomLines = [];
 let renderedBom = '';
 let renderedRevisions = '';
@@ -145,6 +157,7 @@ const board2d = createBoard2D($('board-canvas'), {
   },
   onSelect(hit) {
     assembleSelectedGroupId = '';
+    drillSelectedId = '';
     store.setSelection(hit, {
       highlight_net: hit?.net || '',
       highlight_component: '',
@@ -167,6 +180,7 @@ const board2d = createBoard2D($('board-canvas'), {
 let in3d = false;
 function select3D(part) {
   assembleSelectedGroupId = '';
+  drillSelectedId = '';
   const project = store.currentProject();
   // A previous PCB can have a different component at the same reference.
   const sym = part && !project?.stale?.pcb && project?.schematic.symbols.find(s => s.ref === part.ref);
@@ -746,7 +760,7 @@ function switchTab(tab) {
     revealHighlightedNet();
     if (store.state.selection?.kind === 'trace') revealTraceCalculator();
   }
-  if (prevTab === 'parts' || tab === 'parts') renderAll();
+  if (prevTab === 'parts' || tab === 'parts' || prevTab === 'export' || tab === 'export') renderAll();
   if (tab === 'export') renderStl();
   if (tab === 'designer') {
     const logEl = $('chat-log');
@@ -1028,6 +1042,7 @@ function currentAssembleOverlay(act) {
 }
 
 function selectAssembleGroup(groupId) {
+  drillSelectedId = '';
   const group = assembleGroupsCache.find((g) => g.id === groupId);
   if (!group || assembleSelectedGroupId === groupId) {
     assembleSelectedGroupId = '';
@@ -1495,6 +1510,7 @@ function revealTraceCalculator() {
 }
 
 function highlightNet(name, bounds) {
+  drillSelectedId = '';
   in3d = false;
   const selection = name ? { kind: 'net', net: name, label: `Net ${displayPcbText(name)}` } : null;
   store.setSelection(selection, { mode: 'pcb', highlight_net: name, highlight_component: '', focus_issue: '' });
@@ -1682,6 +1698,36 @@ function renderAll() {
   }
   const asmOverlay = currentAssembleOverlay(act);
 
+  // Keep Drills table synchronized with the active PCB inspection (and approved PCB for CSV export).
+  if (drillProjectRoot !== s.history[0]) {
+    drillProjectRoot = s.history[0];
+    drillSelectedId = '';
+  }
+  if (act?.inspect !== drillInspectRef || act?.boardBytes !== drillBytesRef) {
+    drillInspectRef = act?.inspect || null;
+    drillBytesRef = act?.boardBytes || null;
+    drillSummaryCache = act?.inspect ? summarizeDrills(act) : null;
+    if (drillSelectedId && !drillSummaryCache?.groups.some((g) => g.id === drillSelectedId)) {
+      drillSelectedId = '';
+    }
+  }
+  if (cur?.inspect !== drillApprovedInspectRef || cur?.boardBytes !== drillApprovedBytesRef) {
+    drillApprovedInspectRef = cur?.inspect || null;
+    drillApprovedBytesRef = cur?.boardBytes || null;
+    drillApprovedCache = cur
+      ? cur.inspect === drillInspectRef && cur.boardBytes === drillBytesRef
+        ? drillSummaryCache
+        : summarizeDrills(cur)
+      : null;
+  }
+  const activeDrillGroup =
+    activeTab === 'export' && drillSelectedId && drillSummaryCache
+      ? drillSummaryCache.groups.find((g) => g.id === drillSelectedId) || null
+      : null;
+  const drillOverlay = activeDrillGroup
+    ? { groupId: activeDrillGroup.id, group: activeDrillGroup, holes: activeDrillGroup.holes }
+    : EMPTY_DRILLS;
+
   const flipped = in3d ? board3d.flipped : board2d.flipped;
   $('schematic-canvas').hidden = isPcbMode;
   $('board-canvas').hidden = !isPcbMode || in3d;
@@ -1776,12 +1822,20 @@ function renderAll() {
         return `Assemble · ${asmOverlay.group.refs.join(', ')} · ${asmOverlay.group.label} (${st.placed}/${st.total} placed)`;
       })()
     : '';
+  const drillGroupLabel = isPcbMode && drillOverlay.group
+    ? (() => {
+        const g = drillOverlay.group;
+        const typeText = g.type === 'Slot' ? `Slot · ${g.plated ? 'PTH' : 'NPTH'}` : g.type;
+        return `${g.size_label} ${typeText} · ${g.count} ${g.count === 1 ? 'hole' : 'holes'} (${g.tool})`;
+      })()
+    : '';
   const pcbHint = board2d.tool === 'measure' ? 'Tap two points · Clear to reset'
     : board2d.tool === 'mark' ? 'Tap tracks and vias, or drag an area'
     : 'Tap a pad, trace, via, or DRC ring';
-  $('selection-label').textContent = in3d ? part?.label || asmGroupLabel || 'Tap a part · Drag to rotate'
+  $('selection-label').textContent = in3d ? part?.label || asmGroupLabel || drillGroupLabel || 'Tap a part · Drag to rotate'
     : s.selection ? s.selection.label
     : asmGroupLabel ? asmGroupLabel
+    : drillGroupLabel ? drillGroupLabel
     : isPcbMode && act ? pcbHint
     : proj ? `${proj.meta.name} (${s.viewMode}) · tap any block, symbol, or ERC ring`
     : 'No project loaded';
@@ -1809,11 +1863,13 @@ function renderAll() {
   // On mobile the caption and banners take space. Size the bitmap after all of them
   // have switched, before a tool or PNG download can read the newly visible canvas.
   board2d.setAssemble(asmOverlay);
+  board2d.setDrills(drillOverlay);
   if (in3d) {
     board3d.show(act.inspect, {
       root: s.history[0], symbols: sourceSymbols, boardBytes: act.boardBytes,
       selectedRef: part?.ref, colour: board2d.mask, flipped: board2d.flipped,
       assemble: asmOverlay,
+      drills: drillOverlay,
     });
     if (!in3d) return; // WebGL failed and onUnavailable has already restored 2D.
   } else {
@@ -1964,6 +2020,7 @@ function renderAll() {
     : `Approved Revision ${rev.revision} · mm, Y up. Verify PCB positions and rotations before assembly. 3D bodies are estimates.`;
 
   renderStl();
+  renderDrills(act, cur, pcbStale, prop, rev, s);
 
   // A PNG follows the visible canvas, including a pending proposal or a previous PCB.
   let pngLabel = '';
@@ -2061,6 +2118,136 @@ function renderStl() {
       cur.format === 'dsn' ? 'DSN files can lack drill sizes and board thickness.' : '',
       skipped ? `${skipped} ${skipped === 1 ? 'opening' : 'openings'} could not be included.` : '',
     ].filter(Boolean).join(' '));
+}
+
+function toggleDrillGroup(groupId) {
+  const group = drillSummaryCache?.groups.find((g) => g.id === groupId) || null;
+  if (!group || drillSelectedId === groupId) {
+    drillSelectedId = '';
+    renderAll();
+    return;
+  }
+  drillSelectedId = group.id;
+  const act = store.active('active');
+  const s = store.state;
+  const hadSelection = Boolean(
+    s.selection || s.view.highlight_net || s.view.highlight_component || s.view.focus_issue
+  );
+  if (hadSelection) {
+    store.setSelection(null, {
+      mode: 'pcb',
+      highlight_net: '',
+      highlight_component: '',
+      focus_issue: '',
+    });
+    commands.syncCanvases();
+  } else if (act && s.viewMode !== 'pcb') {
+    store.setViewMode('pcb');
+    commands.syncCanvases();
+  } else {
+    renderAll();
+  }
+  if (!in3d && act && group.bounds_mm) {
+    const bounds = paddedGroupBounds(group.bounds_mm, act.inspect?.bounds_mm);
+    if (bounds) board2d.focusBounds(bounds);
+  }
+}
+
+function renderDrills(act, cur, pcbStale, prop, rev, s) {
+  const badge = $('drills-badge');
+  const clearBtn = $('drills-clear-btn');
+  const dlBtn = $('dl-drills-btn');
+  const summaryEl = $('drills-summary');
+  const listWrap = $('drills-list-wrap');
+  const listEl = $('drills-list');
+  const hintEl = $('drills-hint');
+
+  const summary = drillSummaryCache;
+  const approved = drillApprovedCache;
+  const hasActive = Boolean(act && summary);
+  const canDownload = Boolean(cur && !pcbStale && !s.busy && approved && approved.total_holes > 0);
+  dlBtn.disabled = !canDownload;
+  clearBtn.hidden = !drillSelectedId || !hasActive;
+
+  if (!hasActive) {
+    badge.hidden = true;
+    summaryEl.hidden = true;
+    renderedDrillSummary = '';
+    listWrap.hidden = true;
+    if (drillListSignature) {
+      drillListSignature = '';
+      listEl.replaceChildren();
+    }
+    hintEl.textContent = 'Compile or open a PCB to inspect drill sizes and export a Drill CSV.';
+    return;
+  }
+
+  badge.hidden = false;
+  badge.textContent = String(summary.total_holes);
+
+  const typeChips = ['Via', 'PTH', 'NPTH', 'Slot']
+    .filter((t) => summary.by_type[t] > 0)
+    .map((t) => `<span class="drill-type ${t.toLowerCase()}">${summary.by_type[t]} ${t}</span>`)
+    .join('');
+  const sizeWord = summary.unique_sizes === 1 ? 'size' : 'sizes';
+  const holeWord = summary.total_holes === 1 ? 'hole' : 'holes';
+  const summaryHtml =
+    `<strong>${summary.total_holes} ${holeWord} · ${summary.unique_sizes} ${sizeWord}</strong>${typeChips}`;
+  summaryEl.hidden = false;
+  if (summaryHtml !== renderedDrillSummary) {
+    summaryEl.innerHTML = summaryHtml;
+    renderedDrillSummary = summaryHtml;
+  }
+
+  const sig = summary.groups.map((g) => `${g.id}:${g.tool}:${g.count}`).join(';');
+  if (sig !== drillListSignature) {
+    drillListSignature = sig;
+    listEl.replaceChildren(
+      ...summary.groups.map((g) => {
+        const li = document.createElement('li');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.drillId = g.id;
+        btn.setAttribute('aria-pressed', String(g.id === drillSelectedId));
+        const typeLabel = g.type === 'Slot' ? `Slot · ${g.plated ? 'PTH' : 'NPTH'}` : g.type;
+        const platingWord = g.plated ? 'plated' : 'unplated';
+        btn.setAttribute(
+          'aria-label',
+          `Highlight ${g.tool}, ${g.size_label}, ${g.type}, ${platingWord}, ${g.count} ${g.count === 1 ? 'hole' : 'holes'}`
+        );
+        btn.innerHTML =
+          `<span class="drill-tool mono">${escapeHtml(g.tool)}</span>` +
+          `<span class="drill-size mono">${escapeHtml(g.size_label)}</span>` +
+          `<span class="drill-type ${g.type.toLowerCase()}">${escapeHtml(typeLabel)}</span>` +
+          `<strong class="drill-qty mono">${g.count}</strong>`;
+        li.append(btn);
+        return li;
+      })
+    );
+  } else {
+    for (const btn of listEl.querySelectorAll('[data-drill-id]')) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.drillId === drillSelectedId));
+    }
+  }
+
+  listWrap.hidden = summary.groups.length === 0;
+
+  const toolNote = ' Table tool IDs (T1…) group by type and may differ from .drl.';
+  if (summary.total_holes === 0 && summary.dsn_partial) {
+    hintEl.textContent =
+      '0 drill holes found. Specctra DSN files can omit pad drill diameters — open the KiCad .kicad_pcb for a full drill table.';
+  } else if (summary.total_holes === 0) {
+    hintEl.textContent = 'No drilled holes or slots found on this board.';
+  } else if (pcbStale) {
+    hintEl.textContent = 'Schematic changed — showing previous PCB. Recompile to update and export Drill CSV.';
+  } else if (prop) {
+    hintEl.textContent =
+      `Proposal preview · Click a size to highlight holes in 2D, Fab, or 3D. Download Drill CSV uses approved Revision ${rev.revision}.${toolNote}`;
+  } else {
+    const dsnNote = summary.dsn_partial ? ' Specctra DSN files can omit pad drills.' : '';
+    hintEl.textContent =
+      `Approved Revision ${rev.revision} · Click a size to highlight holes in 2D, Fab, or 3D.${toolNote}${dsnNote}`;
+  }
 }
 
 function openModal(title, mode, html) {
@@ -2281,6 +2468,10 @@ document.addEventListener('keydown', (e) => {
   else if (isWorkspaceBlocked() || e.target.isContentEditable || e.target.closest('input, textarea, select')) return;
   else if (assembleSelectedGroupId && isAssembleActive(store.active('active'))) {
     assembleSelectedGroupId = '';
+    renderAll();
+  }
+  else if (drillSelectedId && activeTab === 'export') {
+    drillSelectedId = '';
     renderAll();
   }
   else if (in3d && store.state.selection?.side) select3D(null);
@@ -2862,6 +3053,25 @@ $('dl-stl-btn').addEventListener('click', async () => {
   const res = await commands.run('export_files', {
     kind: 'stl', target: 'current', include_components: $('stl-components').checked, download: true,
   });
+  showToast(res.ok ? `Downloaded ${res.result.filename}` : res.error);
+});
+
+$('drills-list').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-drill-id]');
+  if (btn) toggleDrillGroup(btn.dataset.drillId);
+});
+
+$('drills-clear-btn').addEventListener('click', (e) => {
+  const focusRow = e.currentTarget.matches(':focus-visible')
+    ? $('drills-list').querySelector('[aria-pressed="true"]')
+    : null;
+  drillSelectedId = '';
+  renderAll();
+  focusRow?.focus();
+});
+
+$('dl-drills-btn').addEventListener('click', async () => {
+  const res = await commands.run('export_files', { kind: 'drills', target: 'current', download: true });
   showToast(res.ok ? `Downloaded ${res.result.filename}` : res.error);
 });
 

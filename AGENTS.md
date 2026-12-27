@@ -316,6 +316,32 @@ non-obvious facts here in the same commit as the work.
   The SVG covers one component and the CSV all components with at least
   three pins. Focused Chromium checks accept `--pinout`, `--pinout-live`
   and `--pinout-mirror`.
+- **Drill table & hole map (`src/doc/drills.js`)** reads KiCad pad drills
+  (including `np_thru_hole` mounting holes and oval slots with rotation)
+  directly from `.kicad_pcb` bytes alongside `inspect.vias`, and falls back to
+  `inspect.pads`/`inspect.vias` on Specctra DSN boards (noting that DSN files
+  can omit pad drill diameters). In KiCad, `(drill ... (offset ox oy))` shifts
+  the copper pad while the drill hole stays at the pad's `(at x y)` — matching
+  `router/src/kicad.rs`, `hidden.js`, and `stl.js`. Group by
+  `(type, plated, diameter_mm, slot_length_mm)` sorted ascending by diameter
+  with table-local `T1..Tn` tool IDs (which may differ from Excellon `.drl`
+  tool numbers because `.drl` groups by diameter only and omits NPTH), and
+  export RFC 4180 Drill CSV (`tool,diameter_mm,slot_mm,type,plated,count`, dot
+  decimal separator in every locale) via both the Export **Drills** card and
+  `export_files({ kind: "drills" })` (requiring an up-to-date PCB, enforcing
+  the 64 KiB response limit across the full JSON payload by omitting
+  `coordinates_mm` with `coordinates_omitted: true` when needed — including
+  with `download: true` — and subject to the in-browser AI download block).
+  Keep active drill highlighting as local live-camera view state in `board2d`
+  (2D CAD & Fab, reusing a frozen empty overlay so idle `store.notify()` never
+  redraws) and `board3d` (WebGL2 Pass 4 collars with depth-tested + X-ray
+  overlay so holes under connectors/ICs and NPTH holes remain visible on both
+  faces) without mutating undo/redo history, proposals, or MCP `preview_board`.
+  Reset the selected drill row when switching projects and clear any active
+  canvas selection when choosing a drill row. Place the **Drills** card in
+  Export below `3D model (STL)` and keep `Download Drill CSV` disabled before
+  a PCB exists so Tab order and 390 × 844 layout invariants stay intact. The
+  E2E suite also accepts `--drills`, `--drills-live` and `--drills-mirror`.
 - **PCB ruler** measures in board mm with positive Y up. Compare all visible
   pad and via centres within 12 CSS pixels together. The normal hit test
   prioritises DRC and vias, so it can choose a more distant point. Keep taps

@@ -3265,6 +3265,188 @@ async function checkAssemble(cdp, sessionId, shotDir, mobile, { shared = false, 
   console.log(`  ${device} Assemble: Zigbee (2D/Fab/3D/persist/reset), ECC83 and Sonde Xilinx Bottom auto-flip passed`);
 }
 
+/** Exercise Drills table & hole map: grouping, 2D/Fab/3D highlight, Esc/Clear, Drill CSV download, and NPTH on PIC Programmer. */
+async function checkDrills(cdp, sessionId, shotDir, mobile, profileDir) {
+  const device = mobile ? 'mobile' : 'desktop';
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (name, args) => cdp.run(sessionId, name, args);
+  const press = selector => (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, selector);
+  const canvasHash = (id = 'board-canvas') => js(`(() => {
+    const el = document.getElementById('${id}');
+    const ctx = new OffscreenCanvas(el.width, el.height).getContext('2d');
+    ctx.drawImage(el, 0, 0);
+    const d = ctx.getImageData(0, 0, el.width, el.height).data;
+    let h = 2166136261;
+    for (let i = 0; i < d.length; i += 47) h = Math.imul(h ^ d[i], 16777619) >>> 0;
+    return h;
+  })()`);
+  const noOverflow = () => js(`(() => {
+    const els = [...document.querySelectorAll('html, #tab-export, #drills-card, #drills-list-wrap, #drills-list, #drills-list button')];
+    return els.filter(el => el.checkVisibility() && el.scrollWidth > el.clientWidth + 1).map(el => el.id || el.className);
+  })()`);
+
+  const downloadPath = path.join(profileDir, 'drills-' + device);
+  fs.mkdirSync(downloadPath, { recursive: true });
+  await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+
+  try {
+    // 1) Routed Zigbee dongle: 2 Vias (0.40 mm) + 4 PTH (0.95 mm)
+    await run('load_project');
+    await run('compile_to_pcb');
+    await run('route_board', { engine: 'wasm', max_passes: 40, apply: true });
+    const histBefore = await js('([boardlab.state().cursor, boardlab.state().history.map(r => r.label), boardlab.state().proposal])');
+
+    await js("document.querySelector('[data-tab=\"export\"]').click(); document.getElementById('drills-card').scrollIntoView({ block: 'center' })");
+    await sleep(60);
+    assert.equal(await js("document.getElementById('drills-badge').textContent"), '6');
+    assert.ok(await js("document.getElementById('drills-summary').innerText.includes('6 holes · 2 sizes')"));
+    assert.equal(await js("document.querySelectorAll('#drills-list button').length"), 2);
+    assert.equal(await js("document.getElementById('dl-drills-btn').disabled"), false);
+    assert.deepEqual(await noOverflow(), [], `${device} Zigbee drills overflow`);
+
+    const viaRow = "[...document.querySelectorAll('#drills-list button')].find(b => b.innerText.includes('0.40 mm'))";
+    assert.ok(await js(`Boolean(${viaRow})`), '0.40 mm Via row present');
+
+    // 2D CAD highlight (also verifies clicking a drill row clears a real existing canvas selection)
+    await js("document.querySelector('[data-tab=\"parts\"]').click(); document.querySelector('[data-bom-ref=\"J2\"]').click(); document.querySelector('[data-tab=\"export\"]').click(); document.getElementById('drills-card').scrollIntoView({ block: 'center' })");
+    assert.equal(await js('boardlab.state().selection?.ref'), 'J2', 'Precondition: J2 must be selected before clicking a drill row');
+    const cadBefore = await canvasHash('board-canvas');
+    await js(`${viaRow}.scrollIntoView({ block: 'center' })`);
+    await press(viaRow);
+    assert.equal(await js(`${viaRow}.getAttribute('aria-pressed')`), 'true');
+    assert.equal(await js("document.getElementById('drills-clear-btn').hidden"), false);
+    assert.equal(await js('boardlab.state().selection'), null, 'Selecting a drill row clears stale canvas selection');
+    assert.ok(await js("document.getElementById('selection-label').innerText.includes('0.40 mm Via · 2 holes (T1)')"));
+    const cadAfter = await canvasHash('board-canvas');
+    assert.notEqual(cadAfter, cadBefore, `${device} 2D CAD must highlight 0.40 mm vias`);
+    await cdp.shot(sessionId, shotDir, `${device}-drills-zigbee-2d.png`);
+
+    // Dark theme screenshot for visual review (then restore light theme)
+    await press("document.getElementById('theme-btn')");
+    await sleep(60);
+    await cdp.shot(sessionId, shotDir, `${device}-drills-zigbee-dark.png`);
+    await press("document.getElementById('theme-btn')");
+    await sleep(60);
+
+    // Fab highlight
+    await press("document.getElementById('fab-btn')");
+    const fabWithHl = await canvasHash('board-canvas');
+    await cdp.shot(sessionId, shotDir, `${device}-drills-zigbee-fab.png`);
+    await press(viaRow);
+    const fabNoHl = await canvasHash('board-canvas');
+    assert.notEqual(fabWithHl, fabNoHl, `${device} Fab must toggle drill highlight`);
+    await press(viaRow);
+
+    // 3D highlight + Esc clears drill highlight before leaving 3D
+    await press("document.getElementById('pcb-3d-btn')");
+    await cdp.waitFor(sessionId, "!document.getElementById('board-3d-canvas').hidden && document.getElementById('board-3d-canvas').width > 10", 5_000);
+    await sleep(80);
+    const glWithHl = await canvasHash('board-3d-canvas');
+    await cdp.shot(sessionId, shotDir, `${device}-drills-zigbee-3d.png`);
+    await cdp.press(sessionId, 'Escape', 'Escape', 27);
+    await sleep(80);
+    assert.equal(await js("document.getElementById('board-3d-canvas').hidden"), false, 'Esc clears drill highlight before leaving 3D');
+    assert.equal(await js(`${viaRow}.getAttribute('aria-pressed')`), 'false');
+    assert.equal(await js("document.getElementById('drills-clear-btn').hidden"), true);
+    const glAfterEsc = await canvasHash('board-3d-canvas');
+    assert.notEqual(glWithHl, glAfterEsc, `${device} 3D canvas must clear drill highlight on Esc`);
+
+    // Exit 3D and Fab
+    await press("document.getElementById('pcb-3d-btn')");
+    await press("document.getElementById('fab-btn')");
+
+    // History and proposals untouched
+    assert.deepEqual(await js('([boardlab.state().cursor, boardlab.state().history.map(r => r.label), boardlab.state().proposal])'), histBefore,
+      'Drill map inspection must leave undo/redo history and proposals untouched');
+
+    // Download Zigbee Drill CSV
+    const zigbeeCsv = path.join(downloadPath, 'zigbee-dongle-drills.csv');
+    try { fs.unlinkSync(zigbeeCsv); } catch { /* ignore */ }
+    await js("document.getElementById('dl-drills-btn').scrollIntoView({ block: 'center' })");
+    await press("document.getElementById('dl-drills-btn')");
+    for (let i = 0; i < 50 && !fs.statSync(zigbeeCsv, { throwIfNoEntry: false })?.size; i++) await sleep(100);
+    assert.equal(
+      fs.readFileSync(zigbeeCsv, 'utf8'),
+      'tool,diameter_mm,slot_mm,type,plated,count\r\nT1,0.4,,Via,true,2\r\nT2,0.95,,PTH,true,4\r\n'
+    );
+
+    // Command API inline export_files({ kind: 'drills' })
+    const apiDrills = await run('export_files', { kind: 'drills' });
+    assert.equal(apiDrills.kind, 'drills');
+    assert.equal(apiDrills.total_holes, 6);
+    assert.equal(apiDrills.unique_sizes, 2);
+    assert.equal(apiDrills.text, fs.readFileSync(zigbeeCsv, 'utf8'));
+
+    // Stale PCB disables Drill CSV download
+    await run('set_requirement', { key: 'usb_connector', value: 'USB-A' });
+    assert.equal(await js("document.getElementById('dl-drills-btn').disabled"), true);
+
+    // 2) PIC Programmer: 245 holes (238 PTH + 7 NPTH mounting holes) across 13 sizes
+    await run('load_board', { demo: 'pic_programmer' });
+    await js("document.querySelector('[data-tab=\"export\"]').click(); document.getElementById('drills-card').scrollIntoView({ block: 'center' })");
+    await sleep(60);
+    assert.equal(await js("document.getElementById('drills-badge').textContent"), '245');
+    assert.ok(await js("document.getElementById('drills-summary').innerText.includes('245 holes · 13 sizes')"));
+    assert.ok(await js("document.getElementById('drills-summary').innerText.includes('7 NPTH')"));
+    assert.deepEqual(await noOverflow(), [], `${device} PIC Programmer drills overflow`);
+
+    const npthRow = "[...document.querySelectorAll('#drills-list button')].find(b => b.innerText.includes('4.30 mm') && b.innerText.includes('NPTH'))";
+    assert.ok(await js(`Boolean(${npthRow})`), '4.30 mm NPTH mounting hole row present');
+    const picBefore2d = await canvasHash('board-canvas');
+    await js(`${npthRow}.scrollIntoView({ block: 'center' })`);
+    await press(npthRow);
+    const picAfter2d = await canvasHash('board-canvas');
+    assert.notEqual(picAfter2d, picBefore2d, `${device} 2D CAD must highlight PIC Programmer 4.30 mm NPTH mounting holes`);
+    await cdp.shot(sessionId, shotDir, `${device}-drills-pic-npth-2d.png`);
+
+    await press("document.getElementById('pcb-3d-btn')");
+    await cdp.waitFor(sessionId, "!document.getElementById('board-3d-canvas').hidden && document.getElementById('board-3d-canvas').width > 10", 5_000);
+    await sleep(80);
+    const picGlWith = await canvasHash('board-3d-canvas');
+    await cdp.shot(sessionId, shotDir, `${device}-drills-pic-npth-3d.png`);
+    await js("document.getElementById('drills-clear-btn').scrollIntoView({ block: 'center' })");
+    await press("document.getElementById('drills-clear-btn')");
+    await sleep(60);
+    const picGlCleared = await canvasHash('board-3d-canvas');
+    assert.notEqual(picGlWith, picGlCleared, `${device} 3D canvas must highlight and clear NPTH holes`);
+    await press("document.getElementById('pcb-3d-btn')");
+
+    const picCsv = path.join(downloadPath, 'pic_programmer-drills.csv');
+    try { fs.unlinkSync(picCsv); } catch { /* ignore */ }
+    await js("document.getElementById('dl-drills-btn').scrollIntoView({ block: 'center' })");
+    await press("document.getElementById('dl-drills-btn')");
+    for (let i = 0; i < 50 && !fs.statSync(picCsv, { throwIfNoEntry: false })?.size; i++) await sleep(100);
+    const picCsvText = fs.readFileSync(picCsv, 'utf8');
+    assert.match(picCsvText, /^tool,diameter_mm,slot_mm,type,plated,count\r\n/);
+    assert.ok(picCsvText.includes(',3.5,,NPTH,false,1\r\n'));
+    assert.ok(picCsvText.includes(',4.3,,NPTH,false,6\r\n'));
+
+    // 3) ECC83: 33 PTH holes across 5 sizes; selecting 0.80 mm PTH must reset when loading another board
+    await run('load_board', { demo: 'ecc83' });
+    await js("document.querySelector('[data-tab=\"export\"]').click(); document.getElementById('drills-card').scrollIntoView({ block: 'center' })");
+    await sleep(60);
+    assert.equal(await js("document.getElementById('drills-badge').textContent"), '33');
+    assert.ok(await js("document.getElementById('drills-summary').innerText.includes('33 holes · 5 sizes')"));
+    const ecc08Row = "[...document.querySelectorAll('#drills-list button')].find(b => b.innerText.includes('0.80 mm'))";
+    const eccBefore = await canvasHash('board-canvas');
+    await js(`${ecc08Row}.scrollIntoView({ block: 'center' })`);
+    await press(ecc08Row);
+    const eccAfter = await canvasHash('board-canvas');
+    assert.notEqual(eccAfter, eccBefore, `${device} ECC83 0.80 mm drill row must highlight on canvas`);
+    assert.equal(await js(`${ecc08Row}.getAttribute('aria-pressed')`), 'true');
+
+    // Switching projects resets drillSelectedId even when the new board also has 0.80 mm PTH
+    await run('load_board', { demo: 'pic_programmer' });
+    await sleep(60);
+    assert.equal(await js("document.getElementById('drills-clear-btn').hidden"), true, 'Switching boards must clear drill highlight');
+    assert.equal(await js("document.querySelectorAll('#drills-list button[aria-pressed=\"true\"]').length"), 0);
+
+    console.log(`  ${device} Drills: Zigbee (2D/Fab/3D/Esc/CSV), PIC Programmer (7 NPTH + CSV), ECC83 (5 sizes) passed`);
+  } finally {
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'default' });
+  }
+}
+
 /** Save the ZIP with the button, then read it with Python's zipfile. */
 async function checkGerberZip(cdp, sessionId, shotDir, mobile, mode, profileDir) {
   const device = mobile ? 'mobile' : 'desktop';
@@ -4147,6 +4329,23 @@ async function main() {
       console.log(check.name, 'passed without console or page errors');
       return;
     }
+    if (['--drills', '--drills-live', '--drills-mirror'].includes(site)) {
+      const url = site === '--drills-live' ? 'https://boardlab.vibedit.app/' :
+        site === '--drills-mirror' ? 'https://h0bb3.github.io/boardlab/' : baseUrl + '/';
+      console.log('Checking Drills on', url);
+      for (const mobile of [false, true]) {
+        await cdp.send('Emulation.setDeviceMetricsOverride', {
+          width: mobile ? 390 : 1440, height: mobile ? 844 : 900, deviceScaleFactor: mobile ? 2 : 1, mobile,
+        }, sessionId);
+        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: 2 }, sessionId);
+        await cdp.send('Page.navigate', { url }, sessionId);
+        await cdp.waitFor(sessionId, 'window.boardlab?.state().history[0]?.project');
+        await checkDrills(cdp, sessionId, shotDir, mobile, profileDir);
+      }
+      assert.deepEqual(cdp.errors, []);
+      console.log('Drills checks passed without console or page errors');
+      return;
+    }
 
     // =========================================================================
     // 1. Desktop (1440x900) — Full Step 2 Zigbee Dongle Workflow
@@ -4440,6 +4639,7 @@ async function main() {
     await checkTraceCurrent(cdp, sessionId, shotDir, false);
     await checkImpedance(cdp, sessionId, shotDir, false);
     await checkPinout(cdp, sessionId, shotDir, false, { profileDir });
+    await checkDrills(cdp, sessionId, shotDir, false, profileDir);
     await checkProjectFile(cdp, shotDir, false, profileDir);
     await checkDragDrop(cdp, sessionId, shotDir, false);
 
@@ -4553,6 +4753,7 @@ async function main() {
     await checkTraceCurrent(cdp, mobSession, shotDir, true);
     await checkImpedance(cdp, mobSession, shotDir, true);
     await checkPinout(cdp, mobSession, shotDir, true, { profileDir });
+    await checkDrills(cdp, mobSession, shotDir, true, profileDir);
     await checkProjectFile(cdp, shotDir, true, profileDir);
     await checkReroute(cdp, mobSession, shotDir, true);
     await checkManualRouting(cdp, mobSession, shotDir, true);

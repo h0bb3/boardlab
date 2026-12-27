@@ -22,6 +22,7 @@ import { inspectPinout } from '../src/doc/pinout.js';
 import { traceImpedanceForBoard } from '../src/doc/impedance.js';
 import { markedCopper, requireSeenProposal, rerouteCopper } from '../src/doc/reroute.js';
 import { openedLabel, openProjectFile, projectFile } from '../src/doc/project-file.js';
+import { buildDrillsResponse, exportDrills } from '../src/doc/drills.js';
 import { exportStl } from '../src/doc/stl.js';
 import { appendRevision, requirementLabel, routingLabel } from '../src/doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../src/eda/erc.js';
@@ -844,8 +845,8 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         };
       }
       if (name === 'export_files') {
-        if (!['project', 'board', 'fab', 'manifest', 'stl'].includes(a.kind)) {
-          return errText('export_files kind must be "project", "board", "fab", "manifest", or "stl".');
+        if (!['project', 'board', 'fab', 'manifest', 'drills', 'stl'].includes(a.kind)) {
+          return errText('export_files kind must be "project", "board", "fab", "manifest", "drills", or "stl".');
         }
         const target = a.target ?? 'current';
         if (target !== 'current' && target !== 'proposal') {
@@ -911,6 +912,36 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           });
         }
         requireCurrentPcb(currentProject());
+        if (kind === 'drills') {
+          const exported = exportDrills(entry);
+          const bytes = Buffer.from(exported.text, 'utf8');
+          const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+          const meta = {
+            kind,
+            target,
+            open_connections,
+            filename: exported.filename,
+            bytes: bytes.length,
+            sha256,
+          };
+          if (a.download) {
+            const { fileId } = downloads.put(exported.filename, bytes, 'text/csv; charset=utf-8');
+            return okJson(
+              buildDrillsResponse(
+                exported,
+                { ...meta, downloaded: true, fileId, header: 'X-BoardLab-File' },
+                { inlineText: false, limitBytes: INLINE_LIMIT_BYTES }
+              )
+            );
+          }
+          try {
+            return okJson(
+              buildDrillsResponse(exported, meta, { inlineText: true, limitBytes: INLINE_LIMIT_BYTES })
+            );
+          } catch (err) {
+            return errText(err.message);
+          }
+        }
         if (kind === 'stl') {
           const { filename, data, info } = exportStl(entry, currentProject()?.schematic.symbols, {
             includeComponents: a.include_components !== false, ascii: !a.download,

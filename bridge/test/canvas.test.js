@@ -384,3 +384,30 @@ test('Fab shares DRC and net highlights, follows a new inspection and leaves MCP
   assert.deepEqual(preview.strokes, [pal.botCopper, pal.topCopper, pal.ratsnest]);
   assert.equal(view.fab && view.flipped, true);
 });
+
+test('setDrills skips redundant redraws on empty or unchanged overlays and stays out of MCP screenshots', () => {
+  const canvas = mockCanvas();
+  const view = createBoard2D(canvas);
+  view.setData(board);
+  const framesAfterData = canvas.ctx.frames;
+  // Repeated empty overlays (even with fresh empty arrays) must not redraw.
+  view.setDrills({ groupId: '', holes: [] });
+  view.setDrills({ groupId: '', holes: [] });
+  assert.equal(canvas.ctx.frames, framesAfterData);
+  const holes = [{ x_mm: 50, y_mm: 50, diameter_mm: 0.4, type: 'Via', plated: true }];
+  view.setDrills({ groupId: 'Via|P|0.400', holes });
+  assert.equal(canvas.ctx.frames, framesAfterData + 1);
+  // Same group + same holes array skips redraw.
+  view.setDrills({ groupId: 'Via|P|0.400', holes });
+  assert.equal(canvas.ctx.frames, framesAfterData + 1);
+  // MCP screenshot must not draw local drill highlights.
+  const preview = mockCanvas();
+  globalThis.document = { createElement: () => preview };
+  view.screenshot();
+  assert.ok(!preview.strokes.includes('#53faff'));
+  // Clearing redraws once, then stays idle.
+  view.setDrills({ groupId: '', holes: [] });
+  assert.equal(canvas.ctx.frames, framesAfterData + 2);
+  view.setDrills({ groupId: '', holes: [] });
+  assert.equal(canvas.ctx.frames, framesAfterData + 2);
+});

@@ -19,6 +19,7 @@ import { traceImpedanceForBoard } from '../doc/impedance.js';
 import { describeCopper, editCopper, editReply, requireKnownArgs } from '../doc/edit.js';
 import { markedCopper, requireSeenProposal, rerouteCopper } from '../doc/reroute.js';
 import { openedLabel, openProjectFile, projectFile } from '../doc/project-file.js';
+import { buildDrillsResponse, exportDrills } from '../doc/drills.js';
 import { exportStl } from '../doc/stl.js';
 import { requirementLabel } from '../doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../eda/erc.js';
@@ -904,8 +905,8 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
     }
 
     if (name === 'export_files') {
-      if (!['project', 'board', 'fab', 'manifest', 'stl'].includes(a.kind)) {
-        throw new Error('export_files kind must be "project", "board", "fab", "manifest", or "stl".');
+      if (!['project', 'board', 'fab', 'manifest', 'drills', 'stl'].includes(a.kind)) {
+        throw new Error('export_files kind must be "project", "board", "fab", "manifest", "drills", or "stl".');
       }
       const target = a.target ?? 'current';
       if (target !== 'current' && target !== 'proposal') {
@@ -956,6 +957,23 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       }
 
       requireCurrentPcb(store.currentProject());
+      if (a.kind === 'drills') {
+        const exported = exportDrills(entry);
+        const bytes = enc.encode(exported.text);
+        const meta = {
+          kind: 'drills',
+          target,
+          open_connections,
+          filename: exported.filename,
+          bytes: bytes.length,
+          sha256: await sha256Hex(bytes),
+        };
+        if (a.download === true) {
+          triggerDownload(exported.filename, bytes, 'text/csv; charset=utf-8');
+          return buildDrillsResponse(exported, { ...meta, downloaded: true }, { inlineText: false, limitBytes: INLINE_LIMIT_BYTES });
+        }
+        return buildDrillsResponse(exported, meta, { inlineText: true, limitBytes: INLINE_LIMIT_BYTES });
+      }
       if (a.kind === 'stl') {
         const { filename, data, info } = exportStl(entry, store.currentProject()?.schematic.symbols, {
           includeComponents: a.include_components !== false, ascii: a.download !== true,

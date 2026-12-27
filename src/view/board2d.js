@@ -67,6 +67,8 @@ export function createBoard2D(canvas, {
   };
   let selection = null;
   let assemble = { active: false, highlightRefs: new Set(), placedRefs: new Set(), placements: null };
+  const EMPTY_HOLES = Object.freeze([]);
+  let drills = { groupId: '', holes: EMPTY_HOLES };
   let tool = '';
   let markBox = null;
   let pointer = null;
@@ -306,6 +308,7 @@ export function createBoard2D(canvas, {
       : useInspect.nets?.find(n => n.name === useView.highlight_net)?.id;
     const hlComp = useView.highlight_component || '';
     const useAssemble = opts.assemble !== undefined ? opts.assemble : (useCam.assembled ? null : assemble);
+    const useDrills = opts.drills !== undefined ? opts.drills : (useCam.assembled ? null : drills);
     const asmHl = useAssemble?.active && useAssemble.highlightRefs?.size ? useAssemble.highlightRefs : null;
     const asmPlaced = useAssemble?.active && useAssemble.placedRefs?.size ? useAssemble.placedRefs : null;
     const netSelected = hlNetId > 0 && selection?.kind === 'net' && selection.net === useView.highlight_net;
@@ -555,6 +558,101 @@ export function createBoard2D(canvas, {
         g.strokeStyle = isHl ? pal.highlight : pal.placedStroke;
         g.lineWidth = isHl ? 2.4 : 1.5;
         g.stroke();
+      }
+      g.restore();
+    }
+
+    // 8c. Highlighted drill holes & slots (2D CAD and Fab; works on NPTH and slots too)
+    if (useDrills?.holes?.length) {
+      const accent = mask && white ? '#2544cb' : '#53faff';
+      const halo = mask && white ? 'rgba(255, 255, 255, 0.92)' : 'rgba(10, 21, 24, 0.92)';
+      const fill = mask && white ? 'rgba(37, 68, 203, 0.16)' : 'rgba(83, 250, 255, 0.20)';
+      g.save();
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
+      for (const hole of useDrills.holes) {
+        const [hx, hy] = proj(hole.x_mm, hole.y_mm);
+        const rPx = Math.max(2, (hole.diameter_mm || 0.3) * 0.5 * useCam.scale);
+        const ringPad = Math.max(4, Math.min(7, 0.35 * useCam.scale));
+        const tick = Math.max(4, Math.min(8, rPx * 0.45));
+        if (hole.slot_length_mm && hole.slot_length_mm > hole.diameter_mm) {
+          const rad = ((hole.angle_deg || 0) * Math.PI) / 180;
+          const [ax, ay] = proj(hole.x_mm + Math.cos(rad), hole.y_mm + Math.sin(rad));
+          const screenAngle = Math.atan2(ay - hy, ax - hx);
+          const halfLen = hole.slot_length_mm * 0.5 * useCam.scale;
+          const halfW = rPx;
+          const outerHalfLen = Math.max(halfLen + ringPad, 7);
+          const outerHalfW = Math.max(halfW + ringPad, 7);
+          if (
+            hx + outerHalfLen + tick < -4 || hx - outerHalfLen - tick > w + 4 ||
+            hy + outerHalfLen + tick < -4 || hy - outerHalfLen - tick > h + 4
+          ) continue;
+          g.save();
+          g.translate(hx, hy);
+          g.rotate(screenAngle);
+          g.beginPath();
+          g.roundRect(-halfLen, -halfW, halfLen * 2, halfW * 2, halfW);
+          g.fillStyle = mask ? '#0c1416' : pal.drill;
+          g.fill();
+          g.beginPath();
+          g.roundRect(-outerHalfLen, -outerHalfW, outerHalfLen * 2, outerHalfW * 2, outerHalfW);
+          g.fillStyle = fill;
+          g.fill();
+          g.strokeStyle = halo;
+          g.lineWidth = 4.5;
+          g.stroke();
+          g.strokeStyle = accent;
+          g.lineWidth = 2.2;
+          g.stroke();
+          g.beginPath();
+          g.moveTo(-outerHalfLen - tick, 0); g.lineTo(-outerHalfLen - 1, 0);
+          g.moveTo(outerHalfLen + 1, 0); g.lineTo(outerHalfLen + tick, 0);
+          g.moveTo(0, -outerHalfW - tick); g.lineTo(0, -outerHalfW - 1);
+          g.moveTo(0, outerHalfW + 1); g.lineTo(0, outerHalfW + tick);
+          g.strokeStyle = halo;
+          g.lineWidth = 3.5;
+          g.stroke();
+          g.strokeStyle = accent;
+          g.lineWidth = 1.6;
+          g.stroke();
+          g.restore();
+        } else {
+          const outerR = Math.max(7, rPx + ringPad);
+          if (
+            hx + outerR + tick < -4 || hx - outerR - tick > w + 4 ||
+            hy + outerR + tick < -4 || hy - outerR - tick > h + 4
+          ) continue;
+          if (hole.type === 'NPTH') {
+            g.beginPath();
+            g.arc(hx, hy, rPx, 0, Math.PI * 2);
+            g.fillStyle = mask ? '#0c1416' : pal.drill;
+            g.fill();
+            g.strokeStyle = accent;
+            g.lineWidth = 1.2;
+            g.stroke();
+          }
+          g.beginPath();
+          g.arc(hx, hy, outerR, 0, Math.PI * 2);
+          g.fillStyle = fill;
+          g.fill();
+          g.strokeStyle = halo;
+          g.lineWidth = 4.5;
+          g.stroke();
+          g.strokeStyle = accent;
+          g.lineWidth = 2.2;
+          g.stroke();
+          g.beginPath();
+          g.moveTo(hx - outerR - tick, hy); g.lineTo(hx - outerR - 1, hy);
+          g.moveTo(hx + outerR + 1, hy); g.lineTo(hx + outerR + tick, hy);
+          g.moveTo(hx, hy - outerR - tick); g.lineTo(hx, hy - outerR - 1);
+          g.moveTo(hx, hy + outerR + 1); g.lineTo(hx, hy + outerR + tick);
+          g.strokeStyle = halo;
+          g.lineWidth = 3.5;
+          g.stroke();
+          g.strokeStyle = accent;
+          g.lineWidth = 1.6;
+          g.stroke();
+        }
       }
       g.restore();
     }
@@ -982,6 +1080,7 @@ export function createBoard2D(canvas, {
       view: useView,
       cam: useCam,
       assemble: null,
+      drills: null,
     });
     return off.toDataURL('image/png');
   }
@@ -1009,9 +1108,18 @@ export function createBoard2D(canvas, {
     draw();
   }
 
+  function setDrills(next) {
+    const groupId = String(next?.groupId || '');
+    const holes = Array.isArray(next?.holes) && next.holes.length ? next.holes : EMPTY_HOLES;
+    if (drills.groupId === groupId && drills.holes === holes) return;
+    drills = { groupId, holes };
+    draw();
+  }
+
   return {
     setData,
     setAssemble,
+    setDrills,
     paintFace,
     get fab() { return cam.fab; },
     get mask() { return cam.mask; },
