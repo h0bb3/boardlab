@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The fabrication files against the board file: every hole, slot, cutout and arc.
-// fab-holes and fab-kicad5 were compared pixel by pixel with KiCad 9.0.9's own plot in gerbv.
+// fab-holes, fab-kicad5 and fab-mask were compared pixel by pixel with KiCad 9.0.9's own plot in gerbv.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -76,7 +76,7 @@ async function exported(files) {
 }
 
 test('Excellon, Drills and the DFM check see the same holes, and the outline Gerber the same board', async () => {
-  for (const files of [...['ecc83', 'sonde_xilinx', 'pic_programmer'].map(loadDemoFiles), fixture('fab-holes'), fixture('fab-kicad5')]) {
+  for (const files of [...['ecc83', 'sonde_xilinx', 'pic_programmer'].map(loadDemoFiles), fixture('fab-holes'), fixture('fab-kicad5'), fixture('fab-mask')]) {
     const { manifest, text, drills, board } = await exported(files);
     const line = (d, long, plated, x, y) => [d.toFixed(3), long.toFixed(3), plated, x.toFixed(2), y.toFixed(2)].join(' ');
     const drilled = drills.flatMap(f => f.holes.map(h => line(h.d, h.long, f.plated, h.x, h.y))).sort();
@@ -135,7 +135,7 @@ test('copper around an unplated hole keeps its own shape on every layer', async 
   const [ring] = regions(round.text('F_Cu.gtl'));
   // Along the diagonal the rounded corner ends at 1.414 + 4 mm. The router's octagon goes further.
   assert.ok(Math.abs(reach(ring) - (Math.SQRT2 + 4)) < 0.01);
-  assert.ok(Math.abs(Math.max(...regions(round.text('F_Mask.gts'))[0].map(p => p[0])) - 25.05) < 1e-6);
+  assert.ok(Math.abs(Math.max(...regions(round.text('F_Mask.gts'))[0].map(p => p[0])) - 25) < 1e-6);
   const plated = await exported(synthetic(frame + bare('roundrect', '10 10', 3, '(roundrect_rratio 0.4) (net 1 "A")').replace('np_thru_hole', 'thru_hole')));
   for (const layer of ['F_Cu.gtl', 'B_Cu.gbl']) assert.ok(Math.abs(reach(regions(plated.text(layer))[0]) - (Math.SQRT2 + 4)) < 0.01);
   // The same for a surface-mount pad, which has no drill, and only on the mask layers it names.
@@ -152,8 +152,8 @@ test('copper around an unplated hole keeps its own shape on every layer', async 
   // KiCad gives a padstack layer its own offset, or none.
   const moved = await exported(synthetic(frame + bare('circle', '6 6', '2 (offset 1 0)', '(padstack (mode front_inner_back) (layer "B.Cu" (shape circle) (size 3 3)))')));
   assert.deepEqual(['F_Cu.gtl', 'B_Cu.gbl'].map(l => Math.max(...regions(moved.text(l))[0].map(p => p[0])).toFixed(3)), ['24.000', '21.500']);
-  const odd = await exported(synthetic(frame + bare('trapezoid', '3 3', 1, '(rect_delta 0 1)')));
-  assert.ok(odd.manifest.notes.some(n => /unplated pads have a shape that cannot be exported/.test(n)));
+  const odd = await exported(synthetic(frame + bare('hexagon', '3 3', 1)));
+  assert.ok(odd.manifest.notes.some(n => /pads have a shape that cannot be exported/.test(n)));
 });
 
 test('vias take their drill from the net class, their size from the padstack, and never a made-up span', async () => {
@@ -220,4 +220,92 @@ test('the router and its DRC see the copper of each layer and close to the real 
   const arc = await inspectText('(gr_arc (start 0 0) (mid 100 100) (end 200 0) (stroke (width 0.1) (type default)) (layer "Edge.Cuts")) (gr_line (start 200 0) (end 0 0) (stroke (width 0.1) (type default)) (layer "Edge.Cuts"))');
   const pts = arc.inspect.outline_mm.filter(p => Math.abs(p[1]) > 0.01);
   pts.slice(1).forEach((p, i) => assert.ok(100 - Math.hypot((p[0] + pts[i][0]) / 2 - 100, (p[1] + pts[i][1]) / 2) < 0.02));
+});
+
+/** How far the mask opens from X 20, Y -15 to the right, with a rounded line's own width. */
+const opens = async (body, layer = 'F_Mask.gts') => {
+  const { text, manifest } = await exported(body);
+  const sizes = Object.fromEntries([...text(layer).matchAll(/%ADD(\d+)[CRO],([\d.]+)/g)].map(m => [m[1], +m[2]]));
+  let [pen, far, fill] = [0, 0, false];
+  for (const line of text(layer).split('\n')) {
+    if (/^G3[67]\*/.test(line)) fill = line.startsWith('G36');
+    pen = sizes[/^D(\d+)\*$/.exec(line)?.[1]] ?? pen;
+    const at = /^X(-?\d+)Y-?\d+D0[123]\*$/.exec(line);
+    if (at) far = Math.max(far, at[1] / 1e6 - 20 + (fill ? 0 : pen / 2));
+  }
+  return { far: +far.toFixed(3), notes: manifest.notes.slice(4), text };
+};
+const masked = ({ version = 20241229, board = '(pad_to_mask_clearance 0.08)', foot = '', pad = '', shape = 'circle', more = '', layers = '"F.Cu" "F.Mask"', extra = '' }) => {
+  const files = synthetic(`(setup ${board}) ${frame} ${extra} (footprint "T:M" (layer "F.Cu") (at 20 15) ${foot} (pad "1" smd ${shape} (at 0 0) (size 2 2) (layers ${layers}) (net 1 "A") ${pad} ${more}))`);
+  return { ...files, boardBytes: Buffer.from(String(files.boardBytes).replace('20240108', version)) };
+};
+
+test('the solder mask margin comes from the pad, then the footprint, then the board', async () => {
+  const [foot, pad] = ['(solder_mask_margin 0.2)', '(solder_mask_margin 0.03)'];
+  const zero = '(solder_mask_margin 0)';
+  for (const [options, far] of [
+    [{}, 1.08], [{ foot }, 1.2], [{ foot, pad }, 1.03], [{ pad }, 1.03], [{ board: '' }, 1],
+    // Zero is a margin of its own in KiCad 9, and no margin in older files.
+    [{ foot, pad: zero }, 1], [{ foot: zero }, 1], [{ version: 20240108, foot, pad: zero }, 1.2], [{ version: 20171130, foot: zero, pad: zero }, 1.08],
+    [{ pad: '(solder_mask_margin -0.15)' }, 0.85], [{ pad: '(solder_mask_margin -3)' }, 0],
+    // A pad on the mask alone is the opening itself.
+    [{ layers: '"F.Mask"', pad }, 1],
+    [{ shape: 'rect' }, 1.08], [{ shape: 'roundrect', more: '(roundrect_rratio 0.25)' }, 1.08],
+    [{ shape: 'roundrect', more: '(roundrect_rratio 0.2) (chamfer_ratio 0.3) (chamfer top_left)' }, 1.08],
+    [{ shape: 'trapezoid', more: '(rect_delta 0 0.6)' }, 1.38],
+    [{ shape: 'custom', more: '(options (clearance outline) (anchor circle)) (primitives (gr_line (start 0 0) (end 3 0) (width 0.4)))' }, 3.28],
+  ]) {
+    const { far: got, notes } = await opens(masked(options));
+    assert.equal(got, far, JSON.stringify(options));
+    assert.deepEqual(notes, [], JSON.stringify(options));
+  }
+});
+
+test('cut corners and custom pads have their own copper', async () => {
+  const cut = regions((await exported(masked({ shape: 'roundrect', more: '(roundrect_rratio 0) (chamfer_ratio 0.25) (chamfer top_left)' }))).text('F_Cu.gtl'));
+  assert.deepEqual([...new Set(cut[0].map(([x, y]) => [x - 20, y + 15].map(v => +v.toFixed(3)).join()))].sort(), ['-0.5,1', '-1,-1', '-1,0.5', '1,-1', '1,1']);
+  const copper = await opens(masked({ shape: 'custom', more: '(options (anchor rect)) (primitives (gr_poly (pts (xy 0 0) (xy 3 0) (xy 3 1)) (width 0.2) (fill yes)))' }), 'F_Cu.gtl');
+  assert.equal(copper.far, 3.1);
+
+  // KiCad 9.0.9 gives the back of these padstacks no cut corner, no slant, and both lines.
+  const back = async (front, own) => {
+    const { text } = await exported(masked({ layers: '"*.Cu" "*.Mask"', shape: front[0], more: `${front[1]} (padstack (mode front_inner_back) (layer "B.Cu" ${own}))` }));
+    return text('B_Cu.gbl');
+  };
+  const corner = ([ring]) => Math.max(...ring.map(([x, y]) => (20 - x) + (y + 15)));
+  const round = await back(['roundrect', '(roundrect_rratio 0.1) (chamfer_ratio 0.45) (chamfer top_left)'], '(shape roundrect) (size 2 2) (roundrect_rratio 0.1)');
+  assert.ok(Math.abs(corner(regions(round)) - (2 - 0.2 * (2 - Math.SQRT2))) < 0.002);
+  const flat = await back(['trapezoid', '(rect_delta 0 1)'], '(shape trapezoid) (size 2 2)');
+  assert.deepEqual([...new Set(regions(flat)[0].map(p => p[0]))].sort(), [19, 21]);
+  const both = await back(['custom', '(options (anchor rect)) (primitives (gr_line (start 0 0) (end 3 0) (width 0.2)))'], '(shape custom) (size 2 2) (options (anchor rect)) (primitives (gr_line (start 0 0) (end 0 3) (width 0.2)))');
+  assert.match(both, /X23000000Y-15000000D01/);
+  assert.match(both, /X20000000Y-18000000D01/);
+  // Without a ratio of its own a rounded corner is a quarter, and any cut rectangle has it.
+  for (const shape of ['rect', 'roundrect']) {
+    const text = (await exported(masked({ shape, more: '(chamfer_ratio 0.3) (chamfer top_left)' }))).text('F_Mask.gts');
+    assert.ok(Math.abs(corner(regions(text)) - 1.4) < 0.001, shape);
+  }
+});
+
+test('mask openings the files leave out are named in the manifest', async () => {
+  const via = (more = '') => `(via (at 10 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") ${more} (net 1))`;
+  const other = /only open over pads/;
+  for (const [options, note] of [
+    [{ extra: via() }, null], [{ extra: via('(tenting front)') }, other], [{ extra: via('(tenting (front no) (back yes))') }, other],
+    [{ board: '(tenting none)', extra: via() }, other], [{ board: '(tenting none)', extra: via('(tenting front back)') }, null],
+    [{ board: '(pcbplotparams (viasonmask true))', extra: via() }, other], [{ board: '(pcbplotparams (viasonmask no))', extra: via() }, null],
+    [{ extra: '(gr_text "BARE" (at 5 5) (layer "B.Mask"))' }, other],
+    [{ extra: '(segment (start 5 5) (end 9 5) (width 0.3) (layers "F.Cu" "F.Mask") (net 1))' }, other],
+    [{ extra: '(table (column_count 1) (layer "F.Mask") (cells))' }, other],
+    [{ extra: '(image (at 5 5) (layer "F.Mask"))' }, null],
+    [{ more: ') (fp_text user "hide" (at 0 0) (layer "F.Mask")' }, other],
+    [{ more: ') (fp_text user "A" (at 0 0) (layer "F.Mask") hide' }, null],
+    [{ foot: '(private_layers "F.Mask")', more: ') (fp_line (start 0 0) (end 1 0) (width 0.1) (layer "F.Mask")' }, null],
+    [{ board: '(solder_mask_min_width 0.25)' }, /at least 0\.25 mm wide/],
+    [{ shape: 'trapezoid', more: '(rect_delta 0 0.6)', pad: '(solder_mask_margin -0.1)' }, /negative solder mask margin/],
+  ]) {
+    const { notes } = await opens(masked(options));
+    assert.equal(notes.length, note ? 1 : 0, JSON.stringify([options, notes]));
+    if (note) assert.match(notes[0], note);
+  }
 });

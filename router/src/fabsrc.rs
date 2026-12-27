@@ -42,49 +42,123 @@ pub struct PadHole {
     pub plated: bool,
 }
 
-/// The copper of a pad on one layer: a rectangle with corners of radius `r`, which also covers
-/// circles and ovals. `offset` and `turn` are as in the file, with Y down.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// One piece of a pad: the area its line encloses when `filled`, and the line itself when the
+/// round `pen` has a width.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ink {
+    pub pts: Vec<Pt>,
+    pub filled: bool,
+    pub pen: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Shape {
+    Circle,
+    Oval,
+    Rect,
+    /// Corner radius and cut as shares of the short side, and which corners are cut, clockwise
+    /// on the screen from the top right.
+    Rounded { radius: f64, cut: f64, corners: [bool; 4] },
+    /// A trapezoid or a custom pad.
+    Drawn(Vec<Ink>),
+}
+
+/// What stands in a layer for a simple pad: a size and whether it is a rectangle.
+pub struct Flash {
+    pub offset: Pt,
+    pub w: f64,
+    pub h: f64,
+    pub rect: bool,
+}
+
+/// The copper of a pad on one layer. `offset` and `turn` are as in the file, with Y down.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Land {
     w: f64,
     h: f64,
-    r: f64,
+    shape: Shape,
     offset: Pt,
     turn: f64,
 }
 
 impl Land {
-    /// The outline from the hole's centre, `grow` mm larger on every side.
-    pub fn outline(&self, grow: f64) -> Vec<Pt> {
-        let (hw, hh) = (self.w * 0.5 + grow, self.h * 0.5 + grow);
-        let r = (self.r + grow).min(hw).min(hh);
-        let path = rounded_path((-hw, -hh), (hw, hh), r);
-        let Some((start, steps)) = closed(path) else { return Vec::new() };
+    /// From the hole's centre to a point of the pad, with Y up.
+    fn place(&self, (x, y): Pt) -> Pt {
         let (s, c) = self.turn.to_radians().sin_cos();
-        let mut pts: Vec<Pt> = flatten(start, &steps, 0.0005).into_iter().map(|(x, y)| {
-            let (x, y) = (x + self.offset.0, y + self.offset.1);
-            (x * c + y * s, x * s - y * c)
-        }).collect();
-        pts.pop(); // The same as the first.
-        pts
+        let (x, y) = (x + self.offset.0, y + self.offset.1);
+        (x * c + y * s, x * s - y * c)
+    }
+
+    /// The pad `grow` mm larger on every side, as KiCad plots a mask opening: straight edges move
+    /// out and get round corners, and a rounded pad keeps the ratio of its corners.
+    pub fn ink(&self, grow: f64) -> Vec<Ink> {
+        let ring = |grow: f64, radius: f64, cut: [f64; 4]| {
+            let (hw, hh) = (self.w * 0.5 + grow, self.h * 0.5 + grow);
+            if hw <= SAME || hh <= SAME {
+                return Vec::new();
+            }
+            let Some((start, steps)) = closed(rounded_path((-hw, -hh), (hw, hh), radius.min(hw).min(hh), cut)) else { return Vec::new() };
+            let mut pts = flatten(start, &steps, 0.0005);
+            pts.pop(); // The same as the first.
+            pts
+        };
+        let short = self.w.min(self.h);
+        let plain = |radius: f64| vec![Ink { pts: ring(grow, radius, [0.0; 4]), filled: true, pen: 0.0 }];
+        let mut parts = match &self.shape {
+            Shape::Circle | Shape::Oval => plain(short * 0.5 + grow),
+            Shape::Rect => plain(grow.max(0.0)),
+            Shape::Rounded { radius, cut, corners } if *cut > 0.0 => {
+                // The corners are only cut anew when shrinking. Growing goes round it with a pen.
+                let shrink = grow.min(0.0);
+                let short = short + 2.0 * shrink;
+                let pts = ring(shrink, radius * short, corners.map(|c| if c { cut * short } else { 0.0 }));
+                vec![Ink { pts, filled: true, pen: 2.0 * grow.max(0.0) }]
+            }
+            Shape::Rounded { radius, .. } => plain(radius * (short + 2.0 * grow)),
+            Shape::Drawn(parts) => parts.iter().map(|p| Ink { pen: p.pen + 2.0 * grow.max(0.0), ..p.clone() }).collect(),
+        };
+        parts.retain(|p| !p.pts.is_empty());
+        for part in &mut parts {
+            for p in &mut part.pts {
+                *p = self.place(*p);
+            }
+        }
+        parts
+    }
+
+    /// The same as one standard aperture, when there is one.
+    pub fn flash(&self, grow: f64) -> Option<Flash> {
+        let (w, h) = (self.w + 2.0 * grow, self.h + 2.0 * grow);
+        let quarter = self.turn.rem_euclid(180.0);
+        let rect = match self.shape {
+            Shape::Circle => false,
+            Shape::Oval if quarter == 0.0 || quarter == 90.0 => false,
+            Shape::Rect if grow <= 0.0 && (quarter == 0.0 || quarter == 90.0) => true,
+            _ => return None,
+        };
+        let (w, h) = if quarter == 90.0 { (h, w) } else { (w, h) };
+        (w > SAME && h > SAME).then_some(Flash { offset: self.place((0.0, 0.0)), w, h, rect })
+    }
+
+    fn can_shrink(&self) -> bool {
+        !matches!(self.shape, Shape::Drawn(_))
     }
 }
 
-/// An unplated pad can still have copper around the hole and an opening in the solder mask.
+/// The copper around an unplated hole.
 #[derive(Debug, Clone)]
 pub struct BareLand {
     pub center: IntPoint,
     pub copper: Vec<(usize, Land)>,
-    pub front_mask: Option<Land>,
-    pub back_mask: Option<Land>,
 }
 
-/// What the router's own pad lacks: the exact copper when the corners are rounded, where the
-/// router has an octagon around it, and whether the solder mask opens on this side.
+/// An opening in the solder mask over a pad, `grow` mm larger than the pad on every side.
 #[derive(Debug, Clone)]
-pub struct PadLayer {
-    pub land: Option<Land>,
-    pub open: bool,
+pub struct Opening {
+    pub center: IntPoint,
+    pub land: Land,
+    pub grow: f64,
+    pub front: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -103,12 +177,20 @@ pub struct FabSource {
     pub holes: Vec<PadHole>,
     pub bare: Vec<BareLand>,
     pub vias: Vec<FileVia>,
-    /// The plated and surface-mount pads at a point and layer, in file order.
-    pub pads: HashMap<(i32, i32, usize), VecDeque<PadLayer>>,
+    /// The plated and surface-mount pads at a point and layer, in file order. Only a pad the
+    /// router simplifies, such as one with rounded corners, has its copper here.
+    pub pads: HashMap<(i32, i32, usize), VecDeque<Option<Land>>>,
+    pub openings: Vec<Opening>,
     /// Something on Edge.Cuts, such as text, that is not a drawing this can read.
     pub unread_edges: bool,
-    /// An unplated pad whose copper has a shape this cannot read.
+    /// A pad with a shape this cannot read.
     pub unread_land: bool,
+    /// A pad drawn freely, whose mask opening should be smaller than its copper.
+    pub unshrunk_mask: bool,
+    /// Something other than a pad that opens the solder mask.
+    pub other_openings: bool,
+    /// The board's narrowest web of solder mask, or 0.
+    pub mask_web: f64,
     /// Counterbores, countersinks and backdrills, which these files cannot describe.
     pub machining: bool,
 }
@@ -182,23 +264,27 @@ fn rect_path(node: &Sexp) -> Option<Vec<Step>> {
     let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
     // KiCad 10 can round the corners.
     let r = number(node, "radius").unwrap_or(0.0).min((x1 - x0) * 0.5).min((y1 - y0) * 0.5);
-    Some(rounded_path((x0, y0), (x1, y1), r))
+    Some(rounded_path((x0, y0), (x1, y1), r, [0.0; 4]))
 }
 
-fn rounded_path((x0, y0): Pt, (x1, y1): Pt, r: f64) -> Vec<Step> {
-    if r <= SAME {
+/// `cut` is how much of each corner is cut off straight instead, clockwise on the screen from the top right.
+fn rounded_path((x0, y0): Pt, (x1, y1): Pt, r: f64, cut: [f64; 4]) -> Vec<Step> {
+    if r <= SAME && cut == [0.0; 4] {
         return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(Step::Line).to_vec();
     }
-    let k = r * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
     let mut path = Vec::new();
-    for (from, mid, to) in [
-        ((x1 - r, y0), (x1 - k, y0 + k), (x1, y0 + r)),
-        ((x1, y1 - r), (x1 - k, y1 - k), (x1 - r, y1)),
-        ((x0 + r, y1), (x0 + k, y1 - k), (x0, y1 - r)),
-        ((x0, y0 + r), (x0 + k, y0 + k), (x0 + r, y0)),
-    ] {
+    for ((x, y, sx, sy), cut) in [(x1, y0, -1.0, 1.0), (x1, y1, -1.0, -1.0), (x0, y1, 1.0, -1.0), (x0, y0, 1.0, 1.0)].into_iter().zip(cut) {
+        let d = if cut > 0.0 { cut } else { r };
+        let k = d * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
+        let (along, down) = ((x + sx * d, y), (x, y + sy * d));
+        // Every other corner is entered from its vertical side.
+        let (from, to) = if sx * sy < 0.0 { (along, down) } else { (down, along) };
         follow(&mut path, Step::Line(from));
-        path.push(Step::Arc(mid, to));
+        if cut > 0.0 || d <= SAME {
+            follow(&mut path, Step::Line(to));
+        } else {
+            path.push(Step::Arc((x + sx * k, y + sy * k), to));
+        }
     }
     path
 }
@@ -339,7 +425,13 @@ fn add_edge(node: &Sexp, frame: Option<(f64, f64, f64)>, out: &mut FabSource) {
     });
 }
 
-fn add_pad(pad: &Sexp, frame: (f64, f64, f64), names: &HashMap<&str, usize>, out: &mut FabSource) {
+/// A solder mask margin of a pad or footprint. Before KiCad 9 a zero meant the same as none.
+fn own_margin(node: &Sexp, zero_is_none: bool) -> Option<f64> {
+    number(node, "solder_mask_margin").filter(|m| !zero_is_none || *m != 0.0)
+}
+
+/// `margin` is the solder mask margin that the pad has unless it names its own.
+fn add_pad(pad: &Sexp, frame: (f64, f64, f64), names: &HashMap<&str, usize>, margin: f64, old: bool, out: &mut FabSource) {
     let Some([_, _, kind, shape, ..]) = pad.as_list() else { return };
     // A pad's saved angle is its total angle on the board, counter-clockwise.
     let (lx, ly, turn) = extract_at(pad).unwrap_or((0.0, 0.0, 0.0));
@@ -355,15 +447,25 @@ fn add_pad(pad: &Sexp, frame: (f64, f64, f64), names: &HashMap<&str, usize>, out
     }).collect();
     copper.sort_unstable();
     copper.dedup();
+    let land = |layer: usize| read_land(pad, shape.as_atom()?, own_layer(pad, layer, last, names), turn);
     if plated {
         for &l in &copper {
-            let own = own_layer(pad, l, last, names);
-            let kind = own.and_then(|o| o.find_first("shape")?.as_list()?.get(1)?.as_atom()).or(shape.as_atom());
-            let land = if kind == Some("roundrect") { read_land(pad, "roundrect", own, turn) } else { None };
-            let side = if l == 0 { "F.Mask" } else { "B.Mask" };
-            let open = on.iter().any(|m| *m == "*.Mask" || *m == side);
-            out.pads.entry((center.x, center.y, l)).or_default().push_back(PadLayer { land, open });
+            let simplified = |land: &Land| matches!(land.shape, Shape::Rounded { .. } | Shape::Drawn(_));
+            out.pads.entry((center.x, center.y, l)).or_default().push_back(land(l).filter(simplified));
         }
+    }
+    for (side, layer) in [("F.Mask", 0), ("B.Mask", last)] {
+        if !on.iter().any(|l| *l == "*.Mask" || *l == side) {
+            continue;
+        }
+        let Some(land) = land(layer) else {
+            out.unread_land = true;
+            continue;
+        };
+        // A pad on the mask alone is the opening itself.
+        let grow = if copper.is_empty() { 0.0 } else { own_margin(pad, old).unwrap_or(margin) };
+        out.unshrunk_mask |= grow < 0.0 && !land.can_shrink();
+        out.openings.push(Opening { center, land, grow, front: side == "F.Mask" });
     }
     let Some(drill) = pad.find_first("drill").and_then(|d| d.as_list()) else { return };
     let sizes: Vec<f64> = drill.iter().skip(1).filter_map(|v| v.as_f64()).filter(|v| *v > 0.0).collect();
@@ -378,19 +480,24 @@ fn add_pad(pad: &Sexp, frame: (f64, f64, f64), names: &HashMap<&str, usize>, out
     if plated {
         return;
     }
-    let mut land = |layer: usize| {
-        let read = read_land(pad, shape.as_atom()?, own_layer(pad, layer, last, names), turn);
-        out.unread_land |= read.is_none();
-        read
-    };
     // Drilled away completely, as in KiCad's own plots.
     let gone = |l: &Land| {
-        l.offset == (0.0, 0.0) && (l.w - w).abs() < 1e-4 && (l.h - h).abs() < 1e-4 && l.r >= w.min(h) * 0.5 - 1e-4
+        l.offset == (0.0, 0.0) && (l.w - w).abs() < 1e-4 && (l.h - h).abs() < 1e-4
+            && match l.shape {
+                Shape::Circle | Shape::Oval => true,
+                Shape::Rounded { radius, cut, .. } => cut == 0.0 && radius >= 0.5 - 1e-4,
+                _ => false,
+            }
     };
-    let copper = copper.into_iter().filter_map(|l| Some((l, land(l)?))).filter(|(_, l)| !gone(l)).collect();
-    let front_mask = if on.iter().any(|l| matches!(*l, "*.Mask" | "F.Mask")) { land(0) } else { None };
-    let back_mask = if on.iter().any(|l| matches!(*l, "*.Mask" | "B.Mask")) { land(last) } else { None };
-    out.bare.push(BareLand { center, copper, front_mask, back_mask });
+    let mut bare = Vec::new();
+    for l in copper {
+        match land(l) {
+            Some(land) if gone(&land) => {}
+            Some(land) => bare.push((l, land)),
+            None => out.unread_land = true,
+        }
+    }
+    out.bare.push(BareLand { center, copper: bare });
 }
 
 /// The part of a KiCad 9 padstack that differs from the pad or via itself on this layer.
@@ -408,22 +515,106 @@ where
 
 fn read_land(pad: &Sexp, shape: &str, own: Option<&Sexp>, turn: f64) -> Option<Land> {
     let pick = |key: &str| own.and_then(|o| o.find_first(key)).or_else(|| pad.find_first(key));
-    let shape = own.and_then(|o| o.find_first("shape")?.as_list()?.get(1)?.as_atom()).unwrap_or(shape);
+    let share = |key: &str, default: f64| {
+        pick(key).and_then(|n| n.as_list()?.get(1)?.as_f64()).unwrap_or(default).clamp(0.0, 0.5)
+    };
+    let cut_here = |n: &Sexp| {
+        number(n, "chamfer_ratio").is_some_and(|r| r > 0.0) || n.find_first("chamfer").and_then(|c| c.as_list()).is_some_and(|c| c.len() > 1)
+    };
+    // A padstack layer that names a shape starts without cut corners.
+    let own_shape = own.and_then(|o| o.find_first("shape")?.as_list()?.get(1)?.as_atom());
+    let chamfered = own.is_some_and(cut_here) || own_shape.is_none() && cut_here(pad);
+    let shape = if chamfered { "roundrect" } else { own_shape.unwrap_or(shape) };
     let (w, h) = own.and_then(|o| extract_xy(o, "size")).or_else(|| extract_xy(pad, "size"))?;
-    let short = w.min(h);
-    let r = match shape {
-        "circle" | "oval" => short * 0.5,
-        "rect" if pick("rect_delta").is_none() => 0.0,
-        "roundrect" if pick("chamfer").is_none() => {
-            short * pick("roundrect_rratio")?.as_list()?.get(1)?.as_f64()?.clamp(0.0, 0.5)
+    let h = if shape == "circle" { w } else { h };
+    let shape = match shape {
+        "circle" => Shape::Circle,
+        "oval" => Shape::Oval,
+        "rect" => Shape::Rect,
+        "roundrect" => {
+            let named = pick("chamfer").and_then(|c| c.as_list()).unwrap_or(&[]);
+            let corners = ["top_right", "bottom_right", "bottom_left", "top_left"]
+                .map(|c| named.iter().any(|n| n.as_atom() == Some(c)));
+            let cut = if chamfered { share("chamfer_ratio", 0.2) } else { 0.0 };
+            Shape::Rounded { radius: share("roundrect_rratio", 0.25), cut, corners }
+        }
+        "trapezoid" => {
+            // A padstack layer has its own, or none.
+            let (dx, dy) = extract_xy(own.unwrap_or(pad), "rect_delta").unwrap_or((0.0, 0.0));
+            let (x, y, dx, dy) = (w * 0.5, h * 0.5, dx * 0.5, dy * 0.5);
+            let pts = vec![(-x - dy, y + dx), (x + dy, y - dx), (x - dy, -y + dx), (-x + dy, -y - dx)];
+            Shape::Drawn(vec![Ink { pts, filled: true, pen: 0.0 }])
+        }
+        "custom" => {
+            let anchor = pick("options").and_then(|o| o.find_first("anchor")?.as_list()?.get(1)?.as_atom());
+            let shape = if anchor == Some("rect") { Shape::Rect } else { Shape::Circle };
+            let h = if anchor == Some("rect") { h } else { w };
+            let mut parts = Land { w, h, shape, offset: (0.0, 0.0), turn: 0.0 }.ink(0.0);
+            // That turned Y up, and the drawing has it down.
+            parts.iter_mut().flat_map(|p| &mut p.pts).for_each(|p| p.1 = -p.1);
+            // KiCad adds the drawing of a padstack layer to the pad's.
+            let drawn = [Some(pad), own].into_iter().flatten().filter_map(|n| n.find_first("primitives")?.as_list());
+            for node in drawn.flat_map(|p| &p[1..]) {
+                // Only guides for KiCad's own drawing.
+                if !matches!(node.head(), Some("gr_bbox" | "gr_vector")) {
+                    parts.push(primitive(node)?);
+                }
+            }
+            Shape::Drawn(parts)
         }
         _ => return None,
     };
-    let h = if shape == "circle" { w } else { h };
-    let r = if shape == "circle" { w * 0.5 } else { r };
     // A padstack layer has its own offset, or none.
     let offset = own.or_else(|| pad.find_first("drill")).and_then(|n| extract_xy(n, "offset")).unwrap_or((0.0, 0.0));
-    (w > 0.0 && h > 0.0).then_some(Land { w, h, r, offset, turn })
+    let sized = w > 0.0 && h > 0.0;
+    (sized || matches!(shape, Shape::Drawn(_))).then_some(Land { w, h, shape, offset, turn })
+}
+
+/// A drawing in a custom pad. Without `fill`, KiCad fills polygons and closed drawings without a line.
+fn primitive(node: &Sexp) -> Option<Ink> {
+    let width = node.find_first("stroke").and_then(|s| number(s, "width")).or_else(|| number(node, "width")).unwrap_or(0.0);
+    let filled = match (node.head()?, node.find_first("fill").and_then(|f| f.as_list()?.get(1)?.as_atom())) {
+        ("gr_poly" | "gr_rect" | "gr_circle", Some(fill)) => !matches!(fill, "no" | "none"),
+        ("gr_poly", None) => true,
+        ("gr_rect" | "gr_circle", None) => width <= 0.0,
+        _ => false,
+    };
+    let (start, steps) = drawing_path(node)?;
+    let pen = if width > 0.0 { width } else if filled { 0.0 } else { 0.1 };
+    Some(Ink { pts: flatten(start, &steps, 0.0005), filled, pen })
+}
+
+/// Whether KiCad covers a via with solder mask on this side, when this says so: a list of the
+/// covered sides, or an answer for each side.
+fn tented(node: &Sexp, side: &str) -> Option<bool> {
+    let list = node.find_first("tenting")?;
+    match list.find_first(side) {
+        Some(own) => match own.as_list()?.get(1)?.as_atom()? {
+            "yes" => Some(true),
+            "no" => Some(false),
+            _ => None,
+        },
+        None if list.as_list()?.iter().skip(1).any(|n| n.as_list().is_some()) => None,
+        None => Some(list.as_list()?.iter().skip(1).any(|n| n.as_atom() == Some(side))),
+    }
+}
+
+/// Anything drawn on, or also on, a solder mask layer. A rule area draws nothing, and neither do
+/// the `private` layers of a footprint.
+fn on_mask(node: &Sexp, private: &[Sexp]) -> bool {
+    let is_private = |n: &Sexp| private.iter().any(|p| p.as_atom() == n.as_atom());
+    node.find_first("keepout").is_none() && ["layer", "layers"].iter().filter_map(|k| node.find_first(k)?.as_list())
+        .any(|l| l.iter().skip(1).any(|n| matches!(n.as_atom(), Some("F.Mask" | "B.Mask" | "*.Mask" | "F&B.Mask")) && !is_private(n)))
+}
+
+/// A text KiCad keeps in the file but does not plot.
+fn hidden(node: &Sexp) -> bool {
+    let says = |n: &Sexp, skip: usize| {
+        n.as_list().unwrap_or(&[]).iter().skip(skip).any(|a| a.as_atom() == Some("hide"))
+            || n.find_first("hide").and_then(|h| h.as_list()?.get(1)?.as_atom()) == Some("yes")
+    };
+    // The kind and the text itself come first.
+    says(node, 3) || node.find_first("effects").is_some_and(|e| says(e, 1))
 }
 
 fn machined(node: &Sexp) -> bool {
@@ -465,17 +656,30 @@ pub fn read(path: &Path, layers: &[&str]) -> Result<FabSource, String> {
     let mut out = FabSource::default();
     let classes = class_drills(pcb);
     let last = layers.len().saturating_sub(1);
+    let setup = pcb.find_first("setup");
+    let old = number(pcb, "version").is_some_and(|v| v <= 20_240_201.0);
+    let margin = setup.and_then(|s| number(s, "pad_to_mask_clearance")).unwrap_or(0.0);
+    out.mask_web = setup.and_then(|s| number(s, "solder_mask_min_width")).unwrap_or(0.0);
+    // KiCad 8 and older had one answer for the whole board, among the plot settings.
+    let open_vias = setup.and_then(|s| s.find_first("pcbplotparams")?.find_first("viasonmask")?.as_list()?.get(1)?.as_atom())
+        .is_some_and(|v| matches!(v, "yes" | "true"));
+    let covered = ["front", "back"].map(|side| setup.and_then(|s| tented(s, side)).unwrap_or(!open_vias));
     for node in pcb.as_list().unwrap_or(&[]).iter().skip(1) {
         match node.head().unwrap_or("") {
             "footprint" | "module" => {
                 let frame = extract_at(node).unwrap_or((0.0, 0.0, 0.0));
+                let margin = own_margin(node, old).unwrap_or(margin);
+                let private = node.find_first("private_layers").and_then(|l| l.as_list()).unwrap_or(&[]);
                 for part in node.as_list().unwrap_or(&[]).iter().skip(1) {
                     match part.head().unwrap_or("") {
                         "pad" => {
                             out.machining |= machined(part);
-                            add_pad(part, frame, &names, &mut out);
+                            add_pad(part, frame, &names, margin, old, &mut out);
                         }
-                        head if head.starts_with("fp_") || matches!(head, "dimension" | "property") => add_edge(part, Some(frame), &mut out),
+                        head if head.starts_with("fp_") || matches!(head, "dimension" | "property" | "zone" | "table" | "barcode") => {
+                            out.other_openings |= on_mask(part, private) && !hidden(part);
+                            add_edge(part, Some(frame), &mut out);
+                        }
                         _ => {}
                     }
                 }
@@ -499,6 +703,8 @@ pub fn read(path: &Path, layers: &[&str]) -> Result<FabSource, String> {
                 let net = node.find_first("net").and_then(|n| n.as_list()?.get(1)?.as_atom()).unwrap_or("");
                 let class = classes.get(net).or_else(|| classes.get("")).and_then(|c| if micro { c.1 } else { c.0 });
                 out.machining |= machined(node);
+                out.other_openings |= [("front", from_layer == 0, covered[0]), ("back", to_layer == last, covered[1])].into_iter()
+                    .any(|(side, reaches, board)| reaches && !tented(node, side).unwrap_or(board));
                 out.vias.push(FileVia {
                     center: fp_local_to_board(0.0, 0.0, 0.0, x, y),
                     drill: number(node, "drill").or(class).filter(|d| *d > 0.0),
@@ -507,7 +713,10 @@ pub fn read(path: &Path, layers: &[&str]) -> Result<FabSource, String> {
                     sizes: (0..=last).map(|l| number(own_layer(node, l, last, &names)?, "size").filter(|d| *d > 0.0)).collect(),
                 });
             }
-            head if head.starts_with("gr_") || matches!(head, "dimension" | "target") => add_edge(node, None, &mut out),
+            head if head.starts_with("gr_") || matches!(head, "dimension" | "target" | "segment" | "arc" | "zone" | "table" | "barcode") => {
+                out.other_openings |= on_mask(node, &[]);
+                add_edge(node, None, &mut out);
+            }
             _ => {}
         }
     }
@@ -563,10 +772,11 @@ mod tests {
             (padstack (mode front_inner_back) (layer \"Inner\" (shape rect) (size 4 4)) (layer \"B.Cu\" (shape circle) (size 3 3))))").unwrap();
         let names = HashMap::from([("F.Cu", 0), ("In1.Cu", 1), ("B.Cu", 2)]);
         let land = |l| read_land(&nodes[0], "roundrect", own_layer(&nodes[0], l, 2, &names), 90.0).unwrap();
-        assert_eq!((land(0).w, land(0).r, land(1).w, land(1).r, land(2).w, land(2).r), (10.0, 1.5, 4.0, 0.0, 3.0, 1.5));
+        assert_eq!((land(0).w, land(1).w, land(2).w), (10.0, 4.0, 3.0));
+        assert_eq!([land(1).shape, land(2).shape], [Shape::Rect, Shape::Circle]);
         // Turned a quarter: the offset along +X now points up. Other layers do not inherit it.
-        near(land(1).outline(0.0).iter().fold((0.0, 0.0), |s, p| (s.0 + p.0 / 4.0, s.1 + p.1 / 4.0)), (0.0, 0.0));
-        let top = land(0).outline(0.05);
+        near(land(1).ink(0.0)[0].pts.iter().fold((0.0, 0.0), |s, p| (s.0 + p.0 / 4.0, s.1 + p.1 / 4.0)), (0.0, 0.0));
+        let top = land(0).ink(0.05).remove(0).pts;
         assert!((top.iter().map(|p| p.1).fold(0.0, f64::max) - 6.05).abs() < 1e-9);
         let corner = (3.0_f64, 6.0_f64);
         assert!(top.iter().all(|p| (p.0 - corner.0).hypot(p.1 - corner.1) > 0.5));

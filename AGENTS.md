@@ -418,15 +418,33 @@ non-obvious facts here in the same commit as the work.
   `Land` is exact, per padstack layer. KiCad 5 leaves out a via drill that equals
   the net class's, with `uvia_drill` for micro vias. A via between layers the
   board lacks stops the export. Backdrills, countersinks and unreadable shapes
-  give a manifest note. Plated pads with rounded corners
-  use it too. Chamfered and custom ones still come from the router's shapes. The
+  give a manifest note. Plated pads with rounded or cut corners, trapezoids and
+  custom pads use it too, in copper and mask. A custom pad is drawn piece by
+  piece, since overlapping Gerber objects merge by themselves. The
   router reads padstack sizes per layer
   and follows Edge.Cuts curves within 0.01 mm (`ROUTER_ERROR` in `hidden.js`). Compared on 2026-12-27 with KiCad 9.0.9's own plot, rasterised by gerbv at
   20 µm: drill files are identical on Zigbee, ECC83, Sonde Xilinx, PIC Programmer
   and both fixtures, as are the outlines apart from subpixel differences on
-  curves. Known differences are pours (not filled) and the solder mask, which
-  always gets 0.05 mm of expansion whatever the board file says. gerbv refuses
+  curves. The known differences are pours (not filled) and pads
+  with `remove_unused_layers`, which keep their land on every layer. gerbv refuses
   `-O` and `-W` with many decimals and takes minutes on filled pours.
+  It also draws KiCad's macro apertures wrongly for custom pads, so plot with
+  `--disable-aperture-macros`.
+- **Solder mask openings (`Opening` in `router/src/fabsrc.rs`)** come from the
+  board file alone. The margin is the pad's own, else the footprint's, else
+  `pad_to_mask_clearance`, else 0. A margin of 0 on a pad or footprint counts in
+  KiCad 9 files, but means “not set” in files up to version 20240201. A pad on
+  the mask alone gets no margin. As in KiCad's plot, a rectangle gets round
+  corners when it grows, while a rounded one keeps its corner ratio. Growing any
+  other shape is the same fill with a round pen of twice the margin along its
+  edge. Shrinking a custom or trapezoid pad needs polygon offsetting, which the
+  router lacks, so its opening stays as large as the copper and the manifest says
+  so. A padstack layer that names its shape starts without cut corners and slant,
+  but adds its drawing to the pad's own. The manifest also names what the mask
+  files leave out: untented vias, other objects on the mask layers, and joining
+  across webs narrower than `solder_mask_min_width`. Compared on 2026-12-27 with KiCad 9.0.9 as above, the
+  mask matches on the four boards and all three fixtures. `fab-mask` has every
+  pad shape at each level, and differs by at most 6 µm, on curves.
 - **PCB ruler** measures in board mm with positive Y up. Compare all visible
   pad and via centres within 12 CSS pixels together. The normal hit test
   prioritises DRC and vias, so it can choose a more distant point. Keep taps

@@ -163,6 +163,9 @@ and RS-274X Gerber + Excellon drill export.
   arcs. Plated holes (`-PTH.drl`) and unplated holes (`-NPTH.drl`) have separate
   Excellon files, with slots as `G85`. Blind and buried vias get one file for
   each layer span.
+  The solder mask opens over each pad by the KiCad margin of
+  the pad, its footprint or the board. The manifest notes any opening the files
+  leave out, such as untented vias.
 - **Pick & place** — Choose **Export → Download CPL CSV** for a
   [JLCPCB placement list](https://jlcpcb.com/help/article/pick-place-file-for-pcb-assembly)
   from the approved KiCad board. It includes surface-mount and through-hole

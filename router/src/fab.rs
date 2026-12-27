@@ -233,49 +233,34 @@ fn emit_pad_shape(
     board: &Board,
     center: IntPoint,
     shape: &PadShape,
-    expand_mm: f64,
 ) {
     let (cx0, cy0) = pt_mm(board, center);
     match shape {
         PadShape::Circle { cx, cy, radius } => {
             let x = cx0 + to_mm(board, *cx as f64);
             let y = cy0 + to_mm(board, *cy as f64);
-            let d = to_mm(board, (*radius * 2) as f64) + 2.0 * expand_mm;
+            let d = to_mm(board, (*radius * 2) as f64);
             g.flash_circle(x, y, d);
         }
         PadShape::Rect { lx, ly, rx, uy } => {
             let mx = cx0 + to_mm(board, ((*lx + *rx) as f64) * 0.5);
             let my = cy0 + to_mm(board, ((*ly + *uy) as f64) * 0.5);
-            let w = to_mm(board, (*rx - *lx).abs() as f64) + 2.0 * expand_mm;
-            let h = to_mm(board, (*uy - *ly).abs() as f64) + 2.0 * expand_mm;
+            let w = to_mm(board, (*rx - *lx).abs() as f64);
+            let h = to_mm(board, (*uy - *ly).abs() as f64);
             g.flash_rect(mx, my, w, h);
         }
         PadShape::Oval { lx, ly, rx, uy, .. } => {
             let mx = cx0 + to_mm(board, ((*lx + *rx) as f64) * 0.5);
             let my = cy0 + to_mm(board, ((*ly + *uy) as f64) * 0.5);
-            let w = to_mm(board, (*rx - *lx).abs() as f64) + 2.0 * expand_mm;
-            let h = to_mm(board, (*uy - *ly).abs() as f64) + 2.0 * expand_mm;
+            let w = to_mm(board, (*rx - *lx).abs() as f64);
+            let h = to_mm(board, (*uy - *ly).abs() as f64);
             g.flash_obround(mx, my, w, h);
         }
         PadShape::Polygon { pts } => {
-            let mut world: Vec<(f64, f64)> = pts
+            let world: Vec<(f64, f64)> = pts
                 .iter()
                 .map(|p| (cx0 + to_mm(board, p.x as f64), cy0 + to_mm(board, p.y as f64)))
                 .collect();
-            if expand_mm > 0.0 && world.len() >= 3 {
-                let n = world.len() as f64;
-                let mx = world.iter().map(|p| p.0).sum::<f64>() / n;
-                let my = world.iter().map(|p| p.1).sum::<f64>() / n;
-                for p in &mut world {
-                    let dx = p.0 - mx;
-                    let dy = p.1 - my;
-                    let d = dx.hypot(dy);
-                    if d > 1e-6 {
-                        p.0 += (dx / d) * expand_mm;
-                        p.1 += (dy / d) * expand_mm;
-                    }
-                }
-            }
             g.fill_polygon(&world);
         }
         PadShape::Path { width, pts } => {
@@ -283,14 +268,32 @@ fn emit_pad_shape(
                 .iter()
                 .map(|p| (cx0 + to_mm(board, p.x as f64), cy0 + to_mm(board, p.y as f64)))
                 .collect();
-            let w = to_mm(board, *width as f64) + 2.0 * expand_mm;
+            let w = to_mm(board, *width as f64);
             g.draw_polyline(&world, w);
         }
     }
 }
 
-fn fill_land(gl: &mut GerberLayer, (x, y): Pt, land: &Land, grow: f64) {
-    gl.fill_polygon(&land.outline(grow).iter().map(|p| (x + p.0, y + p.1)).collect::<Vec<_>>());
+fn draw_land(gl: &mut GerberLayer, (x, y): Pt, land: &Land, grow: f64) {
+    for ink in land.ink(grow) {
+        let mut pts: Vec<Pt> = ink.pts.iter().map(|p| (x + p.0, y + p.1)).collect();
+        if ink.filled {
+            gl.fill_polygon(&pts);
+            pts.push(pts[0]);
+        }
+        if ink.pen > 0.0 {
+            gl.draw_polyline(&pts, ink.pen);
+        }
+    }
+}
+
+fn open_mask(gl: &mut GerberLayer, (x, y): Pt, land: &Land, grow: f64) {
+    match land.flash(grow) {
+        Some(f) if f.rect => gl.flash_rect(x + f.offset.0, y + f.offset.1, f.w, f.h),
+        Some(f) if f.w == f.h => gl.flash_circle(x + f.offset.0, y + f.offset.1, f.w),
+        Some(f) => gl.flash_obround(x + f.offset.0, y + f.offset.1, f.w, f.h),
+        None => draw_land(gl, (x, y), land, grow),
+    }
 }
 
 /// The holes that go in one drill file: plated ones by the layers they join, and unplated ones.
@@ -374,7 +377,6 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
         GerberLayer::new(format!("{stem}-Edge_Cuts.gm1"), "Profile,NP".to_string());
 
     let mut drills = Drills::default();
-    let mask_expansion_mm = 0.05;
     let whole = (0, layer_count - 1);
     let mut guessed_drill = false;
     let mut file_pads = source.map(|s| s.pads.clone()).unwrap_or_default();
@@ -399,20 +401,16 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
                 for (l, sh) in shapes.iter().enumerate() {
                     if let Some(pad) = sh {
                         let own = file_pads.get_mut(&(center.x, center.y, l)).and_then(|v| v.pop_front());
-                        let open = own.as_ref().is_none_or(|p| p.open);
-                        let land = own.and_then(|p| p.land);
-                        let draw = |gl: &mut GerberLayer, grow: f64| match &land {
-                            Some(land) => fill_land(gl, pt_mm(board, *center), land, grow),
-                            None => emit_pad_shape(gl, board, *center, pad, grow),
-                        };
                         if let Some(gl) = copper_layers.get_mut(l) {
-                            draw(gl, 0.0);
+                            match own.flatten() {
+                                Some(land) => draw_land(gl, pt_mm(board, *center), &land, 0.0),
+                                None => emit_pad_shape(gl, board, *center, pad),
+                            }
                         }
-                        if l == 0 && open {
-                            draw(&mut f_mask, mask_expansion_mm);
-                        }
-                        if l + 1 == layer_count && open {
-                            draw(&mut b_mask, mask_expansion_mm);
+                        // Only a KiCad file says how much the solder mask opens.
+                        let sides = [(l == 0, &mut f_mask), (l + 1 == layer_count, &mut b_mask)];
+                        for (_, mask) in sides.into_iter().filter(|(here, _)| *here && source.is_none()) {
+                            emit_pad_shape(mask, board, *center, pad);
                         }
                     }
                 }
@@ -473,14 +471,12 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
             let at = pt_mm(board, land.center);
             for (l, shape) in &land.copper {
                 if let Some(gl) = copper_layers.get_mut(*l) {
-                    fill_land(gl, at, shape, 0.0);
+                    draw_land(gl, at, shape, 0.0);
                 }
             }
-            for (open, mask) in [(&land.front_mask, &mut f_mask), (&land.back_mask, &mut b_mask)] {
-                if let Some(shape) = open {
-                    fill_land(mask, at, shape, mask_expansion_mm);
-                }
-            }
+        }
+        for o in &src.openings {
+            open_mask(if o.front { &mut f_mask } else { &mut b_mask }, pt_mm(board, o.center), &o.land, o.grow);
         }
         for stroke in &src.edges {
             edge_cuts.draw_stroke(stroke);
@@ -593,7 +589,18 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
         notes.push("Some vias have no drill size in the board file. They use BoardLab's default, so check the drill files against KiCad.");
     }
     if source.is_some_and(|s| s.unread_land) {
-        notes.push("The copper and mask opening of some unplated pads have a shape that cannot be exported and are missing. Check them in KiCad.");
+        notes.push("Some pads have a shape that cannot be exported exactly. Their copper or mask opening can be missing or simplified. Check them in KiCad.");
+    }
+    if source.is_some_and(|s| s.unshrunk_mask) {
+        notes.push("Some custom or trapezoid pads have a negative solder mask margin, which cannot be exported. Their mask openings are as large as the copper. Export the solder mask from KiCad.");
+    }
+    if source.is_some_and(|s| s.other_openings) {
+        notes.push("The solder mask files only open over pads. This board also opens the mask over vias, or with tracks, zones, text or drawings on a mask layer, and those openings are missing. Export the solder mask from KiCad.");
+    }
+    let web = source.map_or(0.0, |s| s.mask_web);
+    let web_note = format!("The board asks for solder mask at least {} mm wide between openings. KiCad joins openings that are closer, but these files keep them apart.", fmt_f64(web));
+    if web > 0.0 {
+        notes.push(&web_note);
     }
     if source.is_some_and(|s| s.machining) {
         notes.push("The board has backdrills, counterbores or countersinks, which these files leave out. Export the fabrication files from KiCad.");
