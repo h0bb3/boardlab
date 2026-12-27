@@ -425,12 +425,34 @@ non-obvious facts here in the same commit as the work.
   and follows Edge.Cuts curves within 0.01 mm (`ROUTER_ERROR` in `hidden.js`). Compared on 2026-12-27 with KiCad 9.0.9's own plot, rasterised by gerbv at
   20 µm: drill files are identical on Zigbee, ECC83, Sonde Xilinx, PIC Programmer
   and both fixtures, as are the outlines apart from subpixel differences on
-  curves. The known differences are pours (not filled), and text and drawings on
-  copper layers, which are left out without a manifest note. Curved tracks
+  curves. The known difference is pours, which are not filled. Curved tracks
   come from the file (`arcs`), since the router's are made of straight pieces.
   gerbv refuses `-O` and `-W` with many decimals and takes minutes on filled pours.
   It also draws KiCad's macro apertures wrongly for custom pads, so plot with
   `--disable-aperture-macros`.
+- **Text and drawings on copper (`drawn.rs`, `text.rs` in `router/src`)** follow the
+  code of KiCad 9.0.9 and come from the board file alone. `newstroke.txt` is KiCad's
+  stroke font up to U+25FF. Its CJK glyphs would add 2 MB, so such texts are left
+  out. TrueType text uses the outlines KiCad saved in `render_cache`, only when
+  their text and angle still match. KiCad's plot ignores `line_spacing` except in
+  a knockout, and a broken line loses its fill. A knockout uses the pen in the
+  file to place its letters, before the limit of a quarter of the size.
+  Knockouts come first in each copper layer, since `%LPC` also clears what was
+  drawn before. Of two that meet, the later one is therefore left out. Everything
+  left out goes through `unread` to a manifest note: dimensions, tables, barcodes,
+  broken lines along curves, text that needs the date, file name or net names, and
+  what exceeds `LONGEST`, `MOST` or ±5 m. Words such as `unlocked` and `knockout`
+  can also be a text or a layer's own name, so check their position in the list.
+  KiCad's own layer names win over a user's alias, which can even be `B.Cu`.
+  Text variables come from the project beside the input, also after routing.
+  `parse_kicad` reads whole characters after an escape. The router's own `parse`
+  still reads bytes, since that decides the size of its keepouts around texts.
+  A whole circle is two half arcs, since gerbv can draw a single one as a dot.
+  DRC, `hidden.js` and manual edits do not measure these objects, and the manifest
+  says so. `fab-text-kicad.json` holds the extents from KiCad's own plot. Compared
+  on 2026-12-27 with KiCad 9.0.9 as above: `fab-text`, PIC Programmer and Sonde
+  Xilinx (without pours) and random boards in file versions 2021, 2022 and 2024
+  differ by single pixels on edges, apart from a knockout with only blanks.
 - **Unused layers (`router/src/unused.rs`)** follow `FlashLayer` in KiCad 9.
   Only a `thru_hole` pad or a via can lose its land, never its mask opening.
   `keep_end_layers` keeps the outermost layers of the hole, for a blind via its

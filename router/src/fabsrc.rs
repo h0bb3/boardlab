@@ -13,10 +13,11 @@ use std::path::Path;
 use crate::board::{Board, ItemKind};
 use crate::fab::via_drill;
 use crate::geom::IntPoint;
+use crate::drawn::{Book, Drawn, Owner};
 use crate::kicad::{
-    extract_at, extract_layer_atom, extract_stroke_width, extract_xy, fp_local_to_board,
+    extract_at, extract_layer_atom, extract_stroke_width, extract_xy, fp_local_to_board, project_variables,
 };
-use crate::sexp::{parse, Sexp};
+use crate::sexp::{parse_kicad, Sexp};
 use crate::unused::{net_of, unused, Conductor, Kind, Piece, Rule, Unused};
 
 pub type Pt = (f64, f64);
@@ -210,6 +211,8 @@ pub struct FabSource {
     pub pads: HashMap<(i32, i32, usize), VecDeque<PadCopper>>,
     pub unused: Unused,
     pub openings: Vec<Opening>,
+    /// Text and drawings on the copper layers.
+    pub drawn: Drawn,
     /// Something on Edge.Cuts, such as text, that is not a drawing this can read.
     pub unread_edges: bool,
     /// A pad with a shape this cannot read.
@@ -230,7 +233,7 @@ fn same(a: Pt, b: Pt) -> bool {
     (a.0 - b.0).abs() < SAME && (a.1 - b.1).abs() < SAME
 }
 
-fn number(node: &Sexp, key: &str) -> Option<f64> {
+pub fn number(node: &Sexp, key: &str) -> Option<f64> {
     node.find_first(key)?.as_list()?.get(1)?.as_f64()
 }
 
@@ -251,7 +254,7 @@ pub fn arc_points(node: &Sexp) -> Option<(Pt, Pt, Pt)> {
     Some((end, turn(angle * 0.5), last))
 }
 
-fn end_of(step: &Step) -> Pt {
+pub fn end_of(step: &Step) -> Pt {
     match *step {
         Step::Line(p) | Step::Arc(_, p) => p,
     }
@@ -383,6 +386,28 @@ pub fn arc_circle(s: Pt, m: Pt, e: Pt) -> Option<(Pt, f64, f64)> {
     Some(((s.0 + ux, s.1 + uy), r, sweep))
 }
 
+/// From this radius on, an arc is drawn as chords, since a Gerber coordinate has four digits.
+pub const WIDEST: f64 = 5000.0;
+
+/// How many chords an arc needs, with at most `error` mm between them and the arc.
+fn chords(r: f64, sweep: f64, error: f64) -> usize {
+    let chord = 2.0 * (1.0 - (error / r).min(0.5)).acos();
+    ((sweep.abs() / chord).ceil() as usize).clamp(4, 4096)
+}
+
+/// How many points `flatten` gives, without making them. Arcs with a radius below `arcs` stay
+/// arcs, and count as two. Saturates, since a file can ask for more than 32 bits hold.
+pub fn points_of(start: Pt, steps: &[Step], error: f64, arcs: f64) -> usize {
+    let mut last = start;
+    steps.iter().map(|step| {
+        let from = std::mem::replace(&mut last, end_of(step));
+        match *step {
+            Step::Arc(m, e) => arc_circle(from, m, e).map_or(2, |(_, r, sweep)| if r < arcs { 2 } else { chords(r, sweep, error) }),
+            Step::Line(_) => 1,
+        }
+    }).fold(1, usize::saturating_add)
+}
+
 /// The drawing as points, with at most `error` mm between a chord and its arc.
 pub fn flatten(start: Pt, steps: &[Step], error: f64) -> Vec<Pt> {
     let mut out = vec![start];
@@ -390,8 +415,7 @@ pub fn flatten(start: Pt, steps: &[Step], error: f64) -> Vec<Pt> {
         if let Step::Arc(m, e) = *step {
             let s = out[out.len() - 1];
             if let Some((c, r, sweep)) = arc_circle(s, m, e) {
-                let chord = 2.0 * (1.0 - (error / r).min(0.5)).acos();
-                let n = ((sweep.abs() / chord).ceil() as usize).clamp(4, 4096);
+                let n = chords(r, sweep, error);
                 let a0 = (s.1 - c.1).atan2(s.0 - c.0);
                 for i in 1..n {
                     let a = a0 + sweep * (i as f64) / (n as f64);
@@ -629,17 +653,24 @@ fn read_land(pad: &Sexp, shape: &str, own: Option<&Sexp>, turn: f64) -> Option<L
     (sized || matches!(shape, Shape::Drawn(_))).then_some(Land { w, h, shape, offset, turn })
 }
 
-/// A drawing in a custom pad. Without `fill`, KiCad fills polygons and closed drawings without a line.
-fn primitive(node: &Sexp) -> Option<Ink> {
+/// Whether a drawing is filled, and its pen. Without `fill`, KiCad fills polygons and closed
+/// drawings without a line.
+pub fn filling(node: &Sexp) -> (bool, f64) {
     let width = node.find_first("stroke").and_then(|s| number(s, "width")).or_else(|| number(node, "width")).unwrap_or(0.0);
-    let filled = match (node.head()?, node.find_first("fill").and_then(|f| f.as_list()?.get(1)?.as_atom())) {
-        ("gr_poly" | "gr_rect" | "gr_circle", Some(fill)) => !matches!(fill, "no" | "none"),
-        ("gr_poly", None) => true,
-        ("gr_rect" | "gr_circle", None) => width <= 0.0,
+    let kind = node.head().and_then(|h| h.get(3..)).unwrap_or("");
+    let filled = match (kind, node.find_first("fill").and_then(|f| f.as_list()?.get(1)?.as_atom())) {
+        ("poly" | "rect" | "circle", Some(fill)) => !matches!(fill, "no" | "none"),
+        ("poly", None) => true,
+        ("rect" | "circle", None) => width <= 0.0,
         _ => false,
     };
+    (filled, if width > 0.0 { width } else if filled { 0.0 } else { 0.1 })
+}
+
+/// A drawing in a custom pad.
+fn primitive(node: &Sexp) -> Option<Ink> {
+    let (filled, pen) = filling(node);
     let (start, steps) = drawing_path(node)?;
-    let pen = if width > 0.0 { width } else if filled { 0.0 } else { 0.1 };
     Some(Ink { pts: flatten(start, &steps, 0.0005), filled, pen })
 }
 
@@ -697,13 +728,15 @@ fn on_mask(node: &Sexp, private: &[Sexp]) -> bool {
 }
 
 /// A text KiCad keeps in the file but does not plot.
-fn hidden(node: &Sexp) -> bool {
+pub fn hidden(node: &Sexp) -> bool {
     let says = |n: &Sexp, skip: usize| {
         n.as_list().unwrap_or(&[]).iter().skip(skip).any(|a| a.as_atom() == Some("hide"))
             || n.find_first("hide").and_then(|h| h.as_list()?.get(1)?.as_atom()) == Some("yes")
     };
-    // The kind and the text itself come first.
-    says(node, 3) || node.find_first("effects").is_some_and(|e| says(e, 1))
+    // The kind and the text itself come first, before KiCad 8 with `locked` between them.
+    let word = |i: usize| node.as_list()?.get(i)?.as_atom();
+    let text = if word(2) == Some("locked") && word(3).is_some() { 3 } else { 2 };
+    says(node, text + 1) || node.find_first("effects").is_some_and(|e| says(e, 1))
 }
 
 fn machined(node: &Sexp) -> bool {
@@ -729,21 +762,31 @@ fn class_drills(pcb: &Sexp) -> HashMap<String, (Option<f64>, Option<f64>)> {
     out
 }
 
-/// `board` is the same board as the router loaded it.
-pub fn read(path: &Path, board: &Board) -> Result<FabSource, String> {
+/// KiCad's own names, which win over a name the user has given another layer.
+fn is_own_name(name: &str) -> bool {
+    [".Cu", ".Mask", ".Paste", ".SilkS", ".Adhes", ".CrtYd", ".Fab", ".User"].iter().any(|end| name.ends_with(end))
+        || name.starts_with("User.") || matches!(name, "Edge.Cuts" | "Margin" | "Rescue")
+}
+
+/// `board` is the same board as the router loaded it, and `input` its file before any routing,
+/// which has the project beside it.
+pub fn read(path: &Path, input: &Path, board: &Board) -> Result<FabSource, String> {
     let layers: Vec<&str> = board.layers.iter().map(|l| l.name.as_str()).collect();
     let text = fs::read_to_string(path).map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
-    let roots = parse(&text)?;
+    let roots = parse_kicad(&text)?;
     let pcb = roots.iter().find(|n| n.is_head("kicad_pcb"))
         .ok_or_else(|| "Missing top-level (kicad_pcb ...) form".to_string())?;
     let mut names: HashMap<&str, usize> = layers.iter().enumerate().map(|(i, n)| (*n, i)).collect();
     for row in pcb.find_first("layers").and_then(|l| l.as_list()).unwrap_or(&[]).iter().skip(1) {
         let Some([_, name, _, alias, ..]) = row.as_list() else { continue };
         if let (Some(&i), Some(alias)) = (name.as_atom().and_then(|n| names.get(n)), alias.as_atom()) {
-            names.insert(alias, i);
+            if !is_own_name(alias) {
+                names.entry(alias).or_insert(i);
+            }
         }
     }
     let mut out = FabSource::default();
+    let book = Book::read(pcb, &names, layers.len().saturating_sub(1), project_variables(input));
     let mut wires: Vec<Conductor> = Vec::new();
     let classes = class_drills(pcb);
     let last = layers.len().saturating_sub(1);
@@ -760,6 +803,7 @@ pub fn read(path: &Path, board: &Board) -> Result<FabSource, String> {
             "footprint" | "module" => {
                 let frame = extract_at(node).unwrap_or((0.0, 0.0, 0.0));
                 let margin = own_margin(node, old).unwrap_or(margin);
+                let owner = Owner::new(node);
                 let private = node.find_first("private_layers").and_then(|l| l.as_list()).unwrap_or(&[]);
                 for part in node.as_list().unwrap_or(&[]).iter().skip(1) {
                     match part.head().unwrap_or("") {
@@ -770,6 +814,9 @@ pub fn read(path: &Path, board: &Board) -> Result<FabSource, String> {
                         head if head.starts_with("fp_") || matches!(head, "dimension" | "property" | "zone" | "table" | "barcode") => {
                             out.other_openings |= on_mask(part, private) && !hidden(part);
                             add_edge(part, Some(frame), &mut out);
+                            if head != "zone" {
+                                out.drawn.add(part, Some(&owner), &book);
+                            }
                         }
                         _ => {}
                     }
@@ -832,6 +879,9 @@ pub fn read(path: &Path, board: &Board) -> Result<FabSource, String> {
             head if head.starts_with("gr_") || matches!(head, "dimension" | "target" | "zone" | "table" | "barcode") => {
                 out.other_openings |= on_mask(node, &[]);
                 add_edge(node, None, &mut out);
+                if head != "zone" {
+                    out.drawn.add(node, None, &book);
+                }
             }
             _ => {}
         }
@@ -843,6 +893,7 @@ pub fn read(path: &Path, board: &Board) -> Result<FabSource, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sexp::parse;
 
     fn arc(text: &str) -> (Pt, Pt, Pt) {
         let nodes = parse(text).unwrap();

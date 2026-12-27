@@ -24,6 +24,9 @@ GPLv3 §5(a) prominent modification notices:
   Excellon drill generation, preserving original routing behavior and
   `wasm32-wasip1` browser compilation.
 
+- 2026-12-27: Added text and drawings on copper layers to the Gerber export
+  (`drawn.rs`, `text.rs`, `newstroke.txt`).
+
 Any binary or WebAssembly distribution of `router/` to external recipients must
 accompany or offer the exact Corresponding Source under GPLv3 §6.
 
@@ -47,3 +50,13 @@ autorouting demonstration and testing.
 ----------------------------------------------
 As noted in `router/`, parts of the PathFinder congestion engine draw ideas
 from Huckcity/tracewright and TheWingTheWong/copperline (MIT License).
+
+5. Newstroke Font from KiCad (GPL-2.0-or-later)
+-----------------------------------------------
+`router/src/newstroke.txt` holds the glyphs U+0020 to U+25FF of the Newstroke
+stroke font, converted on 2026-12-27 from `newstroke_font.cpp` in KiCad 9.0.9
+(https://www.kicad.org), copyright its authors as named in the file, licensed
+under the GNU General Public License version 2 or later and used here under
+version 3. The glyphs are compiled into the router binary. `router/src/text.rs`
+and `router/src/drawn.rs` follow the text layout and dash patterns of KiCad 9.0.9
+(GPL-2.0-or-later, and GPL-3.0-or-later for `common/stroke_params.cpp`).

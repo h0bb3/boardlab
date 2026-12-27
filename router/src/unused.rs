@@ -118,7 +118,7 @@ fn lines(ink: &Ink) -> impl Iterator<Item = (Pt, Pt)> + '_ {
     (0..count).map(move |i| (ink.pts[i], ink.pts[(i + 1) % n]))
 }
 
-fn meet(a: &Ink, b: &Ink) -> bool {
+pub fn meet(a: &Ink, b: &Ink) -> bool {
     let (Some(&p), Some(&q)) = (a.pts.first(), b.pts.first()) else { return false };
     if a.filled && inside(q, &a.pts) || b.filled && inside(p, &b.pts) {
         return true;

@@ -12,7 +12,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::board::{Board, ItemKind, PadShape, Padstack};
-use crate::fabsrc::{arc_circle, bounds, flatten, FabSource, FileVia, Land, Pt, Step, Stroke};
+use crate::drawn::Mark;
+use crate::fabsrc::{arc_circle, bounds, flatten, FabSource, FileVia, Land, Pt, Step, Stroke, WIDEST};
 use crate::geom::IntPoint;
 use crate::inspect::{fmt_f64, json_str, pt_mm, to_mm};
 
@@ -35,6 +36,12 @@ struct GerberLayer {
     next_code: usize,
     body: String,
     current_ap: Option<usize>,
+}
+
+/// The pen a line is drawn with, in whole micrometres.
+pub fn pen_width(width: f64) -> f64 {
+    let width = if width > 0.0 { width } else { 0.1 };
+    (width.max(0.001) * 1000.0).round() / 1000.0
 }
 
 impl GerberLayer {
@@ -120,8 +127,7 @@ impl GerberLayer {
 
     /// Lines and true arcs (G02/G03) with one round pen.
     fn draw_stroke(&mut self, stroke: &Stroke) {
-        let width = if stroke.width > 0.0 { stroke.width } else { 0.1 };
-        let code = self.aperture(ApertureKey::Circle((width.max(0.001) * 1000.0).round() as i64));
+        let code = self.aperture(ApertureKey::Circle((pen_width(stroke.width) * 1000.0).round() as i64));
         self.select(code);
         let at = |p: Pt| (gerber_coord(p.0), gerber_coord(p.1));
         let mut last = stroke.start;
@@ -137,12 +143,24 @@ impl GerberLayer {
                 Step::Line(_) => None,
             };
             match (circle, *step) {
-                // A coordinate has four digits before the point, and equal ends mean a whole turn.
-                (Some((c, r, sweep)), _) if r < 5000.0 && (at(last) != (x, y) || sweep.abs() > 6.0) => {
+                // In two halves, as in KiCad: gerbv can take a whole turn in one arc for a point.
+                (Some((c, _, sweep)), Step::Arc(_, to)) if sweep.abs() == std::f64::consts::TAU => {
+                    let across = (2.0 * c.0 - last.0, 2.0 * c.1 - last.1);
+                    let turn = if sweep > 0.0 { "G03" } else { "G02" };
+                    let _ = writeln!(self.body, "{turn}*");
+                    // It ends at the very coordinate where it began.
+                    for (from, (x, y)) in [(last, at(across)), (across, at(last))] {
+                        let (i, j) = (gerber_coord(c.0 - from.0), gerber_coord(c.1 - from.1));
+                        let _ = writeln!(self.body, "X{x}Y{y}I{i}J{j}D01*");
+                    }
+                    let _ = writeln!(self.body, "G01*");
+                    last = to;
+                    continue;
+                }
+                // A coordinate has four digits before the point, and equal ends would mean a whole turn.
+                (Some((c, r, sweep)), _) if r < WIDEST && (at(last) != (x, y) || sweep.abs() > 6.0) => {
                     let (i, j) = (gerber_coord(c.0 - last.0), gerber_coord(c.1 - last.1));
                     let turn = if sweep > 0.0 { "G03" } else { "G02" };
-                    // A whole turn ends at the very coordinate where it began.
-                    let (x, y) = if sweep.abs() == std::f64::consts::TAU { at(last) } else { (x, y) };
                     let _ = writeln!(self.body, "{turn}*\nX{x}Y{y}I{i}J{j}D01*\nG01*");
                 }
                 (_, Step::Arc(..)) => {
@@ -171,6 +189,18 @@ impl GerberLayer {
         }
         let _ = writeln!(self.body, "X{}Y{}D01*", gerber_coord(x0), gerber_coord(y0));
         let _ = writeln!(self.body, "G37*");
+    }
+
+    /// Clears what was drawn before instead of adding to it, or goes back to adding.
+    fn clear(&mut self, on: bool) {
+        let _ = writeln!(self.body, "{}", if on { "%LPC*%" } else { "%LPD*%" });
+    }
+
+    fn draw_mark(&mut self, mark: &Mark) {
+        match mark {
+            Mark::Line(stroke) => self.draw_stroke(stroke),
+            Mark::Fill(ring) => self.fill_polygon(ring),
+        }
     }
 
     fn render(&self, design_name: &str) -> String {
@@ -384,6 +414,16 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
     let mut edge_cuts =
         GerberLayer::new(format!("{stem}-Edge_Cuts.gm1"), "Profile,NP".to_string());
 
+    // First, so that clearing the letters touches no other copper.
+    for knockout in source.map_or(&[][..], |s| &s.drawn.knockouts) {
+        if let Some(gl) = copper_layers.get_mut(knockout.layer) {
+            gl.fill_polygon(&knockout.hull);
+            gl.clear(true);
+            knockout.letters.iter().for_each(|m| gl.draw_mark(m));
+            gl.clear(false);
+        }
+    }
+
     let mut drills = Drills::default();
     let whole = (0, layer_count - 1);
     let mut guessed_drill = false;
@@ -488,6 +528,11 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
         for (l, track) in src.arcs.iter().filter(|(_, t)| t.width > 0.0) {
             if let Some(gl) = copper_layers.get_mut(*l) {
                 gl.draw_stroke(track);
+            }
+        }
+        for (l, mark) in &src.drawn.marks {
+            if let Some(gl) = copper_layers.get_mut(*l) {
+                gl.draw_mark(mark);
             }
         }
         for o in &src.openings {
@@ -626,6 +671,12 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
     if source.is_some_and(|s| s.unused.loose) {
         notes.push("Some tracks reach only the land of a pad or via, not its hole, on a layer where that land is removed. They may be unconnected, and BoardLab's DRC does not see it. Extend them to the hole in KiCad, or keep the land there.");
     }
+    if source.is_some_and(|s| !s.drawn.marks.is_empty() || !s.drawn.knockouts.is_empty()) {
+        notes.push("The copper layers have text or drawings. They are in the Gerber files, but BoardLab's DRC does not measure the distance from them to other copper. Run the DRC in KiCad too.");
+    }
+    if source.is_some_and(|s| s.drawn.unread) {
+        notes.push("Some text or drawings on copper layers cannot be exported and are missing from the Gerber files, such as dimensions, tables, characters outside KiCad's basic font, or text that depends on the date or file name. Export the copper layers from KiCad.");
+    }
     if source.is_some_and(|s| s.unread_edges) {
         notes.push("Text or another object on Edge.Cuts cannot be exported and is missing from the outline Gerber. Check the outline in KiCad.");
     }
@@ -658,7 +709,7 @@ mod tests {
         gl.draw_stroke(&Stroke { start: (3.0, 0.0), steps: vec![Step::Arc((-3.0, 0.0), (3.0, 0.0))], width: 0.0 });
         let text = gl.render("demo");
         assert!(text.contains("G75*\nD10*\nX10000000Y0D02*\nG03*\nX-10000000Y0I-10000000J0D01*\nG01*\nX10000000Y0D01*\n"));
-        assert!(text.contains("D11*\nX3000000Y0D02*\nG03*\nX3000000Y0I-3000000J0D01*\n"));
+        assert!(text.contains("D11*\nX3000000Y0D02*\nG03*\nX-3000000Y0I-3000000J0D01*\nX3000000Y0I3000000J0D01*\n"));
         assert!(text.contains("%ADD10C,0.050000*%") && text.contains("%ADD11C,0.100000*%"));
 
         let mut drills = Drills::default();

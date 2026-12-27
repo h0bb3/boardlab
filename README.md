@@ -165,6 +165,10 @@ and RS-274X Gerber + Excellon drill export.
   each layer span.
   Pads and vias that remove unused layers have copper only where something
   connects, as in KiCad.
+  Text and drawings on copper layers are included, with KiCad's own stroke font
+  or the saved outlines of a TrueType font. BoardLab's DRC does not measure the
+  distance from them to other copper, so run the DRC in KiCad too. The manifest
+  notes what the files leave out, such as dimensions and tables.
   The solder mask opens over each pad by the KiCad margin of
   the pad, its footprint or the board. The manifest notes any opening the files
   leave out, such as untented vias.

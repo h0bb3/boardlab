@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The fabrication files against the board file: every hole, slot, cutout and arc.
-// fab-holes, fab-kicad5, fab-mask and fab-unused were compared pixel by pixel with KiCad 9.0.9's own plot in gerbv.
+// fab-holes, fab-kicad5, fab-mask, fab-unused and fab-text were compared pixel by pixel with KiCad 9.0.9's own plot in gerbv.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -390,4 +390,154 @@ test('curved tracks and tracks that open the mask are drawn once, as in the file
   assert.doesNotMatch(text('F_Cu.gtl'), /D01\*/);
   assert.equal(masked.text('F_Cu.gtl').match(/D01\*/g).length, 1);
   assert.equal(text('In1_Cu.g2').match(/D01\*/g).length, 1);
+});
+
+/** What the pen covers in each 14 × 9 mm square of fab-text, as [left, bottom, right, top] without the pen's width. */
+function drawnBoxes(text) {
+  const boxes = {};
+  let [x, y, mode] = [0, 0, 'G01'];
+  for (const line of text.split('\n')) {
+    if (/^G0[123]\*$/.test(line)) mode = line.slice(0, 3);
+    const to = /^X(-?\d+)Y(-?\d+)(?:I(-?\d+)J(-?\d+))?D0([123])\*$/.exec(line);
+    if (!to) continue;
+    const [nx, ny, i, j] = to.slice(1, 5).map(v => Number(v ?? 0) / 1e6);
+    const seen = [[nx, ny]];
+    if (to[5] === '1' && mode !== 'G01') {
+      const [cx, cy, r] = [x + i, y + j, Math.hypot(i, j)], turn = 2 * Math.PI, a0 = Math.atan2(y - cy, x - cx);
+      const along = a => (((mode === 'G03' ? a - a0 : a0 - a) % turn) + turn) % turn;
+      const sweep = along(Math.atan2(ny - cy, nx - cx)) || turn;
+      for (const q of [0, 1, 2, 3].map(n => n * Math.PI / 2)) if (along(q) < sweep) seen.push([cx + r * Math.cos(q), cy + r * Math.sin(q)]);
+    }
+    const box = boxes[Math.round((-ny - 6) / 9) * 8 + Math.round((nx - 8) / 14)] ??= [Infinity, Infinity, -Infinity, -Infinity];
+    for (const [px, py] of seen) [box[0], box[1], box[2], box[3]] = [Math.min(box[0], px), Math.min(box[1], py), Math.max(box[2], px), Math.max(box[3], py)];
+    [x, y] = [nx, ny];
+  }
+  return boxes;
+}
+
+const NOT_MEASURED = /does not measure the distance from them/, MISSING = /cannot be exported and are missing from the Gerber/;
+const notesOf = manifest => manifest.notes.join('\n');
+
+test('text and drawings on copper layers stand where KiCad puts them', async () => {
+  // fab-text-kicad.json has the extent of each object in KiCad 9.0.9's own plot. Two solid discs are left
+  // out of it, since KiCad draws them with a thick pen instead of as an area.
+  const kicad = JSON.parse(fs.readFileSync(new URL('fixtures/fab-text-kicad.json', import.meta.url), 'utf8'));
+  const { manifest, text } = await exported(fixture('fab-text'));
+  for (const [layer, end] of [['F_Cu', 'gtl'], ['In1_Cu', 'g2'], ['In2_Cu', 'g3'], ['B_Cu', 'gbl']]) {
+    const ours = drawnBoxes(text(`${layer}.${end}`));
+    const extra = Object.keys(ours).filter(k => !kicad[layer][k]);
+    assert.deepEqual(extra, layer === 'F_Cu' ? ['37', '40'] : [], `${layer} has nothing KiCad leaves out`);
+    for (const [cell, box] of Object.entries(kicad[layer])) {
+      assert.ok(ours[cell], `${layer} cell ${cell} is drawn`);
+      box.forEach((v, i) => assert.ok(Math.abs(v - ours[cell][i]) < 0.003, `${layer} cell ${cell}: ${ours[cell]} instead of ${box}`));
+    }
+  }
+  assert.match(notesOf(manifest), NOT_MEASURED);
+  assert.doesNotMatch(notesOf(manifest), MISSING);
+});
+
+test('letters are cut out of a knockout before other copper is drawn', async () => {
+  const { text } = await exported(synthetic(`
+    (gr_line (start 0 0) (end 20 0) (stroke (width 0.3) (type solid)) (layer "F.Cu"))
+    (gr_text "AB" (at 10 10) (layer "F.Cu" knockout) (effects (font (size 1 1) (thickness 0.15))))`));
+  const copper = text('F_Cu.gtl'), [clear, dark] = [copper.indexOf('%LPC*%'), copper.indexOf('%LPD*%', copper.indexOf('%LPC*%'))];
+  assert.ok(clear > copper.indexOf('G36*') && dark > clear);
+  assert.ok(copper.indexOf('X20000000Y0D01*') > dark, 'the line comes after the letters are cut out');
+  assert.doesNotMatch(text('B_Cu.gbl'), /D01\*|%LPC/);
+});
+
+test('text variables and hidden texts follow the board, footprint and project', async () => {
+  const drawn = async (body, proBytes = null) => (await exported({ ...synthetic(body), proBytes })).text('F_Cu.gtl').replace(/^%.*\n/gm, '');
+  const text = (words, rest = '') => `(gr_text "${words}" (at 10 10) (layer "F.Cu") (effects (font (size 1 1) (thickness 0.15))) ${rest})`;
+  const pro = Buffer.from(JSON.stringify({ text_variables: { LOT: 'Z7' } }));
+  assert.equal(await drawn(text('${LOT}'), pro), await drawn(text('Z7')));
+  assert.equal(await drawn(`(property "LOT" "Q1") ${text('${LOT}')}`), await drawn(text('Q1')));
+  assert.equal(await drawn(text('${LAYER}')), await drawn(text('F.Cu')));
+  assert.notEqual(await drawn(text('Z7')), await drawn(text('Z8')));
+  const part = rest => `(footprint "L:P" (layer "F.Cu") (at 10 10) (property "Reference" "R5" (at 0 0) (layer "F.Cu") ${rest} (effects (font (size 1 1) (thickness 0.15)))))`;
+  assert.equal(await drawn(part('')), await drawn(text('R5')));
+  assert.doesNotMatch(await drawn(part('(hide yes)')), /D01\*/);
+  const value = `(footprint "L:P" (layer "F.Cu") (at 10 10) (property "Value" "\${LAYER}" (at 0 3) (layer "B.Cu") (hide yes))
+    (fp_text user "\${VALUE}" (at 0 0) (layer "F.Cu") (effects (font (size 1 1) (thickness 0.15)))))`;
+  assert.equal(await drawn(value), await drawn(text('B.Cu')), 'the field has a layer of its own');
+  // Half the border is rounded down to whole nanometres, which leaves no room for one line.
+  const box = pen => drawn(`(gr_text_box "A A" (start 0 0) (end 3.42619 3) (margins 0.5 0.5 0.5 0.5) (layer "F.Cu")
+    (effects (font (size 1 1) (thickness 0.15))) (border yes) (stroke (width ${pen}) (type solid)))`);
+  const letters = async pen => Math.min(...[...(await box(pen)).matchAll(/Y-(\d+)D0/g)].map(m => +m[1]).filter(y => y > 0));
+  // KiCad 7 leaves the stroke out of a box without a border, and its margin is then 0.749999 mm.
+  const lines = async rest => {
+    const boxes = Object.values(drawnBoxes(await drawn(`(gr_text_box "A A" ${rest})`)));
+    return Math.max(...boxes.map(b => b[3])) - Math.min(...boxes.map(b => b[1])) > 2 ? 2 : 1;
+  };
+  assert.equal(await lines('(start 0 0) (end 4 3) (layer "F.Cu") (effects (font (size 1 1) (thickness 0.15)) (justify left top))'), 2);
+  // Rounding decides here too: the margin is 0.850011 mm. The border would hide the lines, so there is none.
+  const tall = width => `(start 0 0) (end ${width} 4) (layer "F.Cu") (effects (font (size 1.000014 1.05) (thickness 0.15)) (justify left top)) (border no) (stroke (width 0.2) (type solid))`;
+  assert.deepEqual([await lines(tall(4.25002)), await lines(tall(4.25003))], [2, 1]);
+  assert.ok(await letters(0.200001) < await letters(0.2002) - 5e5, 'two lines reach higher than one');
+});
+
+test('text and drawings the files leave out are named in the manifest', async () => {
+  const notes = async body => notesOf((await exported(synthetic(body))).manifest);
+  const text = words => `(gr_text "${words}" (at 10 10) (layer "F.Cu") (effects (font (size 1 1) (thickness 0.15))))`;
+  const cases = [
+    text('漢'), text('${CURRENT_DATE}'),
+    '(gr_text "A" (at 10 10) (layer "F.Cu") (effects (font (face "Arial") (size 1 1) (thickness 0.15))))',
+    '(gr_text "A" (at 10 10) (layer "F.Cu") (effects (font (face "Arial") (size 1 1) (thickness 0.15))) (render_cache "A" 0))',
+    '(gr_curve (pts (xy 0 0) (xy 4 0) (xy 8 0) (xy 12 0)) (stroke (width 0.2) (type dash)) (layer "F.Cu"))',
+    '(gr_line (start 0 0) (end 9000 0) (stroke (width 0.1) (type solid)) (layer "F.Cu"))',
+    '(gr_line (start 0 0) (end 750.05 0) (stroke (width 0.01) (type dash)) (layer "F.Cu"))',
+    '(gr_line (start 0 0) (end 9 0) (stroke (width 0.1) (type solid)) (layers "*.Cu"))',
+    `(property "X" "${'A'.repeat(9000)}") ${text('${X}${X}')}`,
+    '(gr_text " " (at 10 10) (layer "F.Cu" knockout) (effects (font (size 1 1) (thickness 0.15))))',
+    '(dimension (type aligned) (layer "F.Cu") (pts (xy 0 0) (xy 10 0)) (height 2))',
+  ];
+  for (const body of cases) assert.match(await notes(body), MISSING, body);
+  const none = await notes('(gr_text "漢" (at 10 10) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))');
+  assert.doesNotMatch(none, MISSING);
+  assert.doesNotMatch(none, NOT_MEASURED);
+});
+
+test('words that look like settings are only text or names', async () => {
+  const font = '(effects (font (size 1 1) (thickness 0.15)))';
+  const alias = await exported({ ...synthetic(''), boardBytes: Buffer.from(`(kicad_pcb (version 20240108) (general (thickness 1.6))
+    (layers (0 "F.Cu" signal "knockout") (31 "B.Cu" signal) (44 "Edge.Cuts" user)) (net 0 "")
+    (gr_text "A" (at 5 5) (layer "F.SilkS" knockout) ${font}))`) });
+  assert.doesNotMatch(alias.text('F_Cu.gtl'), /D01\*/, 'a flag is not a layer');
+  const angled = words => exported(synthetic(`(footprint "L:P" (layer "F.Cu") (at 10 10) (fp_text user "${words}" (at 0 0 180) (layer "F.Cu") ${font}))`));
+  const box = async words => drawnBoxes((await angled(words)).text('F_Cu.gtl'));
+  // Both read from below, so the ascender of l and k is up and nothing hangs below the base line.
+  const [flag, other] = [Object.values(await box('unlocked'))[0], Object.values(await box('unlockeb'))[0]];
+  assert.ok(Math.abs(flag[1] - other[1]) < 1e-6 && Math.abs(flag[3] - other[3]) < 1e-6, `${flag} ${other}`);
+  // KiCad's own rounding turns a text at 90 degrees in a footprint at 181.15 or -38.3, but not in one at 0.
+  const upright = async turn => (await exported(synthetic(`(footprint "L:P" (layer "F.Cu") (at 10 10 ${turn}) (fp_text user "L" (at 0 0 90) (layer "F.Cu") ${font}))`))).text('F_Cu.gtl');
+  assert.notEqual(await upright(181.15), await upright(0));
+  assert.equal(await upright(45), await upright(0));
+  assert.equal(await upright(-38.3), await upright(181.15));
+  const both = await exported(synthetic('(gr_line (start 1 1) (end 9 1) (stroke (width 0.2) (type solid)) (layers "F.Cu" "B.Cu"))'));
+  assert.doesNotMatch(both.text('F_Cu.gtl'), /D01\*/);
+  assert.match(both.text('B_Cu.gbl'), /D01\*/, 'KiCad keeps one copper layer');
+  const swapped = await exported({ ...synthetic(''), boardBytes: Buffer.from(`(kicad_pcb (version 20240108) (general (thickness 1.6))
+    (layers (0 "F.Cu" signal "B.Cu") (31 "B.Cu" signal "Edge.Cuts") (44 "Edge.Cuts" user)) (net 0 "")
+    (gr_text "A" (at 5 5) (layer "B.Cu") ${font}) (gr_line (start 0 0) (end 9 0) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts")))`) });
+  assert.doesNotMatch(swapped.text('F_Cu.gtl'), /D01\*/, 'an alias never takes the name of another layer');
+  assert.equal(Object.keys(drawnBoxes(swapped.text('B_Cu.gbl'))).length, 1);
+  assert.doesNotMatch(swapped.text('B_Cu.gbl'), /X9000000Y0/);
+  const secret = await exported(synthetic(`(footprint "L:P" (layer "F.Cu") (at 10 10) (private_layers "B.Cu")
+    (fp_line (start 1 1) (end 9 1) (stroke (width 0.2) (type solid)) (layers "F.Cu" "B.Cu")))`));
+  assert.doesNotMatch(secret.text('F_Cu.gtl') + secret.text('B_Cu.gbl'), /D01\*/);
+  const hide = await exported(synthetic(`(footprint "L:P" (layer "F.Cu") (at 10 10) (fp_text user locked "hide" (at 0 0) (layer "F.Cu") ${font}))`));
+  assert.match(hide.text('F_Cu.gtl'), /D01\*/);
+});
+
+test('two knockouts that meet are never cut out of each other', async () => {
+  const cut = (x, w) => `(gr_text "I" (at ${x} 10) (layer "F.Cu" knockout) (effects (font (size 1 ${w}) (thickness 0.15))))`;
+  const near = await exported(synthetic(cut(10, 1) + cut(10.1865, 0.001)));
+  assert.equal(near.text('F_Cu.gtl').match(/%LPC\*%/g).length, 1);
+  assert.match(notesOf(near.manifest), MISSING);
+  const many = `(gr_text "${'S'.repeat(1000)}" (at 10 10) (layer "F.Cu" knockout) (effects (font (size 0.1 0.1) (thickness 0.01))))`;
+  const crowd = await exported(synthetic(many.repeat(50) + '(gr_text "A" (at 10 10) (layer "B.Cu") (effects (font (size 1 1) (thickness 0.15))))'));
+  assert.match(crowd.text('B_Cu.gbl'), /D01\*/, 'what is left out takes nothing from the rest');
+  const apart = await exported(synthetic(cut(10, 1) + cut(15, 1)));
+  assert.equal(apart.text('F_Cu.gtl').match(/%LPC\*%/g).length, 2);
+  assert.doesNotMatch(notesOf(apart.manifest), MISSING);
 });

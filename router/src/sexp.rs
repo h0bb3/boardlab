@@ -2,6 +2,7 @@
 // Derived from Freerouting v1.9.0 (https://github.com/freerouting/freerouting),
 // originally authored by Alfons Wirtz and Freerouting contributors (GPLv3).
 // Modified 2026-12-16: ported to standalone native Rust CLI (freerouting-rs).
+// Modified 2026-12-27: parse_kicad, with control characters and whole characters after an escape.
 
 //! Fast Specctra S-expression tokenizer & parser.
 //! Handles `(string_quote ")`, quoted strings with escapes, `#` comments,
@@ -103,6 +104,21 @@ impl<'a> Sexp<'a> {
 }
 
 pub fn parse(input: &str) -> Result<Vec<Sexp<'_>>, String> {
+    parse_with(input, false)
+}
+
+/// A KiCad file as KiCad reads it: a backslash can also stand for a new line or a tab.
+pub fn parse_kicad(input: &str) -> Result<Vec<Sexp<'_>>, String> {
+    parse_with(input, true)
+}
+
+/// The router has always read byte by byte after an escape. That decides the size of the keepouts
+/// it makes for texts, so its own reading stays as it is.
+fn letter(input: &str, i: usize, whole: bool) -> char {
+    if whole { input[i..].chars().next().unwrap_or(' ') } else { input.as_bytes()[i] as char }
+}
+
+fn parse_with(input: &str, controls: bool) -> Result<Vec<Sexp<'_>>, String> {
     let bytes = input.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
@@ -182,13 +198,20 @@ pub fn parse(input: &str) -> Result<Vec<Sexp<'_>>, String> {
                             has_escape = true;
                         }
                         i += 1;
-                        atom.push(bytes[i] as char);
-                        i += 1;
+                        let c = letter(input, i, controls);
+                        atom.push(match c {
+                            'n' if controls => '\n',
+                            'r' if controls => '\r',
+                            't' if controls => '\t',
+                            _ => c,
+                        });
+                        i += if controls { c.len_utf8() } else { 1 };
                     } else {
+                        let c = letter(input, i, controls);
                         if has_escape {
-                            atom.push(bytes[i] as char);
+                            atom.push(c);
                         }
-                        i += 1;
+                        i += if controls { c.len_utf8() } else { 1 };
                     }
                 }
                 if !has_escape {

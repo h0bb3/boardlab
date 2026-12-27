@@ -5,7 +5,7 @@
 // Modified 2026-12-21: copied into BoardLab and extended with opt-in --inspect, --drc-json,
 // --drc-only, and --export-fab flags while preserving autorouter behavior and wasm32-wasip1 support.
 // Modified 2026-12-24: added opt-in --only-net and --avoid flags for rerouting part of a board.
-// Modified 2026-12-27: --export-fab reads holes and Edge.Cuts from the board file.
+// Modified 2026-12-27: --export-fab reads holes, Edge.Cuts, text and drawings from the board file.
 
 //! freerouting-rs: Standalone native Rust PCB autorouter CLI (Specctra DSN -> Specctra SES
 //! and native KiCad .kicad_pcb -> .kicad_pcb), plus BoardLab inspect/DRC/fab tools.
@@ -17,6 +17,7 @@ mod affinity;
 mod autoroute;
 mod batch;
 mod board;
+mod drawn;
 mod drc;
 mod dsn;
 mod fab;
@@ -33,6 +34,7 @@ mod prof;
 mod pulltight;
 mod ses;
 mod sexp;
+mod text;
 mod trace;
 mod unused;
 mod viamin;
@@ -463,7 +465,7 @@ fn main() {
             .unwrap_or("board");
         // After routing, the file just written holds the new tracks too.
         let file = if drc_only { &in_path } else { &out_path };
-        let source = if is_kicad_pcb { fabsrc::read(file, &board).map(Some) } else { Ok(None) };
+        let source = if is_kicad_pcb { fabsrc::read(file, &in_path, &board).map(Some) } else { Ok(None) };
         if let Err(e) = source.and_then(|s| fab::export_fab(&board, s.as_ref(), dir, stem)) {
             eprintln!("error: {e}");
             process::exit(1);

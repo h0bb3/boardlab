@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::board::{
     Board, ClearanceMatrix, FixedState, Item, ItemKind, Layer, Net, NetClass, PadConn, PadShape,
@@ -334,10 +334,10 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
-fn load_pro_rules(pcb_path: &Path) -> ProRules {
-    let mut rules = ProRules::default();
+/// The project file beside the board.
+fn project_file(pcb_path: &Path) -> Option<PathBuf> {
     let pro_path = pcb_path.with_extension("kicad_pro");
-    let chosen_pro = if pro_path.exists() {
+    if pro_path.exists() {
         Some(pro_path)
     } else if let Some(dir) = pcb_path.parent() {
         fs::read_dir(dir)
@@ -349,9 +349,19 @@ fn load_pro_rules(pcb_path: &Path) -> ProRules {
             })
     } else {
         None
-    };
+    }
+}
 
-    if let Some(pp) = chosen_pro {
+/// The text variables of the board's own project, never of another one in the same folder.
+pub fn project_variables(pcb_path: &Path) -> HashMap<String, String> {
+    let root = fs::read_to_string(pcb_path.with_extension("kicad_pro")).ok().and_then(|t| parse_json(&t));
+    root.as_ref().and_then(|r| r.get("text_variables")?.as_obj()).unwrap_or(&[]).iter()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()
+}
+
+fn load_pro_rules(pcb_path: &Path) -> ProRules {
+    let mut rules = ProRules::default();
+    if let Some(pp) = project_file(pcb_path) {
         if let Ok(txt) = fs::read_to_string(&pp) {
             if let Some(root) = parse_json(&txt) {
                 if let Some(r) = root
