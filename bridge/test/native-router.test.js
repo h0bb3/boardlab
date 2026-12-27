@@ -130,7 +130,7 @@ test('Gerber RS-274X and Excellon drill export parses back cleanly', async () =>
   assert.ok(byName.has('sonde_xilinx-F_Mask.gts'));
   assert.ok(byName.has('sonde_xilinx-B_Mask.gbs'));
   assert.ok(byName.has('sonde_xilinx-Edge_Cuts.gm1'));
-  assert.ok(byName.has('sonde_xilinx.drl'));
+  assert.ok(byName.has('sonde_xilinx-PTH.drl'));
   assert.ok(byName.has('sonde_xilinx-manifest.json'));
 
   const top = parseGerberStats(byName.get('sonde_xilinx-F_Cu.gtl').text);
@@ -145,7 +145,7 @@ test('Gerber RS-274X and Excellon drill export parses back cleanly', async () =>
   assert.equal(edge.hasEnd, true);
   assert.ok(edge.draws >= 4);
 
-  const drl = parseExcellonStats(byName.get('sonde_xilinx.drl').text);
+  const drl = parseExcellonStats(byName.get('sonde_xilinx-PTH.drl').text);
   assert.equal(drl.hasHeader, true);
   assert.equal(drl.hasMetric, true);
   assert.equal(drl.hasEnd, true);

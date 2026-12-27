@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The assembled board as an STL in millimetres, for enclosures and CAD.
 import { buildBoardMesh, HALF_THICKNESS } from '../view/board-mesh.js';
+import { viaDrills } from './drills.js';
 import { gap, insidePolygon, pointToSegment } from './geometry.js';
-import { DRAWN, drawing, isEdge, place, shapeEdges } from './hidden.js';
+import { withMiddle, DRAWN, drawing, isEdge, place, shapeEdges } from './hidden.js';
 import { child, children, parse, topLevelForms } from './kicad.js';
 import { fileSlug } from './project-file.js';
 import { ringArea, triangulate } from './triangulate.js';
@@ -21,29 +22,15 @@ function drillRing(w, h) {
   });
 }
 
-// KiCad 5 saved an arc as its centre, its start and a clockwise angle.
-function withMiddle(node) {
-  const angle = Number(child(node, 'angle')?.[1]);
-  if (!/_arc$/.test(node[0]) || child(node, 'mid') || !angle) return node;
-  const [[cx, cy], [x, y]] = ['start', 'end'].map(name => child(node, name).slice(1).map(Number));
-  const at = degrees => {
-    const a = degrees * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
-    return [cx + (x - cx) * c - (y - cy) * s, cy + (x - cx) * s + (y - cy) * c];
-  };
-  // DFM uses these arcs in custom pads too. Keep the copper stroke width.
-  return [node[0], ['start', x, y], ['mid', ...at(angle / 2)], ['end', ...at(angle)],
-    ...node.slice(1).filter(n => Array.isArray(n) && !['start', 'end', 'angle'].includes(n[0]))];
-}
-
 export function edgeShape(node, error = 0) {
-  if (error || !/_circle$/.test(node[0])) return drawing(withMiddle(node), error);
+  node = withMiddle(node);
+  if (error || !/_circle$/.test(node[0])) return drawing(node, error);
   const [[x, y], [u, v]] = ['center', 'end'].map(name => child(node, name).slice(1).map(Number));
   const r = Math.hypot(u - x, v - y);
   return { filled: true, pts: Array.from({ length: 96 }, (_, i) => [x + r * Math.cos(i * Math.PI / 48), y + r * Math.sin(i * Math.PI / 48)]) };
 }
 
-// The inspection has no unplated holes, slots, cutouts or thickness, and can
-// take a cutout for the board when the outline has arcs from KiCad 5.
+// The inspection has no unplated holes, slots, cutouts or thickness.
 function readKicad(boardBytes) {
   const text = new TextDecoder().decode(boardBytes);
   const drills = [], edges = [], blind = [];
@@ -156,7 +143,9 @@ function layout({ inspect, boardBytes }, symbols, includeComponents) {
     throw new Error('Could not find a closed board outline in Edge.Cuts.');
   }
   const centre = [0, 1].map(k => extent(contour, k).reduce((a, b) => a + b) / 2);
-  const vias = (inspect.vias || []).filter(v => !file?.blind.some(([x, y]) => Math.hypot(x - v.x_mm, y - v.y_mm) < 0.001));
+  const drills = file ? viaDrills(new TextDecoder().decode(boardBytes)) : [];
+  const own = drills.length === inspect.vias?.length ? drills : [];
+  const vias = (inspect.vias || []).map((v, i) => (own[i] > 0 ? { ...v, drill_mm: own[i] } : v)).filter(v => !file?.blind.some(([x, y]) => Math.hypot(x - v.x_mm, y - v.y_mm) < 0.001));
   const round = [...(file ? [] : inspect.pads || []).map(p => [p.x_mm, p.y_mm, p.drill_mm]),
     ...vias.map(v => [v.x_mm, v.y_mm, v.drill_mm || 0.3])].filter(([, , d]) => d > 0)
     .map(([x, y, d]) => drillRing(d, d).map(([u, v]) => [x + u, y + v]));

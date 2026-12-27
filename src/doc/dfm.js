@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // DFM preflight: the tightest real dimensions on a PCB, compared with what a
 // manufacturer publishes for an ordinary 2-layer board. Coordinates are mm, Y up.
+import { viaDrills } from './drills.js';
 import { displayPcbText } from './explain.js';
 import { gap, insidePolygon, padShape, pointToSegment, trackShape, boxShape } from './geometry.js';
 import { drawing, DRAWN, isEdge, place, shapeEdges } from './hidden.js';
@@ -219,7 +220,8 @@ function padLayers(pad, names, stack) {
       out[3] = child(its, 'shape')?.[1] ?? pad[3];
       const offset = child(its, 'offset');
       const drill = child(pad, 'drill');
-      if (offset && drill) out[out.findIndex(p => p[0] === 'drill')] = [...drill.filter(p => p[0] !== 'offset'), offset];
+      // As KiCad reads it: a layer has its own offset, or none.
+      if (drill) out[out.findIndex(p => p[0] === 'drill')] = [...drill.filter(p => p[0] !== 'offset'), ...(offset ? [offset] : [])];
       return out;
     }),
   ];
@@ -228,6 +230,7 @@ function padLayers(pad, names, stack) {
 function readKicadBoard(text, names) {
   const nets = new Map([['0', '']]);
   const items = [], edges = [], forms = [];
+  let viaSizes = null, viaCount = 0;
   const missing = {};
   let unread = 0;
   const addEdge = (node, origin, turn) => {
@@ -293,7 +296,8 @@ function readKicadBoard(text, names) {
       const at = point(child(node, 'at'));
       // Inspection uses the net class defaults for omitted or unreadable sizes.
       const size = Number(child(node, 'size')?.[1]);
-      const d = Number(child(node, 'drill')?.[1]);
+      const d = Number(child(node, 'drill')?.[1]) || (viaSizes ??= viaDrills(text))[viaCount];
+      viaCount++;
       if (!positive(d) || !validPoint(at)) missing.drill = HOLES;
       const span = (child(node, 'layers') ?? []).slice(1).map(l => names.indexOf(canonical(l)));
       const [a, b] = [Math.min(...span), Math.max(...span)];

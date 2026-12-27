@@ -325,7 +325,7 @@ test('compile_to_pcb validates ERC, rotation, overlap/stacking, layers, escapes 
   assert.ok(names.includes('zigbee-dongle-F_Cu.gtl'));
   assert.ok(names.includes('zigbee-dongle-B_Cu.gbl'));
   assert.ok(names.includes('zigbee-dongle-Edge_Cuts.gm1'));
-  assert.ok(names.includes('zigbee-dongle.drl'));
+  assert.ok(names.includes('zigbee-dongle-PTH.drl'));
 });
 
 test('headless MCP serializes concurrent calls (M6), validates args (m2), and executes full Zigbee flow + /api/parts security', async () => {

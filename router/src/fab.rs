@@ -3,15 +3,16 @@
 // Copyright (C) 2026 BoardLab contributors. Licensed under GPL-3.0-only.
 
 //! Generates standard RS-274X Gerber copper, solder-mask, and board-outline files plus an
-//! Excellon metric drill file directly from the internal `Board` geometry (works in both native
-//! Rust and `wasm32-wasip1`).
+//! Excellon metric drill files from the internal `Board` geometry (works in both native Rust and
+//! `wasm32-wasip1`). Holes and the board outline of a KiCad board come from the file itself.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
 use crate::board::{Board, ItemKind, PadShape};
+use crate::fabsrc::{arc_circle, bounds, flatten, FabSource, FileVia, Land, Pt, Step, Stroke};
 use crate::geom::IntPoint;
 use crate::inspect::{fmt_f64, json_str, pt_mm, to_mm};
 
@@ -117,6 +118,45 @@ impl GerberLayer {
         }
     }
 
+    /// Lines and true arcs (G02/G03) with one round pen.
+    fn draw_stroke(&mut self, stroke: &Stroke) {
+        let width = if stroke.width > 0.0 { stroke.width } else { 0.1 };
+        let code = self.aperture(ApertureKey::Circle((width.max(0.001) * 1000.0).round() as i64));
+        self.select(code);
+        let at = |p: Pt| (gerber_coord(p.0), gerber_coord(p.1));
+        let mut last = stroke.start;
+        let (x, y) = at(last);
+        let _ = writeln!(self.body, "X{x}Y{y}D02*");
+        for step in &stroke.steps {
+            let to = match *step {
+                Step::Line(to) | Step::Arc(_, to) => to,
+            };
+            let (x, y) = at(to);
+            let circle = match *step {
+                Step::Arc(mid, _) => arc_circle(last, mid, to),
+                Step::Line(_) => None,
+            };
+            match (circle, *step) {
+                // A coordinate has four digits before the point, and equal ends mean a whole turn.
+                (Some((c, r, sweep)), _) if r < 5000.0 && (at(last) != (x, y) || sweep.abs() > 6.0) => {
+                    let (i, j) = (gerber_coord(c.0 - last.0), gerber_coord(c.1 - last.1));
+                    let turn = if sweep > 0.0 { "G03" } else { "G02" };
+                    let _ = writeln!(self.body, "{turn}*\nX{x}Y{y}I{i}J{j}D01*\nG01*");
+                }
+                (_, Step::Arc(..)) => {
+                    for p in &flatten(last, &[*step], 0.001)[1..] {
+                        let (x, y) = at(*p);
+                        let _ = writeln!(self.body, "X{x}Y{y}D01*");
+                    }
+                }
+                _ => {
+                    let _ = writeln!(self.body, "X{x}Y{y}D01*");
+                }
+            }
+            last = to;
+        }
+    }
+
     fn fill_polygon(&mut self, pts: &[(f64, f64)]) {
         if pts.len() < 3 {
             return;
@@ -135,6 +175,11 @@ impl GerberLayer {
         let mut out = String::with_capacity(self.body.len() + 1024);
         let _ = writeln!(out, "%TF.GenerationSoftware,BoardLab,freerouting-rs,0.1.0*%");
         let _ = writeln!(out, "%TF.FileFunction,{}*%", self.function);
+        if self.function.starts_with("Copper") {
+            let _ = writeln!(out, "%TF.FilePolarity,Positive*%");
+        } else if self.function.starts_with("Soldermask") {
+            let _ = writeln!(out, "%TF.FilePolarity,Negative*%");
+        }
         let _ = writeln!(out, "%TF.SameCoordinates,Original*%");
         let _ = writeln!(out, "%FSLAX46Y46*%");
         let _ = writeln!(out, "%MOMM*%");
@@ -170,6 +215,7 @@ impl GerberLayer {
             }
         }
         let _ = writeln!(out, "G01*");
+        let _ = writeln!(out, "G75*");
         out.push_str(&self.body);
         let _ = writeln!(out, "M02*");
         out
@@ -243,7 +289,66 @@ fn emit_pad_shape(
     }
 }
 
-pub fn export_fab(board: &Board, out_dir: &Path, stem: &str) -> Result<String, String> {
+fn fill_land(gl: &mut GerberLayer, (x, y): Pt, land: &Land, grow: f64) {
+    gl.fill_polygon(&land.outline(grow).iter().map(|p| (x + p.0, y + p.1)).collect::<Vec<_>>());
+}
+
+/// The holes that go in one drill file: plated ones by the layers they join, and unplated ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum DrillSet {
+    Plated,
+    Unplated,
+    Span(usize, usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Hit {
+    x: f64,
+    y: f64,
+    /// Half a slot, from the centre to one end.
+    slot: Option<Pt>,
+}
+
+/// Holes per file and tool, in units of 0.1 µm.
+#[derive(Default)]
+struct Drills(BTreeMap<DrillSet, BTreeMap<i64, Vec<Hit>>>);
+
+impl Drills {
+    fn add(&mut self, set: DrillSet, diameter_mm: f64, (x, y): Pt, slot: Option<Pt>) {
+        let tool = (diameter_mm * 10_000.0).round() as i64;
+        if tool > 0 {
+            self.0.entry(set).or_default().entry(tool).or_default().push(Hit { x, y, slot });
+        }
+    }
+}
+
+fn excellon(function: &str, tools: &BTreeMap<i64, Vec<Hit>>) -> String {
+    let mut out = String::with_capacity(4096);
+    out.push_str("M48\n;DRILL file {BoardLab freerouting-rs 0.1.0}\n;FORMAT={-:-/ absolute / metric / decimal}\n");
+    let _ = writeln!(out, "; #@! TF.FileFunction,{function}");
+    out.push_str("FMAT,2\nMETRIC\n");
+    for (i, tool) in tools.keys().enumerate() {
+        let _ = writeln!(out, "T{}C{:.4}", i + 1, *tool as f64 / 10_000.0);
+    }
+    out.push_str("%\nG90\nG05\n");
+    // No "-0.0000", which some readers refuse.
+    let c = |v: f64| (v * 10_000.0).round() / 10_000.0 + 0.0;
+    for (i, hits) in tools.values().enumerate() {
+        let _ = writeln!(out, "T{}", i + 1);
+        for hit in hits {
+            let _ = match hit.slot {
+                Some((dx, dy)) => writeln!(
+                    out, "X{:.4}Y{:.4}G85X{:.4}Y{:.4}", c(hit.x - dx), c(hit.y - dy), c(hit.x + dx), c(hit.y + dy)
+                ),
+                None => writeln!(out, "X{:.4}Y{:.4}", c(hit.x), c(hit.y)),
+            };
+        }
+    }
+    out.push_str("T0\nM30\n");
+    out
+}
+
+pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, stem: &str) -> Result<String, String> {
     let layer_count = board.layers.len().max(1);
     let mut copper_layers: Vec<GerberLayer> = Vec::with_capacity(layer_count);
     for (idx, _layer) in board.layers.iter().enumerate() {
@@ -268,9 +373,17 @@ pub fn export_fab(board: &Board, out_dir: &Path, stem: &str) -> Result<String, S
     let mut edge_cuts =
         GerberLayer::new(format!("{stem}-Edge_Cuts.gm1"), "Profile,NP".to_string());
 
-    // Drill hits grouped by rounded tool diameter (in um -> mm)
-    let mut drills: BTreeMap<i64, Vec<(f64, f64)>> = BTreeMap::new();
+    let mut drills = Drills::default();
     let mask_expansion_mm = 0.05;
+    let whole = (0, layer_count - 1);
+    let mut guessed_drill = false;
+    let mut file_pads = source.map(|s| s.pads.clone()).unwrap_or_default();
+    // The router takes every via through the whole board and shares padstacks between vias of
+    // almost the same size, so the file has the last word on both.
+    let mut file_vias: HashMap<(i32, i32), VecDeque<&FileVia>> = HashMap::new();
+    for via in source.map_or(&[][..], |s| &s.vias) {
+        file_vias.entry((via.center.x, via.center.y)).or_default().push_back(via);
+    }
 
     for it in &board.items {
         if !it.alive {
@@ -285,23 +398,26 @@ pub fn export_fab(board: &Board, out_dir: &Path, stem: &str) -> Result<String, S
             } => {
                 for (l, sh) in shapes.iter().enumerate() {
                     if let Some(pad) = sh {
+                        let own = file_pads.get_mut(&(center.x, center.y, l)).and_then(|v| v.pop_front());
+                        let open = own.as_ref().is_none_or(|p| p.open);
+                        let land = own.and_then(|p| p.land);
+                        let draw = |gl: &mut GerberLayer, grow: f64| match &land {
+                            Some(land) => fill_land(gl, pt_mm(board, *center), land, grow),
+                            None => emit_pad_shape(gl, board, *center, pad, grow),
+                        };
                         if let Some(gl) = copper_layers.get_mut(l) {
-                            emit_pad_shape(gl, board, *center, pad, 0.0);
+                            draw(gl, 0.0);
                         }
-                        if l == 0 {
-                            emit_pad_shape(&mut f_mask, board, *center, pad, mask_expansion_mm);
+                        if l == 0 && open {
+                            draw(&mut f_mask, mask_expansion_mm);
                         }
-                        if l + 1 == layer_count {
-                            emit_pad_shape(&mut b_mask, board, *center, pad, mask_expansion_mm);
+                        if l + 1 == layer_count && open {
+                            draw(&mut b_mask, mask_expansion_mm);
                         }
                     }
                 }
-                if *drill_radius > 0 {
-                    let d_mm = to_mm(board, (*drill_radius * 2) as f64);
-                    let d_um = (d_mm * 1000.0).round() as i64;
-                    if d_um >= 100 {
-                        drills.entry(d_um).or_default().push(pt_mm(board, *center));
-                    }
+                if source.is_none() {
+                    drills.add(DrillSet::Plated, to_mm(board, (*drill_radius * 2) as f64), pt_mm(board, *center), None);
                 }
             }
             ItemKind::Trace {
@@ -323,72 +439,69 @@ pub fn export_fab(board: &Board, out_dir: &Path, stem: &str) -> Result<String, S
             } => {
                 let (x, y) = pt_mm(board, *center);
                 let ps = &board.padstacks[*padstack_idx];
-                for l in *from_layer..=*to_layer {
+                let own = file_vias.get_mut(&(center.x, center.y)).and_then(|v| v.pop_front());
+                guessed_drill |= source.is_some() && own.is_none_or(|v| v.drill.is_none());
+                let (from, to) = own.map_or((*from_layer, *to_layer), |v| (v.from_layer, v.to_layer));
+                for l in from..=to {
                     if let Some(gl) = copper_layers.get_mut(l) {
-                        let d_mm = to_mm(board, (ps.radius_on(l).max(1) * 2) as f64);
+                        let d_mm = own.and_then(|v| *v.sizes.get(l)?)
+                            .unwrap_or_else(|| to_mm(board, (ps.radius_on(l).max(1) * 2) as f64));
                         gl.flash_circle(x, y, d_mm);
                     }
                 }
                 let drill_r = if ps.drill_radius > 0 {
                     ps.drill_radius
                 } else {
-                    (ps.radius_on(*from_layer) / 2).max(1)
+                    (ps.radius_on(from) / 2).max(1)
                 };
-                let d_mm = to_mm(board, (drill_r * 2) as f64);
-                let d_um = (d_mm * 1000.0).round() as i64;
-                if d_um >= 100 {
-                    drills.entry(d_um).or_default().push((x, y));
-                }
+                let d_mm = own.and_then(|v| v.drill).unwrap_or_else(|| to_mm(board, (drill_r * 2) as f64));
+                let set = if (from, to) == whole { DrillSet::Plated } else { DrillSet::Span(from, to) };
+                drills.add(set, d_mm, (x, y), None);
             }
             ItemKind::ConductionArea { .. } | ItemKind::ObstacleArea { .. } => {}
         }
     }
 
-    // Board outline
-    let outline: Vec<(f64, f64)> = if board.boundary_poly.len() >= 3 {
-        let mut pts: Vec<(f64, f64)> = board
-            .boundary_poly
-            .iter()
-            .map(|p| pt_mm(board, *p))
-            .collect();
-        if let Some(&first) = pts.first() {
-            pts.push(first);
+    // Board outline, with every cutout
+    let size;
+    if let Some(src) = source {
+        for hole in &src.holes {
+            let set = if hole.plated { DrillSet::Plated } else { DrillSet::Unplated };
+            drills.add(set, hole.diameter, pt_mm(board, hole.center), hole.half_slot);
         }
-        pts
+        for land in &src.bare {
+            let at = pt_mm(board, land.center);
+            for (l, shape) in &land.copper {
+                if let Some(gl) = copper_layers.get_mut(*l) {
+                    fill_land(gl, at, shape, 0.0);
+                }
+            }
+            for (open, mask) in [(&land.front_mask, &mut f_mask), (&land.back_mask, &mut b_mask)] {
+                if let Some(shape) = open {
+                    fill_land(mask, at, shape, mask_expansion_mm);
+                }
+            }
+        }
+        for stroke in &src.edges {
+            edge_cuts.draw_stroke(stroke);
+        }
+        size = bounds(&src.edges);
     } else {
-        let (lx, ly) = pt_mm(board, IntPoint::new(board.bounding_box.lx, board.bounding_box.ly));
-        let (rx, uy) = pt_mm(board, IntPoint::new(board.bounding_box.rx, board.bounding_box.uy));
-        vec![(lx, ly), (rx, ly), (rx, uy), (lx, uy), (lx, ly)]
-    };
-    edge_cuts.draw_polyline(&outline, 0.10);
+        let outline: Vec<Pt> = if board.boundary_poly.len() >= 3 {
+            board.boundary_poly.iter().map(|p| pt_mm(board, *p)).collect()
+        } else {
+            let (lx, ly) = pt_mm(board, IntPoint::new(board.bounding_box.lx, board.bounding_box.ly));
+            let (rx, uy) = pt_mm(board, IntPoint::new(board.bounding_box.rx, board.bounding_box.uy));
+            vec![(lx, ly), (rx, ly), (rx, uy), (lx, uy)]
+        };
+        let steps = outline.iter().cycle().skip(1).take(outline.len()).map(|p| Step::Line(*p)).collect();
+        let stroke = Stroke { start: outline[0], steps, width: 0.10 };
+        edge_cuts.draw_stroke(&stroke);
+        size = bounds(&[stroke]);
+    }
 
-    // Excellon metric drill file
-    let drl_name = format!("{stem}.drl");
-    let mut drl = String::with_capacity(4096);
-    let _ = writeln!(drl, "M48");
-    let _ = writeln!(drl, ";DRILL file {{BoardLab freerouting-rs 0.1.0}}");
-    let _ = writeln!(drl, ";FORMAT={{-:-/ absolute / metric / decimal}}");
-    let _ = writeln!(drl, "FMAT,2");
-    let _ = writeln!(drl, "METRIC");
-    let mut tool_summary: Vec<(usize, f64, usize)> = Vec::new();
-    for (idx, (&d_um, hits)) in drills.iter().enumerate() {
-        let t = idx + 1;
-        let d_mm = (d_um as f64) / 1000.0;
-        let _ = writeln!(drl, "T{t}C{d_mm:.4}");
-        tool_summary.push((t, d_mm, hits.len()));
-    }
-    let _ = writeln!(drl, "%");
-    let _ = writeln!(drl, "G90");
-    let _ = writeln!(drl, "G05");
-    for (idx, hits) in drills.values().enumerate() {
-        let t = idx + 1;
-        let _ = writeln!(drl, "T{t}");
-        for &(x, y) in hits {
-            let _ = writeln!(drl, "X{x:.4}Y{y:.4}");
-        }
-    }
-    let _ = writeln!(drl, "T0");
-    let _ = writeln!(drl, "M30");
+    // A board without holes still gets its plated file, as it always has.
+    drills.0.entry(DrillSet::Plated).or_default();
 
     // Write all files (directory creation is best-effort for WASI virtual FS compatibility)
     let _ = fs::create_dir_all(out_dir);
@@ -406,39 +519,50 @@ pub fn export_fab(board: &Board, out_dir: &Path, stem: &str) -> Result<String, S
             .map_err(|e| format!("failed to write Gerber {}: {e}", p.display()))?;
         manifest_files.push((gl.filename.clone(), gl.function.clone(), content.len()));
     }
-    {
-        let p = out_dir.join(&drl_name);
-        fs::write(&p, &drl)
-            .map_err(|e| format!("failed to write Excellon drill {}: {e}", p.display()))?;
-        manifest_files.push((
-            drl_name.clone(),
-            format!("Plated,1,{layer_count},PTH"),
-            drl.len(),
-        ));
+    let mut drill_tools: Vec<String> = Vec::new();
+    let (mut total_holes, mut unplated_holes, mut slots) = (0, 0, 0);
+    for (set, tools) in &drills.0 {
+        let (suffix, function) = match *set {
+            DrillSet::Plated => ("PTH".to_string(), format!("Plated,1,{layer_count},PTH")),
+            DrillSet::Unplated => ("NPTH".to_string(), format!("NonPlated,1,{layer_count},NPTH")),
+            DrillSet::Span(a, b) => {
+                let kind = if a == 0 || b + 1 == layer_count { "Blind" } else { "Buried" };
+                (format!("L{}-L{}", a + 1, b + 1), format!("Plated,{},{},{kind}", a + 1, b + 1))
+            }
+        };
+        let name = format!("{stem}-{suffix}.drl");
+        let text = excellon(&function, tools);
+        let p = out_dir.join(&name);
+        fs::write(&p, &text).map_err(|e| format!("failed to write Excellon drill {}: {e}", p.display()))?;
+        for (i, (tool, hits)) in tools.iter().enumerate() {
+            let long = hits.iter().filter(|h| h.slot.is_some()).count();
+            total_holes += hits.len();
+            slots += long;
+            if *set == DrillSet::Unplated {
+                unplated_holes += hits.len();
+            }
+            drill_tools.push(format!(
+                "{{\"file\":{},\"tool\":\"T{}\",\"diameter_mm\":{},\"plated\":{},\"hits\":{},\"slots\":{long}}}",
+                json_str(&name), i + 1, fmt_f64(*tool as f64 / 10_000.0), *set != DrillSet::Unplated, hits.len()
+            ));
+        }
+        manifest_files.push((name, function, text.len()));
     }
 
     // Board dimensions
-    let (mut min_x, mut min_y, mut max_x, mut max_y) =
-        (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for &(x, y) in &outline {
-        min_x = min_x.min(x);
-        min_y = min_y.min(y);
-        max_x = max_x.max(x);
-        max_y = max_y.max(y);
-    }
-    let width_mm = if min_x.is_finite() { (max_x - min_x).max(0.0) } else { 0.0 };
-    let height_mm = if min_y.is_finite() { (max_y - min_y).max(0.0) } else { 0.0 };
-    let total_holes: usize = tool_summary.iter().map(|t| t.2).sum();
+    let (width_mm, height_mm) = size.map_or((0.0, 0.0), |(lo, hi)| (hi.0 - lo.0, hi.1 - lo.1));
 
     let mut manifest = String::with_capacity(2048);
     let _ = write!(
         manifest,
-        "{{\"design_name\":{},\"layer_count\":{},\"width_mm\":{},\"height_mm\":{},\"total_holes\":{},\"has_unfilled_zones\":{},\"files\":[",
+        "{{\"design_name\":{},\"layer_count\":{},\"width_mm\":{},\"height_mm\":{},\"total_holes\":{},\"unplated_holes\":{},\"slots\":{},\"has_unfilled_zones\":{},\"files\":[",
         json_str(&board.design_name),
         layer_count,
         fmt_f64(width_mm),
         fmt_f64(height_mm),
         total_holes,
+        unplated_holes,
+        slots,
         !board.pour.zones.is_empty()
     );
     for (i, (fname, func, bytes)) in manifest_files.iter().enumerate() {
@@ -454,25 +578,29 @@ pub fn export_fab(board: &Board, out_dir: &Path, stem: &str) -> Result<String, S
         );
     }
     manifest.push_str("],\"drill_tools\":[");
-    for (i, (t, d_mm, count)) in tool_summary.iter().enumerate() {
-        if i > 0 {
-            manifest.push(',');
-        }
-        let _ = write!(
-            manifest,
-            "{{\"tool\":\"T{}\",\"diameter_mm\":{},\"hits\":{}}}",
-            t,
-            fmt_f64(*d_mm),
-            count
-        );
-    }
+    manifest.push_str(&drill_tools.join(","));
     manifest.push_str("],\"notes\":[");
-    let notes = [
+    let mut notes = vec![
         "RS-274X Gerbers use metric 4.6 absolute coordinates (Y-up) and X2 FileFunction attributes.",
-        "Excellon .drl exports plated through-hole (PTH) pads and vias only; non-plated mounting holes (NPTH) are not exported in Step 1 and must be verified/exported in KiCad before ordering.",
+        "Excellon files are metric with decimal points: plated holes in -PTH.drl, unplated ones in -NPTH.drl, and blind or buried vias in a file for each layer span. Slots use G85.",
         "Copper pour zones are not polygon-refilled in Step 1 fab export; for boards with copper pours, refill zones in KiCad before production ordering.",
         "Always inspect exported Gerber and Excellon files in an independent Gerber viewer before submitting to a PCB manufacturer.",
     ];
+    if source.is_some_and(|s| s.edges.is_empty()) {
+        notes.push("The board file has no outline on Edge.Cuts, so the outline Gerber is empty. Draw the outline in KiCad before ordering.");
+    }
+    if guessed_drill {
+        notes.push("Some vias have no drill size in the board file. They use BoardLab's default, so check the drill files against KiCad.");
+    }
+    if source.is_some_and(|s| s.unread_land) {
+        notes.push("The copper and mask opening of some unplated pads have a shape that cannot be exported and are missing. Check them in KiCad.");
+    }
+    if source.is_some_and(|s| s.machining) {
+        notes.push("The board has backdrills, counterbores or countersinks, which these files leave out. Export the fabrication files from KiCad.");
+    }
+    if source.is_some_and(|s| s.unread_edges) {
+        notes.push("Text or another object on Edge.Cuts cannot be exported and is missing from the outline Gerber. Check the outline in KiCad.");
+    }
     for (i, n) in notes.iter().enumerate() {
         if i > 0 {
             manifest.push(',');
@@ -490,6 +618,27 @@ pub fn export_fab(board: &Board, out_dir: &Path, stem: &str) -> Result<String, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arcs_circles_and_slots_are_written_as_such() {
+        let mut gl = GerberLayer::new("t.gm1".into(), "Profile,NP".into());
+        gl.draw_stroke(&Stroke {
+            start: (10.0, 0.0),
+            steps: vec![Step::Arc((0.0, 10.0), (-10.0, 0.0)), Step::Line((10.0, 0.0))],
+            width: 0.05,
+        });
+        gl.draw_stroke(&Stroke { start: (3.0, 0.0), steps: vec![Step::Arc((-3.0, 0.0), (3.0, 0.0))], width: 0.0 });
+        let text = gl.render("demo");
+        assert!(text.contains("G75*\nD10*\nX10000000Y0D02*\nG03*\nX-10000000Y0I-10000000J0D01*\nG01*\nX10000000Y0D01*\n"));
+        assert!(text.contains("D11*\nX3000000Y0D02*\nG03*\nX3000000Y0I-3000000J0D01*\n"));
+        assert!(text.contains("%ADD10C,0.050000*%") && text.contains("%ADD11C,0.100000*%"));
+
+        let mut drills = Drills::default();
+        drills.add(DrillSet::Plated, 1.0, (5.0, -0.5), Some((0.0, 0.5)));
+        drills.add(DrillSet::Plated, 0.075, (1.0, 1.0), None);
+        let text = excellon("Plated,1,2,PTH", &drills.0[&DrillSet::Plated]);
+        assert!(text.contains("T1C0.0750\nT2C1.0000\n%\nG90\nG05\nT1\nX1.0000Y1.0000\nT2\nX5.0000Y-1.0000G85X5.0000Y0.0000\nT0\nM30\n"));
+    }
 
     #[test]
     fn gerber_render_produces_valid_rs274x_header_and_footer() {

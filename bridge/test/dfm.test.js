@@ -148,12 +148,13 @@ test('a known net can still be missing a pin or an open connection', async () =>
   const extra = part('J2', [120, 110], smd(1, '0 0', 1));
   const open = await measure(kicad(ROOMY + extra));
   assert.equal(rule(checkDfm(open), 'unrouted_nets').status, 'fail');
-  const lost = await measure(kicad(ROOMY + extra.replace('(layers "F.Cu")', '(layers "F&B.Cu")')));
-  assert.equal(lost.inspect.stats.open_connections, 0);
-  assert.equal(rule(checkDfm(lost), 'unrouted_nets').status, 'unknown');
+  const both = await measure(kicad(ROOMY + extra.replace('(layers "F.Cu")', '(layers "F&B.Cu")')));
+  assert.equal(both.inspect.stats.open_connections, 1, 'the router reads pads on both outer layers');
   const { inspect } = open;
   const boardBytes = Buffer.from(kicad(ROOMY + extra));
-  for (const partial of [{ nets: [] }, { nets: inspect.nets.map(n => ({ ...n, open_connections: undefined })) },
+  const lost = inspect.nets.map(n => ({ ...n, open_connections: 0, pin_count: Math.max(0, n.pin_count - 1) }));
+  for (const partial of [{ nets: [] }, { nets: lost, stats: { ...inspect.stats, open_connections: 0 } },
+    { nets: inspect.nets.map(n => ({ ...n, open_connections: undefined })) },
     { stats: { ...inspect.stats, open_connections: 0 } }]) {
     const report = checkDfm(measureDfm({ inspect: { ...inspect, ...partial }, boardBytes }));
     assert.equal(rule(report, 'unrouted_nets').status, 'unknown');
@@ -161,9 +162,9 @@ test('a known net can still be missing a pin or an open connection', async () =>
 });
 
 test('a zero open count needs a path through the actual copper, including the back of a padstack', async () => {
-  const partial = async pads => {
+  const partial = async (pads, opens = 0) => {
     const m = await measure(kicad(ROOMY + part('J1', [120, 114], pads)));
-    assert.equal(m.inspect.stats.open_connections, 0);
+    assert.equal(m.inspect.stats.open_connections, opens);
     return rule(checkDfm(m), 'unrouted_nets');
   };
   const circles = x => smd(1, '0 0', 3, '1 1', 'circle') + smd(2, `${x} 0.39`, 3, '1 1', 'circle');
@@ -172,7 +173,7 @@ test('a zero open count needs a path through the actual copper, including the ba
   const stack = thru(1, '0 0', 3, '2 2', 0.5).replace(/\)$/,
     '(padstack (mode front_inner_back) (layer "B.Cu" (shape circle) (size 1.2 1.2))))');
   const back = x => smd(2, `${x} 0`, 3, '1 1', 'circle').replace('F.Cu', 'B.Cu');
-  assert.equal((await partial(stack + back(1.3))).status, 'unknown');
+  assert.equal((await partial(stack + back(1.3), 1)).status, 'fail', 'the router reads the smaller land on the back');
   assert.equal((await partial(stack + back(1))).status, 'pass', 'the barrel joins the two faces');
 });
 

@@ -3,6 +3,9 @@
 // Pure Rust std implementation (zero external crates).
 // Modified 2026-12-24: new copper never reuses a UUID that is already in the file, and the board
 // outline is the largest Edge.Cuts loop rather than the one with most points.
+// Modified 2026-12-27: reads KiCad 5 arcs, and curves, arcs in polygons and rounded rectangles on
+// Edge.Cuts, follows curves there within 0.01 mm, and gives pads and vias their own copper on each
+// layer of a KiCad 9 padstack. Shares its readers with the fabrication export (fabsrc.rs).
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -12,6 +15,7 @@ use crate::board::{
     Board, ClearanceMatrix, FixedState, Item, ItemKind, Layer, Net, NetClass, PadConn, PadShape,
     Padstack, PourInfo, PourZone, SearchTree,
 };
+use crate::fabsrc::{arc_points, own_layer, drawing_path, flatten, Step};
 use crate::geom::{IntBox, IntOctagon, IntPoint};
 use crate::sexp::{parse, Sexp};
 
@@ -19,7 +23,7 @@ use crate::sexp::{parse, Sexp};
 const MM_SCALE: f64 = 10_000.0;
 
 #[inline]
-fn mm_i32(mm: f64) -> i32 {
+pub fn mm_i32(mm: f64) -> i32 {
     (mm * MM_SCALE).round() as i32
 }
 
@@ -37,7 +41,7 @@ fn to_kicad_xy(p: IntPoint) -> (f64, f64) {
 /// Transform a footprint-local KiCad (Y-down) point `(lx, ly)` by footprint origin `(fx, fy)`
 /// and footprint angle `fp_rot_deg` (KiCad CCW-in-Y-up convention), returning Board Y-up `IntPoint`.
 #[inline]
-fn fp_local_to_board(fx: f64, fy: f64, fp_rot_deg: f64, lx: f64, ly: f64) -> IntPoint {
+pub fn fp_local_to_board(fx: f64, fy: f64, fp_rot_deg: f64, lx: f64, ly: f64) -> IntPoint {
     let rad = fp_rot_deg.to_radians();
     let cos = rad.cos();
     let sin = rad.sin();
@@ -609,7 +613,7 @@ fn chain_edge_segments(segs: &[Seg2D]) -> Vec<IntPoint> {
         .collect()
 }
 
-fn extract_xy(node: &Sexp, key: &str) -> Option<(f64, f64)> {
+pub fn extract_xy(node: &Sexp, key: &str) -> Option<(f64, f64)> {
     let sub = node.find_first(key)?.as_list()?;
     if sub.len() >= 3 {
         Some((sub[1].as_f64()?, sub[2].as_f64()?))
@@ -618,7 +622,7 @@ fn extract_xy(node: &Sexp, key: &str) -> Option<(f64, f64)> {
     }
 }
 
-fn extract_at(node: &Sexp) -> Option<(f64, f64, f64)> {
+pub fn extract_at(node: &Sexp) -> Option<(f64, f64, f64)> {
     let sub = node.find_first("at")?.as_list()?;
     if sub.len() >= 3 {
         let x = sub[1].as_f64()?;
@@ -630,14 +634,14 @@ fn extract_at(node: &Sexp) -> Option<(f64, f64, f64)> {
     }
 }
 
-fn extract_layer_atom<'s>(node: &'s Sexp<'_>) -> Option<&'s str> {
+pub fn extract_layer_atom<'s>(node: &'s Sexp<'_>) -> Option<&'s str> {
     node.find_first("layer")?
         .as_list()?
         .get(1)?
         .as_atom()
 }
 
-fn extract_stroke_width(node: &Sexp) -> f64 {
+pub fn extract_stroke_width(node: &Sexp) -> f64 {
     if let Some(st) = node.find_first("stroke") {
         if let Some(w) = st
             .find_first("width")
@@ -771,11 +775,7 @@ fn insert_graphic_obstacle(
             }
         }
         "gr_arc" | "fp_arc" => {
-            if let (Some((sx, sy)), Some((mx, my)), Some((ex, ey))) = (
-                extract_xy(node, "start"),
-                extract_xy(node, "mid"),
-                extract_xy(node, "end"),
-            ) {
+            if let Some(((sx, sy), (mx, my), (ex, ey))) = arc_points(node) {
                 let pts = discretize_arc_3pt(sx, sy, mx, my, ex, ey, 8);
                 for w in pts.windows(2) {
                     let a = xform(w[0].0, w[0].1);
@@ -1543,6 +1543,21 @@ pub fn load_kicad_pcb(path: &Path) -> Result<Board, String> {
                 (x, y)
             }
         };
+        // Shapes with parts that the plain cases below do not follow.
+        let bent = node.find_first("radius").is_some()
+            || node.find_first("pts").is_some_and(|p| p.find_first("arc").is_some())
+            || matches!(node.head(), Some("gr_curve" | "fp_curve"));
+        if bent {
+            if let Some((start, steps)) = drawing_path(node) {
+                let pts: Vec<(f64, f64)> = flatten(start, &steps, 0.01).iter().map(|p| xf(p.0, p.1)).collect();
+                for w in pts.windows(2) {
+                    segs.push((w[0], w[1]));
+                    fb.push(kicad_pt(w[0].0, w[0].1));
+                    fb.push(kicad_pt(w[1].0, w[1].1));
+                }
+            }
+            return;
+        }
         match node.head().unwrap_or("") {
             "gr_line" | "fp_line" => {
                 if let (Some(a), Some(b)) = (extract_xy(node, "start"), extract_xy(node, "end")) {
@@ -1554,12 +1569,8 @@ pub fn load_kicad_pcb(path: &Path) -> Result<Board, String> {
                 }
             }
             "gr_arc" | "fp_arc" => {
-                if let (Some(s), Some(m), Some(e)) = (
-                    extract_xy(node, "start"),
-                    extract_xy(node, "mid"),
-                    extract_xy(node, "end"),
-                ) {
-                    let pts = discretize_arc_3pt(s.0, s.1, m.0, m.1, e.0, e.1, 16);
+                if let Some((s, m, e)) = arc_points(node) {
+                    let pts = flatten(s, &[Step::Arc(m, e)], 0.01);
                     for w in pts.windows(2) {
                         let pa = xf(w[0].0, w[0].1);
                         let pb = xf(w[1].0, w[1].1);
@@ -1590,7 +1601,7 @@ pub fn load_kicad_pcb(path: &Path) -> Result<Board, String> {
             "gr_circle" | "fp_circle" => {
                 if let (Some((cx, cy)), Some((ex, ey))) = (extract_xy(node, "center"), extract_xy(node, "end")) {
                     let r = (ex - cx).hypot(ey - cy);
-                    let n = 32;
+                    let n = flatten((ex, ey), &[Step::Arc((2.0 * cx - ex, 2.0 * cy - ey), (ex, ey))], 0.01).len().max(33) - 1;
                     for i in 0..n {
                         let a0 = (i as f64) * std::f64::consts::TAU / (n as f64);
                         let a1 = ((i + 1) as f64) * std::f64::consts::TAU / (n as f64);
@@ -1978,6 +1989,8 @@ pub fn load_kicad_pcb(path: &Path) -> Result<Board, String> {
                     let Some(lname) = tok.as_atom() else { continue };
                     if lname == "*.Cu" {
                         pad_layers.extend(0..n_layers);
+                    } else if lname == "F&B.Cu" {
+                        pad_layers.extend([0, n_layers - 1]);
                     } else if let Some(&li) = layer_by_name.get(lname) {
                         pad_layers.push(li);
                     }
@@ -1992,10 +2005,19 @@ pub fn load_kicad_pcb(path: &Path) -> Result<Board, String> {
                 continue;
             }
 
-            let base_shape = build_kicad_pad_shape(pnode, pad_shape_kind, sw, sh, pad_abs_rot);
+            let base_shape = build_kicad_pad_shape(pnode, None, pad_shape_kind, sw, sh, pad_abs_rot);
             let mut shapes: Vec<Option<PadShape>> = vec![None; n_layers];
+            let own = |li: usize| own_layer(pnode, li, n_layers - 1, &layer_by_name);
+            let own_size = |o: &Sexp| extract_xy(o, "size").map_or((sw, sh), |(w, h)| (mm_i32(w).max(2), mm_i32(h).max(2)));
             for &li in &pad_layers {
-                shapes[li] = Some(base_shape.clone());
+                shapes[li] = Some(match own(li) {
+                    Some(o) => {
+                        let kind = o.find_first("shape").and_then(|n| n.as_list()?.get(1)?.as_atom()).unwrap_or(pad_shape_kind);
+                        let (w, h) = own_size(o);
+                        build_kicad_pad_shape(pnode, Some(o), kind, w, h, pad_abs_rot)
+                    }
+                    None => base_shape.clone(),
+                });
             }
 
             let net_no = pnode
@@ -2034,8 +2056,14 @@ pub fn load_kicad_pcb(path: &Path) -> Result<Board, String> {
                 } else {
                     0
                 };
-                let keep_r = drill_r.max(sw.max(sh) / 2) + extra_hole_cl;
                 for li in 0..n_layers {
+                    let (w, h) = own(li).map_or((sw, sh), own_size);
+                    // Around the hole, and far enough to cover copper that is shifted from it.
+                    let shift = own(li).or_else(|| pnode.find_first("drill")).and_then(|d| extract_xy(d, "offset"))
+                        .map_or(0, |(x, y)| mm_i32(x.hypot(y)));
+                    let kind = own(li).and_then(|o| o.find_first("shape")?.as_list()?.get(1)?.as_atom()).unwrap_or(pad_shape_kind);
+                    let reach = if matches!(kind, "circle" | "oval") { w.max(h) / 2 } else { (w as f64 * 0.5).hypot(h as f64 * 0.5).ceil() as i32 };
+                    let keep_r = drill_r.max(reach + shift) + extra_hole_cl;
                     board.insert_item(Item {
                         id: 0,
                         net_no: 0,
@@ -2331,15 +2359,18 @@ pub fn load_kicad_pcb(path: &Path) -> Result<Board, String> {
         let cl_class = if net_no > 0 { board.clearance_class_for_net(net_no) } else { 1 };
         let vr = mm_i32(sz_mm * 0.5).max(1);
         let vdr = mm_i32(dr_mm * 0.5).max(1);
+        let radii: Vec<i32> = (0..n_layers).map(|l| {
+            own_layer(vnode, l, n_layers - 1, &layer_by_name).and_then(|o| child_f64(o, "size")).map_or(vr, |d| mm_i32(d * 0.5).max(1))
+        }).collect();
         let ps_idx = board
             .padstacks
             .iter()
-            .position(|ps| (ps.radius_on(0) - vr).abs() <= 5 && (ps.drill_radius - vdr).abs() <= 5)
+            .position(|ps| (ps.drill_radius - vdr).abs() <= 5 && radii.iter().enumerate().all(|(l, r)| (ps.radius_on(l) - r).abs() <= 5))
             .unwrap_or_else(|| {
                 let idx = board.padstacks.len();
                 board.padstacks.push(Padstack {
                     name: format!("Via_fixed_{idx}"),
-                    shapes: vec![Some(PadShape::Circle { cx: 0, cy: 0, radius: vr }); n_layers],
+                    shapes: radii.iter().map(|&radius| Some(PadShape::Circle { cx: 0, cy: 0, radius })).collect(),
                     attach_allowed: false,
                     drill_radius: vdr,
                 });
@@ -2457,6 +2488,7 @@ fn shift_pad_shape(shape: PadShape, ox: i32, oy: i32) -> PadShape {
 
 fn build_kicad_pad_shape(
     pnode: &Sexp,
+    own: Option<&Sexp>,
     kind: &str,
     sw: i32,
     sh: i32,
@@ -2466,8 +2498,9 @@ fn build_kicad_pad_shape(
     let hh = (sh / 2).max(1);
     // KiCad `(drill ... (offset ox oy))` shifts the pad copper center relative to the drill/anchor
     // in pad-local coordinates (Y-down in KiCad -> negated Y in board coords) before rotation.
-    let (ox, oy) = pnode
-        .find_first("drill")
+    // A padstack layer has its own offset, or none.
+    let (ox, oy) = own
+        .or_else(|| pnode.find_first("drill"))
         .and_then(|d| extract_xy(d, "offset"))
         .map(|(x, y)| (mm_i32(x), mm_i32(-y)))
         .unwrap_or((0, 0));
@@ -2500,7 +2533,7 @@ fn build_kicad_pad_shape(
                 IntPoint::new(hw, hh),
                 IntPoint::new(-hw, hh),
             ];
-            if let Some(prims) = pnode.find_first("primitives") {
+            if let Some(prims) = own.unwrap_or(pnode).find_first("primitives") {
                 for pr in prims.as_list().unwrap_or(&[]).iter().skip(1) {
                     match pr.head().unwrap_or("") {
                         "gr_poly" => {
@@ -2533,8 +2566,9 @@ fn build_kicad_pad_shape(
             PadShape::Polygon { pts }
         }
         "roundrect" => {
-            let rratio = pnode
-                .find_first("roundrect_rratio")
+            let rratio = own
+                .and_then(|o| o.find_first("roundrect_rratio"))
+                .or_else(|| pnode.find_first("roundrect_rratio"))
                 .and_then(|n| n.as_list())
                 .and_then(|l| l.get(1))
                 .and_then(|v| v.as_f64())

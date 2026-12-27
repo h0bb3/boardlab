@@ -75,9 +75,9 @@ test('every demo is drawn to scale with each hole of the Drills table at its pla
   }
 });
 
-test('the drawing says what the drill and outline files leave out', async () => {
+test('the drawing points out holes outside the board and vias that do not go through', async () => {
   const pic = draw(await demo('pic_programmer'));
-  assert.deepEqual(pic.info.warnings, ['BoardLab’s Excellon file leaves out the 7 unplated round holes in this table.']);
+  assert.deepEqual(pic.info.warnings, []);
   assert.equal(pic.info.title, 'SERIAL PIC PROGRAMMER');
   const board = await load(`(kicad_pcb (version 20240108) (generator "test") (general (thickness 1.6))
     (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user)) (net 0 "") (net 1 "A")
@@ -90,8 +90,8 @@ test('the drawing says what the drill and outline files leave out', async () => 
   const { info, text } = draw(board);
   assert.equal(info.cutouts, 1);
   assert.equal(info.outline_verified, true);
-  assert.equal(info.warnings.length, 5);
-  for (const words of [/1 hole in the table lies outside the board or in a cutout/, /1 blind, buried or micro via\./, /1 unplated round hole /, /mill the 1 plated slot /, /the 1 cutout /]) {
+  assert.equal(info.warnings.length, 2);
+  for (const words of [/1 hole in the table lies outside the board or in a cutout/, /1 blind, buried or micro via\. .* split by span/]) {
     assert.ok(info.warnings.some(w => words.test(w)), String(words));
   }
   assert.match(text, /transform="rotate\(-120\)"/, 'the long axis of the slot, clockwise on paper');
@@ -103,13 +103,14 @@ const edge = (kind, points) => `(${kind} ${points} (stroke (width 0.05) (type so
 const via = (x, y, drill, more = '') => `(via ${more} (at ${x} ${y}) (size 0.6) (drill ${drill}) (layers "F.Cu" "B.Cu") (net 1))`;
 const rule = (info, words) => assert.ok(info.warnings.some(w => words.test(w)), `${words} in ${info.warnings.join(' | ')}`);
 
-test('outlines the router reads differently, crossing outlines and holes in cutouts are pointed out', async () => {
-  // KiCad 5: centre, start and angle. The router takes the cutout for the board.
+test('KiCad 5 arcs, crossing outlines and holes in cutouts are pointed out', async () => {
+  // KiCad 5: centre, start and angle.
   const arc = '(gr_arc (start 20 20) (end 10 20) (angle 180) (layer "Edge.Cuts") (width 0.05)) (gr_line (start 10 20) (end 30 20) (layer "Edge.Cuts") (width 0.05))';
-  const old = draw(await kicad(`${arc} ${edge('gr_rect', '(start 18 16) (end 22 18)')}`)).info;
+  const board5 = await kicad(`${arc} ${edge('gr_rect', '(start 18 16) (end 22 18)')}`);
+  const old = draw(board5).info;
   assert.deepEqual([old.width_mm, old.height_mm, old.outline_verified], [20, 10, true]);
-  rule(old, /outline Gerber does not match this outline\. It measures 4\.00 × 2\.00 mm/);
-  rule(draw(await kicad(arc)).info, /outline Gerber does not match/);
+  assert.deepEqual([old.cutouts, old.warnings], [1, []]);
+  assert.ok(Math.abs(board5.inspect.bounds_mm.width - 20) < 0.05, 'the router takes the board, not the cutout');
   const bow = draw(await kicad(edge('gr_poly', '(pts (xy 0 0) (xy 40 20) (xy 40 0) (xy 0 20))'))).info;
   assert.equal(bow.outline_verified, false);
   const inside = draw(await kicad(`${edge('gr_rect', '(start 0 0) (end 80 60)')} ${edge('gr_rect', '(start 25 10) (end 55 40)')} ${via(35, 25, 0.3)} ${via(10, 10, 0.3)}`)).info;
@@ -123,10 +124,9 @@ test('small, similar, tight and slotted holes stay readable and as designed', as
   const board = edge('gr_rect', '(start 0 0) (end 120 80)');
   const tiny = draw(await kicad(`${board} ${via(20, 20, 0.08)} ${via(30, 20, 0.254)} ${via(40, 20, 0.255)}`)).info;
   assert.deepEqual(tiny.drill_table.map(g => [g.diameter_mm, g.count]), [[0.08, 1], [0.254, 1], [0.255, 1]]);
-  rule(tiny, /leaves out the 1 hole under 0\.1 mm/);
   const pads = [30, 90].map((turn, i) => `(footprint "T:J" (layer "F.Cu") (at ${40 + 30 * i} 40) (pad "1" thru_hole oval (at 0 0 ${turn}) (size 2 3) (drill oval 1 2) (layers "*.Cu") (net 1 "A")))`);
   const slots = draw(await kicad(`${board} ${pads.join(' ')}`));
-  rule(slots.info, /It drills a round hole as wide as the slot is long/);
+  assert.deepEqual(slots.info.warnings, []);
   assert.equal(new Set([...slots.text.matchAll(/<path d="M-\S+ 0H\S+" stroke="\S+" stroke-width="0\.2" transform="rotate\((\S+)\)"/g)].map(m => m[1])).size, 2);
   const grid = Array.from({ length: 200 }, (_, i) => via(5 + 2.54 * (i % 20), 5 + 2.54 * Math.floor(i / 20), 0.3)).join(' ');
   const { text } = draw(await kicad(`${board} ${grid} ${via(100, 40, 0.25)} ${via(100.7, 40, 0.35)}`));

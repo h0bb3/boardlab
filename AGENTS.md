@@ -267,9 +267,7 @@ non-obvious facts here in the same commit as the work.
   hides all these mistakes. The inspection lacks unplated holes, slots,
   cutouts and the board thickness, so read them from the KiCad bytes. PIC
   Programmer has seven unplated holes (six 4.3 mm, one 3.5 mm) that the 3D
-  view does not show. It can also take a cutout for the board when the outline
-  has KiCad 5 arcs (centre, start and angle), so the largest closed Edge.Cuts
-  loop wins. Corners are whole 0.1 µm steps, which keeps the triangulation
+  view does not show. The largest closed Edge.Cuts loop is the board. Corners are whole 0.1 µm steps, which keeps the triangulation
   exact and shared edges identical. Of two overlapping
   openings the larger one wins. The other is left out and counted in
   `skipped_openings`, as are blind vias and openings across the edge. Export only measures the model (`measureStl`). A
@@ -325,7 +323,7 @@ non-obvious facts here in the same commit as the work.
   `router/src/kicad.rs`, `hidden.js`, and `stl.js`. Group by
   `(type, plated, diameter_mm, slot_length_mm)` sorted ascending by diameter
   with table-local `T1..Tn` tool IDs (which may differ from Excellon `.drl`
-  tool numbers because `.drl` groups by diameter only and omits NPTH), and
+  tool numbers, which start over in each file and group by diameter only), and
   export RFC 4180 Drill CSV (`tool,diameter_mm,slot_mm,type,plated,count`, dot
   decimal separator in every locale) via both the Export **Drills** card and
   `export_files({ kind: "drills" })` (requiring an up-to-date PCB, enforcing
@@ -392,13 +390,7 @@ non-obvious facts here in the same commit as the work.
   Ignore a stackup whose copper layers differ from the board's, and leave the
   dielectrics without a thickness on a board with four or more layers. The mask
   choice is separate from the Fab preview's, which is only a visual estimate.
-  The router's Excellon file omits unplated holes and everything under 0.1 mm,
-  drills a plated slot as a round hole of the slot's full length and takes blind
-  vias all the way through. Its outline Gerber omits cutouts, and with KiCad 5
-  arcs it can trace a cutout or a 2 × 2 m box instead of the board. The drawing
-  says so with counts and sizes. If the router's export changes, change those
-  notes too. The router also merges via drills that differ by 1 µm, so read
-  them from the board bytes. A proposal's drawing says it is not approved, on
+  A proposal's drawing says it is not approved, on
   the sheet and in its filename. A contour that crosses itself counts as
   unverified in DFM too. Symbols shrink one by one where holes are close, since
   they are opaque, and a slot needs its direction line for the same reason.
@@ -410,6 +402,31 @@ non-obvious facts here in the same commit as the work.
   `fab_drawing` and `export_files({ kind: "fab_drawing" })` return the same SVG
   and require an up-to-date PCB. Focused Chromium checks accept
   `--fab-drawing`, `--fab-drawing-live` and `--fab-drawing-mirror`.
+- **Holes and outline in the fabrication files (`router/src/fabsrc.rs`)** come from
+  the `.kicad_pcb` bytes, since the router's own board has round drills, one
+  outline polygon, through vias only and shared padstacks for via drills that
+  differ by 1 µm. `drills.js` and `dfm.js` read the same bytes.
+  `fab-export.test.js` compares all three, so change them together. Plated holes
+  go to `-PTH.drl` (always written), unplated ones to `-NPTH.drl` and each blind
+  or buried span to `-L1-L2.drl`. Slots are `G85` from end to end, with the short
+  side as the tool. A pad's saved angle is its total angle on the board, also in
+  a turned footprint. Arcs stay `G02`/`G03`. KiCad 5 saves an arc as centre
+  (`start`), first point (`end`) and `angle`, clockwise on screen. A board without
+  Edge.Cuts gets an empty outline and a manifest note, never the router's 2 × 2 m
+  box. Never use the router's `PadShape` for copper around an unplated hole: its
+  octagon reaches outside a rounded pad and shorted two nets that DFM passed.
+  `Land` is exact, per padstack layer. KiCad 5 leaves out a via drill that equals
+  the net class's, with `uvia_drill` for micro vias. A via between layers the
+  board lacks stops the export. Backdrills, countersinks and unreadable shapes
+  give a manifest note. Plated pads with rounded corners
+  use it too. Chamfered and custom ones still come from the router's shapes. The
+  router reads padstack sizes per layer
+  and follows Edge.Cuts curves within 0.01 mm (`ROUTER_ERROR` in `hidden.js`). Compared on 2026-12-27 with KiCad 9.0.9's own plot, rasterised by gerbv at
+  20 µm: drill files are identical on Zigbee, ECC83, Sonde Xilinx, PIC Programmer
+  and both fixtures, as are the outlines apart from subpixel differences on
+  curves. Known differences are pours (not filled) and the solder mask, which
+  always gets 0.05 mm of expansion whatever the board file says. gerbv refuses
+  `-O` and `-W` with many decimals and takes minutes on filled pours.
 - **PCB ruler** measures in board mm with positive Y up. Compare all visible
   pad and via centres within 12 CSS pixels together. The normal hit test
   prioritises DRC and vias, so it can choose a more distant point. Keep taps

@@ -7,6 +7,9 @@ import { boxShape, gap, insidePolygon, pointToSegment, shapeOf } from './geometr
 
 const point = node => [Number(node[1]), Number(node[2])];
 
+// How far the router's straight pieces are from a curve on Edge.Cuts, in mm (router/src/kicad.rs).
+const ROUTER_ERROR = 0.01;
+
 // How many straight pieces keep a curve within error mm.
 function chords(r, sweep, error) {
   return error && r > error ? Math.min(4096, Math.ceil(sweep / (2 * Math.acos(1 - error / r)))) : 0;
@@ -24,8 +27,8 @@ function arcPoints([ax, ay], [bx, by], [cx, cy], error) {
   const start = Math.atan2(ay - y, ax - x);
   const along = (px, py) => (((Math.atan2(py - y, px - x) - start) % turn) + turn) % turn;
   const sweep = along(bx, by) <= along(cx, cy) ? along(cx, cy) : along(cx, cy) - turn;
-  const slack = r * (1 - Math.cos(sweep / 32));
   const steps = Math.max(8, Math.ceil(Math.abs(sweep) * 16), chords(r, Math.abs(sweep), error));
+  const slack = ROUTER_ERROR + r * (1 - Math.cos(sweep / steps / 2));
   const pts = Array.from({ length: steps + 1 }, (_, i) => [x + r * Math.cos(start + (sweep * i) / steps), y + r * Math.sin(start + (sweep * i) / steps)]);
   return Object.assign(pts, { slack });
 }
@@ -36,18 +39,48 @@ function polyPoints(node, error) {
     : [point(p)]));
 }
 
+/** KiCad 5 saved an arc as its centre, its start and a clockwise angle. */
+export function withMiddle(node) {
+  const angle = Number(child(node, 'angle')?.[1]);
+  if (!/_arc$/.test(node[0]) || child(node, 'mid') || !angle) return node;
+  const [[cx, cy], [x, y]] = ['start', 'end'].map(name => point(child(node, name)));
+  const rest = node.slice(1).filter(n => Array.isArray(n) && !['start', 'end', 'angle'].includes(n[0]));
+  if (Math.abs(angle) >= 360) return [node[0].replace('arc', 'circle'), ['center', cx, cy], ['end', x, y], ...rest];
+  const at = degrees => {
+    const a = degrees * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+    return [cx + (x - cx) * c - (y - cy) * s, cy + (x - cx) * s + (y - cy) * c];
+  };
+  // DFM uses these arcs in custom pads too. Keep the copper stroke width.
+  return [node[0], ['start', x, y], ['mid', ...at(angle / 2)], ['end', ...at(angle)], ...rest];
+}
+
+// KiCad 10 can round the corners of a rectangle.
+function rectShape([ax, ay], [bx, by], radius, error) {
+  const box = boxShape([ax, ay, bx, by]);
+  const [x0, x1, y0, y1] = [Math.min(ax, bx), Math.max(ax, bx), Math.min(ay, by), Math.max(ay, by)];
+  const r = Math.min(radius, (x1 - x0) / 2, (y1 - y0) / 2);
+  if (!(r > 1e-6)) return box;
+  const k = r * (1 - Math.SQRT1_2);
+  const arcs = [
+    [[x1 - r, y0], [x1 - k, y0 + k], [x1, y0 + r]], [[x1, y1 - r], [x1 - k, y1 - k], [x1 - r, y1]],
+    [[x0 + r, y1], [x0 + k, y1 - k], [x0, y1 - r]], [[x0, y0 + r], [x0 + k, y0 + k], [x0 + r, y0]],
+  ].map(([a, b, c]) => arcPoints(a, b, c, error));
+  const pts = arcs.flat().filter((p, i, all) => Math.hypot(p[0] - all.at(i - 1)[0], p[1] - all.at(i - 1)[1]) > 1e-6);
+  return { ...box, pts, slack: arcs[0].slack };
+}
+
 /** A drawing as a shape in its own frame, KiCad's Y down. Closed drawings count as filled.
  * slack is how far the router's coarser version of a curve can be from this one. error asks for
  * more pieces, so none is further than that many mm from the curve. */
 export function drawing(node, error = 0) {
+  node = withMiddle(node);
   const kind = node[0].replace(/^[fg][pr]_/, '');
   const width = Number((child(node, 'width') ?? child(child(node, 'stroke') ?? [], 'width'))?.[1] ?? 0);
   const at = name => point(child(node, name));
   const r = width / 2;
   if (kind === 'line') return { pts: [at('start'), at('end')], r };
   if (kind === 'rect') {
-    const [[x0, y0], [x1, y1]] = [at('start'), at('end')];
-    return { ...boxShape([x0, y0, x1, y1]), r };
+    return { ...rectShape(at('start'), at('end'), Number(child(node, 'radius')?.[1] ?? 0), error), r };
   }
   if (kind === 'poly') return { pts: polyPoints(node, error), r, filled: true };
   if (kind === 'circle') {
@@ -57,7 +90,7 @@ export function drawing(node, error = 0) {
     const n = Math.max(64, chords(radius, 2 * Math.PI, error));
     const out = radius / Math.cos(Math.PI / n);
     const turn = (2 * Math.PI) / n;
-    return { pts: Array.from({ length: n }, (_, i) => [x + out * Math.cos(i * turn), y + out * Math.sin(i * turn)]), r, filled: true, slack: out - radius * Math.cos(Math.PI / 32) };
+    return { pts: Array.from({ length: n }, (_, i) => [x + out * Math.cos(i * turn), y + out * Math.sin(i * turn)]), r, filled: true, slack: out - radius + ROUTER_ERROR };
   }
   if (kind === 'arc' && child(node, 'mid')) {
     const pts = arcPoints(at('start'), at('mid'), at('end'), error);

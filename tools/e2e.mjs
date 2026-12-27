@@ -1973,7 +1973,7 @@ async function checkStalePcb(cdp, sessionId, shotDir, mobile, profileDir) {
   await click('gen-fab-btn');
   await wait('!!boardlab.state().fabCache && !boardlab.state().busy');
   const files = await js('boardlab.state().fabCache.files.map(f => f.name)');
-  assert.ok(files.includes('zigbee-dongle-F_Cu.gtl') && files.includes('zigbee-dongle.drl'));
+  assert.ok(files.includes('zigbee-dongle-F_Cu.gtl') && files.includes('zigbee-dongle-PTH.drl'));
 
   // An ERC error prevents all three recompile actions, even with a fully routed board.
   const disconnected = await run('set_no_connect', { pin: 'U1.1' });
@@ -3629,7 +3629,7 @@ async function checkFabDrawing(cdp, sessionId, shotDir, mobile, { profileDir }) 
       await shot(demo);
       if (demo !== 'sonde_xilinx') assert.match(await save(`${demo}-fab-drawing.svg`), /^<svg /);
     }
-    assert.match(await js(`${id('warnings')}.innerText`), /leaves out the 7 unplated round holes/);
+    assert.doesNotMatch(await js(`${id('warnings')}.innerText`), /leaves out|Excellon|Gerber/);
     await run('load_board', { demo: 'sonde_xilinx-dsn' });
     await open();
     assert.match(await js(`${id('warnings')}.innerText`), /DSN lacks reliable hole sizes/);
@@ -4011,7 +4011,7 @@ async function checkRevisionHistory(cdp, sessionId, shotDir, mobile) {
   await run('apply_proposal', { base_revision: preview.base_revision });
   await generate();
   const applied = await check(4);
-  assert.ok(applied.files.includes('zigbee-dongle-F_Cu.gtl') && applied.files.includes('zigbee-dongle.drl'));
+  assert.ok(applied.files.includes('zigbee-dongle-F_Cu.gtl') && applied.files.includes('zigbee-dongle-PTH.drl'));
   assert.equal(applied.steps[3][1], 'Routed (1 via, 0 open)');
   await run('undo');
   await run('undo');
@@ -4881,7 +4881,7 @@ async function main() {
       })()`
     );
     assert.ok(zigFab.names.includes('zigbee-dongle-F_Cu.gtl'));
-    assert.ok(zigFab.names.includes('zigbee-dongle.drl'));
+    assert.ok(zigFab.names.includes('zigbee-dongle-PTH.drl'));
     await cdp.evalJs(sessionId, `document.querySelector('[data-tab="export"]').click()`);
     await sleep(160);
     await cdp.shot(sessionId, shotDir, 'desktop-05-zigbee-export.png');

@@ -159,7 +159,10 @@ and RS-274X Gerber + Excellon drill export.
   specification. Copper pours are not measured, and BoardLab never places orders.
 - **Gerber ZIP:** After **Generate Gerbers & Excellon drill** in Export,
   **Download Gerber ZIP** packs the Gerber and drill files in one archive to
-  upload to a PCB manufacturer.
+  upload to a PCB manufacturer. The outline Gerber includes cutouts and true
+  arcs. Plated holes (`-PTH.drl`) and unplated holes (`-NPTH.drl`) have separate
+  Excellon files, with slots as `G85`. Blind and buried vias get one file for
+  each layer span.
 - **Pick & place** — Choose **Export → Download CPL CSV** for a
   [JLCPCB placement list](https://jlcpcb.com/help/article/pick-place-file-for-pcb-assembly)
   from the approved KiCad board. It includes surface-mount and through-hole
@@ -179,8 +182,8 @@ and RS-274X Gerber + Excellon drill export.
   a vector file that prints to scale at 100% on the sheet size it states.
   Thickness, stackup, solder mask and finish come from the KiCad file when it has
   them. Values marked * are BoardLab defaults, so confirm them before ordering.
-  The drawing also says what the generated Gerber and Excellon files leave out,
-  such as unplated holes, slots and cutouts. Agents use `fab_drawing`.
+  The drawing warns when the outline or a hole size cannot be verified. Agents use
+  `fab_drawing`.
 - **3D model for an enclosure** — Choose **Export → Download 3D STL** for the
   approved board in millimetres, ready for a slicer or CAD. The model rests on
   Z = 0 and is centred on the board in X and Y. Clear **Include components**

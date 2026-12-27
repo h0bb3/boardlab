@@ -115,33 +115,12 @@ function copperWeight(thickness) {
   return `${n(thickness * 1000)} µm${half && Math.abs(oz - half) < 0.06 ? ` (${half} oz)` : ''}`;
 }
 
-// The router keeps one drill size for vias that are nearly alike. The drawing shows what the file says.
-function withDesignedVias(board, items) {
-  const key = (x, y) => `${x.toFixed(3)},${y.toFixed(3)}`;
-  const drills = new Map(items.filter(i => i.kind === 'via' && i.drill).map(i => [key(...i.drill.axis[0]), i.drill.d]));
-  const vias = (board.inspect.vias ?? []).map(v => ({ ...v, drill_mm: drills.get(key(v.x_mm, v.y_mm)) ?? v.drill_mm }));
-  return { ...board, inspect: { ...board.inspect, vias } };
-}
-
-const ringArea = ring => Math.abs(ring.reduce((sum, [x, y], i) => sum + x * ring.at(i - 1)[1] - y * ring.at(i - 1)[0], 0)) / 2;
-
-// The size of BoardLab's outline Gerber when it does not follow the outline on the drawing, as with KiCad 5 arcs.
-function otherGerber({ inspect }, contour, box) {
-  const b = inspect.bounds_mm, own = inspect.outline_mm?.length >= 3 ? inspect.outline_mm : null;
-  const [xs, ys] = own ? [0, 1].map(k => own.map(p => p[k])) : [[b.min_x, b.max_x], [b.min_y, b.max_y]];
-  const other = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-  const [w, h] = [other[2] - other[0], other[3] - other[1]];
-  const area = ringArea(contour);
-  const same = other.every((v, i) => Math.abs(v - box[i]) < 0.1) && Math.abs((own ? ringArea(own) : w * h) - area) < 0.01 * area;
-  return same ? '' : `${mm(w)} × ${mm(h)} mm`;
-}
-
 /** Everything on the drawing, before it is laid out on a sheet. */
 export function fabDrawingData(board, options = {}) {
   const { inspect } = board;
   const read = readBoard(board);
   const spec = specify(board, options);
-  const summary = summarizeDrills(withDesignedVias(board, read.items));
+  const summary = summarizeDrills(board);
   const b = inspect.bounds_mm;
   const box = read.outline ?? [b.min_x, b.min_y, b.max_x, b.max_y];
   const verified = Boolean(read.outline) && !read.missing.outline;
@@ -158,13 +137,9 @@ export function fabDrawingData(board, options = {}) {
     : p[0] >= box[0] && p[0] <= box[2] && p[1] >= box[1] && p[1] <= box[3]);
   const beyond = all.filter(h => !onBoard([h.x_mm, h.y_mm])).length;
   const blind = read.items.filter(i => i.blind && !i.again).length;
-  const count = test => holes.reduce((sum, g) => sum + (test(g) ? g.count : 0), 0);
-  const slots = count(g => g.type === 'Slot' && g.plated), openSlots = count(g => g.type === 'Slot' && !g.plated);
-  const tiny = count(g => g.plated && Math.round((g.slot_length_mm ?? g.diameter_mm) * 1000) < 100); // As in router/src/fab.rs.
-  const npth = summary.by_type.NPTH;
   const defaults = [spec.thickness_mm, spec.solder_mask, spec.surface_finish, spec.stackup].some(s => s.source === DEFAULT);
   const dsn = inspect.format === 'dsn';
-  const gerber = !dsn && contour && verified ? otherGerber(board, contour, box) : '';
+  const machined = !dsn && /\((backdrill|tertiary_drill|(front|back)_post_machining)\s/.test(new TextDecoder().decode(board.boardBytes ?? new Uint8Array()));
   const layers = dsn ? '' : read.missing.layers ?? '';
   const warnings = [
     options.proposal && 'Unapproved routing proposal. Do not manufacture from this drawing.',
@@ -172,13 +147,8 @@ export function fabDrawingData(board, options = {}) {
     dsn ? 'A Specctra DSN lacks reliable hole sizes, so the drill table can be incomplete. Use the original KiCad board.'
       : read.missing.drill && `The drill table can be incomplete or use default sizes. ${read.missing.drill}`,
     beyond > 0 && `${plural(beyond, 'hole')} in the table ${beyond === 1 ? 'lies' : 'lie'} outside the board or in a cutout.`,
-    blind > 0 && `The table includes ${plural(blind, 'blind, buried or micro via')}. Their layer spans are not on this drawing, and BoardLab’s Excellon file drills them all the way through.`,
-    npth > 0 && `BoardLab’s Excellon file leaves out the ${plural(npth, 'unplated round hole')} in this table.`,
-    slots > 0 && `BoardLab’s Excellon file does not mill the ${plural(slots, 'plated slot')} in this table. It drills a round hole as wide as the slot is long, so correct the file before manufacturing.`,
-    openSlots > 0 && `BoardLab’s Excellon file leaves out the ${plural(openSlots, 'unplated slot')} in this table.`,
-    tiny > 0 && `BoardLab’s Excellon file leaves out the ${plural(tiny, 'hole')} under 0.1 mm in this table.`,
-    gerber && `BoardLab’s outline Gerber does not match this outline. It measures ${gerber}, so do not use it for this board.`,
-    !gerber && cutouts.length > 0 && `BoardLab’s outline Gerber leaves out the ${plural(cutouts.length, 'cutout')} on this drawing.`,
+    blind > 0 && `The table includes ${plural(blind, 'blind, buried or micro via')}. Their layer spans are not on this drawing. BoardLab’s Excellon files are split by span.`,
+    machined && 'The board has backdrills, counterbores or countersinks, which are not on this drawing or in BoardLab’s fabrication files. Export the files from KiCad.',
     layers && `${layers} Confirm the number of copper layers.`,
     spec.rejected && 'The stackup in the board file has other copper layers than the board, so it is not used. Confirm the solder mask and surface finish.',
     spec.mismatch > 0 && `The stackup adds up to ${mm(spec.mismatch)} mm, but the board thickness is ${mm(spec.thickness_mm.value)} mm. Confirm which one applies.`,

@@ -28,7 +28,30 @@ function normalizeAngle(deg) {
   return roundMm(a, 2);
 }
 
-function readKicadPadDrills(boardBytes) {
+/** The drill of every via in file order. KiCad 5 leaves it out when it is the net class's own.
+ * A via without either gives a value that is not above 0. */
+export function viaDrills(text) {
+  const vias = [], nets = new Map(), byNet = new Map();
+  let standard = null;
+  for (const [start, end] of topLevelForms(text)) {
+    const head = /^\(\s*(\w+)/.exec(text.slice(start, start + 32))?.[1];
+    if (head !== 'via' && head !== 'net' && head !== 'net_class') continue;
+    const node = parse(text.slice(start, end));
+    if (head === 'via') {
+      if (child(node, 'at')) vias.push({ drill: Number(child(node, 'drill')?.[1]), micro: node.includes('micro'), net: child(node, 'net')?.[1] });
+    } else if (head === 'net') {
+      nets.set(node[1], node[2]);
+    } else {
+      const drills = ['via_drill', 'uvia_drill'].map((k) => Number(child(node, k)?.[1]));
+      if (node[1] === 'Default') standard = drills;
+      for (const [, name] of children(node, 'add_net')) byNet.set(name, drills);
+    }
+  }
+  return vias.map((v) => v.drill || (standard && (byNet.get(nets.get(v.net)) ?? standard)[v.micro ? 1 : 0]));
+}
+
+// The same holes as the Excellon files (router/src/fabsrc.rs).
+function readKicadDrills(boardBytes) {
   const text = new TextDecoder().decode(boardBytes);
   const holes = [];
   for (const [start, end] of topLevelForms(text)) {
@@ -84,7 +107,7 @@ function readKicadPadDrills(boardBytes) {
       });
     }
   }
-  return holes;
+  return { holes, drills: viaDrills(text) };
 }
 
 function collectHoles(board) {
@@ -94,8 +117,13 @@ function collectHoles(board) {
   const isKicad = inspect.format === 'kicad_pcb' && Boolean(boardBytes);
 
   const holes = [];
+  // The router keeps one drill size for vias that are nearly alike, so take each via's own.
+  // The inspection lists them in the file's order.
+  let own = [];
   if (isKicad) {
-    holes.push(...readKicadPadDrills(boardBytes));
+    const read = readKicadDrills(boardBytes);
+    holes.push(...read.holes);
+    if (read.drills.length === inspect.vias?.length) own = read.drills;
   } else {
     for (const p of inspect.pads || []) {
       const d = Number(p.drill_mm || 0);
@@ -113,8 +141,9 @@ function collectHoles(board) {
     }
   }
 
-  for (const v of inspect.vias || []) {
-    const d = Number(v.drill_mm || 0) > 0 ? Number(v.drill_mm) : 0.3;
+  for (const [i, v] of (inspect.vias || []).entries()) {
+    const drill = own[i] || Number(v.drill_mm);
+    const d = drill > 0 ? drill : 0.3;
     holes.push({
       x_mm: roundMm(v.x_mm, 4),
       y_mm: roundMm(v.y_mm, 4),
