@@ -786,6 +786,10 @@ test('Sanitizers, secret redaction, Gemini schema, and N4 character budget hold 
   const gem = toGeminiSchema(setReq.input);
   assert.equal('additionalProperties' in gem, false);
   assert.deepEqual(gem.required, ['key']);
+  const trace = toGeminiSchema(TOOLS.find(t => t.name === 'calculate_trace_current').input);
+  assert.deepEqual(trace.properties.layer.enum, ['outer', 'inner']);
+  assert.equal(trace.properties.copper_oz.enum, undefined);
+  assert.match(trace.properties.copper_oz.description, /0.5, 1 or 2/);
 
   const parsed = parseToolArguments('{"key":"usb_connector","__proto__":{"polluted":true},"nested":{"constructor":"bad"}}');
   assert.equal(parsed.ok, true);

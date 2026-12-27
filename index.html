@@ -407,6 +407,72 @@
             <p id="net-empty" class="hint" hidden>No matching nets.</p>
           </div>
 
+          <details id="trace-current-card" class="section-card">
+            <summary>Trace current (IPC-2221) <span id="trace-status" role="status" hidden></span></summary>
+            <div class="trace-body">
+              <div class="trace-source-row">
+                <p id="trace-source" class="hint"></p>
+                <button type="button" class="mini-btn btn-secondary" id="trace-restore" hidden>Use selection</button>
+              </div>
+              <div class="field-grid trace-fields">
+                <label>Target (A)
+                  <input id="trace-current" type="number" step="any" min="0" inputmode="decimal" value="1" required />
+                </label>
+                <label>Width (mm)
+                  <input id="trace-width" type="number" step="any" min="0" inputmode="decimal" placeholder="0.25" required />
+                </label>
+                <label>Length (mm)
+                  <input id="trace-length" type="number" step="any" min="0" inputmode="decimal" placeholder="50" required />
+                </label>
+                <label>Copper
+                  <select id="trace-copper">
+                    <option value="0.5">0.5 oz</option>
+                    <option value="1" selected>1 oz</option>
+                    <option value="2">2 oz</option>
+                  </select>
+                </label>
+                <label>Layer
+                  <select id="trace-layer">
+                    <option value="outer">Outer</option>
+                    <option value="inner">Inner</option>
+                  </select>
+                </label>
+                <label>Rise ΔT (°C)
+                  <input id="trace-rise" type="number" step="any" min="0" inputmode="decimal" value="10" list="trace-rises" required />
+                  <datalist id="trace-rises">
+                    <option value="10"></option>
+                    <option value="20"></option>
+                    <option value="30"></option>
+                  </datalist>
+                </label>
+              </div>
+              <p id="trace-error" class="hint" role="status" hidden></p>
+              <div id="trace-results" aria-live="polite" aria-atomic="true" hidden>
+                <dl>
+                  <div><dt id="trace-limit">Max current</dt><dd id="trace-max"></dd></div>
+                  <div><dt>Min width</dt><dd id="trace-min"></dd></div>
+                </dl>
+                <dl>
+                  <div><dt>Resistance</dt><dd id="trace-resistance"></dd></div>
+                  <div><dt>Voltage drop</dt><dd id="trace-drop"></dd></div>
+                  <div><dt>Power loss</dt><dd id="trace-loss"></dd></div>
+                </dl>
+              </div>
+              <details id="trace-options">
+                <summary id="trace-options-label">Ambient &amp; supply</summary>
+                <div class="field-grid">
+                  <label>Ambient (°C)
+                    <input id="trace-ambient" type="number" step="any" value="25" required />
+                  </label>
+                  <label>Supply (V, optional)
+                    <input id="trace-voltage" type="number" step="any" min="0" inputmode="decimal" placeholder="e.g. 3.3" />
+                  </label>
+                </div>
+              </details>
+              <p id="trace-note" class="hint"></p>
+            </div>
+          </details>
+
           <div id="compile-card" class="section-card" hidden>
             <h3>Compile schematic to KiCad 9 PCB</h3>
             <p id="compile-hint" class="hint">

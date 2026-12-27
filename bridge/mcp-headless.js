@@ -17,6 +17,7 @@ import {
   inspectDiff,
 } from '../src/doc/explain.js';
 import { describeCopper, editCopper, editReply, requireKnownArgs } from '../src/doc/edit.js';
+import { traceCurrentForBoard } from '../src/doc/trace-calc.js';
 import { markedCopper, requireSeenProposal, rerouteCopper } from '../src/doc/reroute.js';
 import { openedLabel, openProjectFile, projectFile } from '../src/doc/project-file.js';
 import { exportStl } from '../src/doc/stl.js';
@@ -46,7 +47,7 @@ import { renderBlocksPng, renderBoardPng, renderSchematicPng } from './preview-p
 
 const INLINE_LIMIT_BYTES = 65_536;
 const MAX_DOWNLOAD_FILES = 64;
-const NAMES_NETS = new Set(['get_copper', 'add_track', 'add_via', 'move_copper', 'remove_copper', 'reroute_selection']);
+const NAMES_NETS = new Set(['get_copper', 'calculate_trace_current', 'add_track', 'add_via', 'move_copper', 'remove_copper', 'reroute_selection']);
 const MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024;
 
 export function safeDownloadFilename(name) {
@@ -532,6 +533,10 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           explanation: explainRoutingDiff(diff, { engine: 'server', ms: res.ms }),
           next_step: `Inspect with inspect_diff, run_drc, or preview_board, then commit with apply_proposal({ base_revision: ${cur.revision} }).`,
         });
+      }
+      if (name === 'calculate_trace_current') {
+        requireKnownArgs(name, a);
+        return okJson(traceCurrentForBoard(a, current(), proposal, currentProject()?.stale?.pcb));
       }
       if (name === 'get_copper') {
         const entry = activeState();

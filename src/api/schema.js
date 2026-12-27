@@ -81,6 +81,7 @@ export const READS = new Set([
   'get_board_state',
   'get_selection',
   'get_copper',
+  'calculate_trace_current',
   'inspect_diff',
   'run_drc',
   'explain_issue',
@@ -378,6 +379,22 @@ export const TOOLS = [
       area_mm: box('Only what touches this area:'),
       limit: int('Maximum number of each kind (default 100). counts gives the totals.', { minimum: 1, maximum: 500 }),
     }
+  ),
+  tool(
+    'calculate_trace_current',
+    'Estimate IPC-2221 maximum current, minimum width, DC resistance, voltage drop and power loss at ambient plus the allowed rise. PASS/WARN compares the target with the estimated current limit only. Give a net on the active PCB (including a preview) or both width_mm and length_mm. A net uses all routed traces in series at minimum width, inner rating if any are inner. Excludes vias and pours.',
+    {
+      current_a: num('Target DC current in amperes.', { exclusiveMinimum: 0 }),
+      net: str('Exact PCB net name. Omit width_mm, length_mm and layer when using a net.'),
+      width_mm: num('Manual conductor width in mm.', { exclusiveMinimum: 0 }),
+      length_mm: num('Manual conductor length in mm.', { exclusiveMinimum: 0 }),
+      layer: str('Manual copper layer (default outer).', { enum: ['outer', 'inner'] }),
+      copper_oz: num('Choose 0.5, 1 or 2 oz/ft² of copper (default 1, about 35 µm).', { enum: [0.5, 1, 2] }),
+      delta_t_c: num('Allowed temperature rise in °C (default 10).', { exclusiveMinimum: 0 }),
+      ambient_c: num('Ambient temperature in °C (default 25).'),
+      voltage_v: num('Optional supply voltage in V for percentage drop.', { exclusiveMinimum: 0 }),
+    },
+    ['current_a']
   ),
   tool(
     'add_track',

@@ -353,6 +353,22 @@ non-obvious facts here in the same commit as the work.
   the overlays and keep the current side. The guided UART fix and a clean
   Zigbee project can produce different lengths and via counts on 3V3.
   Compare the list with the router's figures for the board on screen.
+- **Trace current in Route (`src/doc/trace-calc.js`)** follows the active
+  inspection. Use the same highlighted net as All nets for pads, vias and
+  `set_view`. Keep the card closed after the user folds it. A tap on a trace
+  covers the selected `trackRun`, which can include bends
+  and changes of width. A net uses the unrounded All nets length and the
+  narrowest routed segment, even on a branch. Ignore zero-length segments.
+  Model all that length in series and use the inner rating if any of it
+  is on an inner layer. There is no current sharing, via or pour model.
+  An unrouted net has no dimensions, even when it has a track width rule.
+  IPC-2221 uses square mils and 35 µm/oz. DC resistance uses ambient plus
+  the allowed rise. PASS compares full-precision amps only. Round the
+  displayed minimum width up and maximum current down for re-entry.
+  Keep what-if inputs out of the store and both MCP queues read-only.
+  Gemini's FunctionDeclaration only accepts string enums, so list numeric
+  copper choices in the description too. The focused E2E checks accept
+  `--trace-current`, `--trace-current-live` and `--trace-current-mirror`.
 - **Marked copper (`src/doc/copper.js`, `src/doc/reroute.js`)** is a selection
   with `tracks` and `vias`, whether it came from a tap (`trace`, `via`) or from
   Mark, Shift or an area (`copper`). `reroute_selection` lifts exactly those

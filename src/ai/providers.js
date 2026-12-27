@@ -551,7 +551,8 @@ export function toGeminiSchema(schema) {
   const out = {};
   if (typeof schema.type === 'string') out.type = schema.type;
   if (typeof schema.description === 'string') out.description = schema.description;
-  if (Array.isArray(schema.enum)) out.enum = schema.enum.slice();
+  // Gemini's FunctionDeclaration schema only accepts enum on STRING fields.
+  if (schema.type === 'string' && Array.isArray(schema.enum)) out.enum = schema.enum.slice();
   if (typeof schema.minimum === 'number') out.minimum = schema.minimum;
   if (typeof schema.maximum === 'number') out.maximum = schema.maximum;
   if (schema.items && typeof schema.items === 'object') {

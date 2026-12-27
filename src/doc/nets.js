@@ -18,7 +18,7 @@ export function summarizeNets(inspect) {
   for (const { id, name, open_connections = 0 } of inspect.nets) {
     if (!name) continue;
     nets.set(id, {
-      name, open_connections, pad_count: 0, via_count: 0, length_mm: 0,
+      name, open_connections, pad_count: 0, via_count: 0, length_mm: 0, min_width_mm: null,
       length_by_layer_mm: Object.create(null), bounds_mm: null,
     });
   }
@@ -53,6 +53,7 @@ export function summarizeNets(inspect) {
       }
     }
     net.length_mm += length;
+    if (length > 0) net.min_width_mm = Math.min(net.min_width_mm ?? Infinity, trace.width_mm);
     net.length_by_layer_mm[layer] = (net.length_by_layer_mm[layer] || 0) + length;
   }
   return [...nets.values()];

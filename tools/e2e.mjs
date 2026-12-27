@@ -1155,6 +1155,7 @@ async function checkNetReveal(cdp, sessionId, mobile) {
   }
   assert.equal(await js('boardlab.state().selection?.kind'), 'pad');
   assert.equal(await visibleNet(), 'USB_DP', 'Reveal the last row after a pad tap');
+  assert.match(await js("document.getElementById('trace-source').textContent"), /USB_DP has no routed traces/);
   await js(`boardlab.run('set_view', { issues: true })`);
 }
 
@@ -1374,6 +1375,146 @@ async function checkAppliedNets(cdp, sessionId) {
   await js(`document.querySelector('[data-tab="designer"]').click()`);
 }
 
+/** Compare the live Route card with actual Zigbee copper in a proposal. */
+async function checkTraceCurrent(cdp, sessionId, shotDir, mobile) {
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (name, args) => cdp.run(sessionId, name, args);
+  const device = mobile ? 'mobile' : 'desktop';
+  const field = id => `document.getElementById('trace-${id}')`;
+  const value = id => js(`${field(id)}.value`);
+  const text = id => js(`${field(id)}.innerText`);
+  const press = async selector => {
+    const el = `document.querySelector('${selector}')`;
+    await js(`${el}.scrollIntoView({ block: 'nearest' })`);
+    await (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, el);
+  };
+  const set = (id, value) => js(`(() => {
+    const input = ${field(id)};
+    input.value = '${value}';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const shot = async name => {
+    await js(`${field('current-card')}.scrollIntoView({ block: 'start' })`);
+    const overflow = await js(`[...document.querySelectorAll('html, #tab-route, #trace-current-card, #trace-current-card *')]
+      .filter(el => el.checkVisibility() && el.clientWidth && el.scrollWidth > el.clientWidth + 1)
+      .map(el => el.id || el.tagName)`);
+    assert.deepEqual(overflow, [], name);
+    await cdp.shot(sessionId, shotDir, `${device}-trace-${name}.png`);
+  };
+
+  await run('load_project');
+  await run('compile_to_pcb');
+  await press('[data-tab="route"]');
+  await press('#all-nets [data-net="3V3"]');
+  assert.match(await js(`${field('source')}.textContent`), /3V3 has no routed traces/);
+  assert.ok(await js(`${field('results')}.hidden`));
+  await run('route_board', { engine: 'wasm' });
+  const history = () => js('([boardlab.state().cursor, boardlab.state().history.length, boardlab.state().proposal?.sha256])');
+  const before = await history();
+  await press('#all-nets [data-net="3V3"]');
+  assert.ok(await js(`${field('current-card')}.open`));
+  assert.match(await text('source'), /Preview · From net 3V3 · min/);
+  const visible = id => js(`(() => {
+    const panel = document.getElementById('tab-route').getBoundingClientRect();
+    const r = ${field(id)}.getBoundingClientRect();
+    return r.height > 0 && r.top >= panel.top - 1 && r.bottom <= panel.bottom + 1;
+  })()`);
+  assert.ok(await visible('status'), 'Show the capacity rating after a net tap');
+  const power = await run('calculate_trace_current', { net: '3V3', current_a: 1 });
+  const { tracks } = await run('get_copper', { nets: ['3V3'] });
+  const length = lines => lines.reduce((mm, { from, to }) => mm + Math.hypot(to[0] - from[0], to[1] - from[1]), 0);
+  assert.equal(power.target, 'proposal');
+  assert.ok(Math.abs(power.length_mm - length(tracks)) < 1e-8);
+  assert.equal(Number(await value('width')), Math.min(...tracks.map(t => t.width_mm)));
+  assert.equal(Number(await value('length')), Number(power.length_mm.toFixed(4)));
+  assert.equal(await value('layer'), 'outer');
+  assert.equal(await text('status'), power.status);
+  assert.equal(await text('resistance'), `${Number(power.resistance_mohm.toPrecision(4))} mΩ`);
+  assert.equal(await text('loss'), `${Number(power.power_loss_mw.toPrecision(4))} mW`);
+  await js(`${field('current')}.focus(); ${field('current')}.select()`);
+  await cdp.send('Input.insertText', { text: '8' }, sessionId);
+  assert.equal(await text('status'), 'WARN');
+  assert.equal(await text('limit'), 'Max current exceeded');
+  assert.match(await text('loss'), / W$/);
+  await shot('net');
+  await set('current', 0.5);
+  assert.equal(await text('status'), 'PASS');
+  await set('width', 0.254);
+  await set('length', 50.8);
+  await set('layer', 'inner');
+  assert.equal(await text('status'), 'WARN');
+  await set('copper', 2);
+  assert.equal(await text('status'), 'PASS');
+  assert.equal(await text('max'), '0.7318 A');
+  assert.equal(await text('min'), '0.1502 mm');
+  await set('rise', 17.5);
+  await press('#trace-options-label');
+  await set('ambient', 30);
+  await set('voltage', 3.3);
+  assert.match(await text('note'), /47.5 °C/);
+  assert.match(await text('drop'), /mV \([\d.]+%\)/);
+  await run('set_view', { issues: false });
+  assert.equal(await text('source'), 'Manual dimensions');
+  assert.equal(await value('width'), '0.254');
+  await shot('manual');
+  await set('width', 0);
+  assert.ok(await js(`${field('status')}.hidden && ${field('results')}.hidden`));
+  assert.match(await text('error'), /Width/);
+  await press('#trace-options-label');
+  await press('#trace-restore');
+  assert.equal(Number(await value('width')), power.width_mm);
+  assert.equal(await value('layer'), 'outer');
+  assert.equal(await value('current'), '0.5');
+  assert.equal(await value('rise'), '17.5');
+
+  // Tap the middle of a long straight on the fitted board, with normal pad picking.
+  await run('set_view', { fit: true, front: true, back: true, pads: true });
+  await js("document.getElementById('tab-route').scrollTop = 0");
+  const point = await js(`(() => {
+    const i = boardlab.state().proposal.inspect, b = i.bounds_mm;
+    const r = document.getElementById('board-canvas').getBoundingClientRect();
+    const scale = 0.84 * Math.min(r.width / b.width, r.height / b.height);
+    return i.traces.flatMap(t => t.pts.slice(1).map(([x,y], j) => {
+      const [u,v] = t.pts[j];
+      const clearance = Math.min(...[...i.pads, ...i.vias].map(p =>
+        Math.hypot((x+u)/2-p.x_mm, (y+v)/2-p.y_mm))) * scale;
+      return { x: r.left + r.width / 2 + (x + u - b.min_x - b.max_x) * scale / 2,
+        y: r.top + r.height / 2 - (y + v - b.min_y - b.max_y) * scale / 2, clearance, length: Math.hypot(x-u,y-v) };
+    })).filter(p => p.clearance > 17 && document.elementFromPoint(p.x,p.y)?.id === 'board-canvas')
+      .sort((a,b) => b.length-a.length)[0];
+  })()`);
+  const { x, y } = point;
+  if (mobile) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }, sessionId);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, sessionId);
+  } else {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }, sessionId);
+    }
+  }
+  const picked = await js('boardlab.state().selection');
+  assert.equal(picked?.kind, 'trace');
+  assert.ok(await visible('results'), 'Reveal the results after a trace tap');
+  assert.ok((await text('source')).includes(`From trace ${picked.net} (${picked.layer})`));
+  assert.equal(Number(await value('length')), Number(length(picked.tracks).toFixed(4)));
+  assert.equal(Number(await value('width')), Math.min(...picked.tracks.map(t => t.width_mm)));
+  assert.equal(await value('layer'), 'outer');
+  await shot('picked');
+  // The highlight can change while the original trace is still "this".
+  await press('#trace-current-card > summary');
+  await run('set_view', { highlight_net: '3V3' });
+  assert.equal(await js(`${field('current-card')}.open`), false, 'Respect a manually closed card');
+  assert.match(await js(`${field('source')}.textContent`), /From net 3V3/);
+  assert.equal(Number(await value('length')), Number(power.length_mm.toFixed(4)));
+  await run('set_view', { highlight_net: '' });
+  assert.deepEqual(await history(), before);
+  await run('discard_proposal');
+  assert.ok(await js(`${field('results')}.hidden`));
+  assert.equal(await value('width'), '');
+  await run('set_view', { issues: true });
+  console.log(`  ${device} trace current: routed net, ${mobile ? 'touch' : 'mouse'} pick, manual fields, PASS/WARN, discard passed`);
+}
+
 /** Mark copper with real input, reroute only that, and follow the proposal through its history. */
 async function checkReroute(cdp, sessionId, shotDir, mobile, callTool) {
   const js = expr => cdp.evalJs(sessionId, expr);
@@ -1550,6 +1691,8 @@ async function checkManualRouting(cdp, sessionId, shotDir, mobile, callTool) {
   await tool('add_via', { net, at: mid });
   const done = await tool('add_track', { net, layer: 'B.Cu', points: [mid, to] });
   assert.equal(done.edited.open_connections[net], 0);
+  const rating = await tool('calculate_trace_current', { net, current_a: 0.1 });
+  assert.deepEqual([rating.target, rating.layer, rating.status], ['proposal', 'outer', 'PASS']);
   assert.deepEqual(done.diff.changed_nets.map(n => n.name), [net]);
   const moved = await tool('move_copper', { vias: [{ net, at: mid }], by: [1, 0] });
   assert.equal(moved.edited.open_connections[net], 0);
@@ -3694,11 +3837,12 @@ async function main() {
       console.log('3D checks passed without console or page errors');
       return;
     }
-    if (['--assemble', '--assemble-live', '--assemble-mirror'].includes(site)) {
-      const url = site === '--assemble-live' ? 'https://boardlab.vibedit.app/' :
-        site === '--assemble-mirror' ? 'https://h0bb3.github.io/boardlab/' : baseUrl + '/';
-      const shared = site === '--assemble-mirror';
-      console.log('Checking Assemble on', url);
+    if (/^--(assemble|trace-current)(-live|-mirror)?$/.test(site)) {
+      const shared = site.endsWith('-mirror');
+      const url = site.endsWith('-live') ? 'https://boardlab.vibedit.app/' :
+        shared ? 'https://h0bb3.github.io/boardlab/' : baseUrl + '/';
+      const check = site.startsWith('--assemble') ? checkAssemble : checkTraceCurrent;
+      console.log('Running', check.name, 'on', url);
       for (const mobile of [false, true]) {
         await cdp.send('Emulation.setDeviceMetricsOverride', {
           width: mobile ? 390 : 1440, height: mobile ? 844 : 900, deviceScaleFactor: mobile ? 2 : 1, mobile,
@@ -3706,10 +3850,10 @@ async function main() {
         await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: 2 }, sessionId);
         await cdp.send('Page.navigate', { url }, sessionId);
         await cdp.waitFor(sessionId, 'window.boardlab?.state().history[0]?.project');
-        await checkAssemble(cdp, sessionId, shotDir, mobile, { shared, checkReload: !mobile });
+        await check(cdp, sessionId, shotDir, mobile, { shared, checkReload: !mobile });
       }
       assert.deepEqual(cdp.errors, []);
-      console.log('Assemble checks passed without console or page errors');
+      console.log(check.name, 'passed without console or page errors');
       return;
     }
 
@@ -3999,6 +4143,7 @@ async function main() {
     await checkExportWarnings(cdp, sessionId, shotDir, false, profileDir);
     await checkViewPngs(cdp, sessionId, shotDir, false, profileDir);
     await checkAssemble(cdp, sessionId, shotDir, false);
+    await checkTraceCurrent(cdp, sessionId, shotDir, false);
     await checkProjectFile(cdp, shotDir, false, profileDir);
     await checkDragDrop(cdp, sessionId, shotDir, false);
 
@@ -4109,6 +4254,7 @@ async function main() {
     await checkExportWarnings(cdp, mobSession, shotDir, true, profileDir);
     await checkViewPngs(cdp, mobSession, shotDir, true, profileDir);
     await checkAssemble(cdp, mobSession, shotDir, true);
+    await checkTraceCurrent(cdp, mobSession, shotDir, true);
     await checkProjectFile(cdp, shotDir, true, profileDir);
     await checkReroute(cdp, mobSession, shotDir, true);
     await checkManualRouting(cdp, mobSession, shotDir, true);

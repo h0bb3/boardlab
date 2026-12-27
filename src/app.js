@@ -42,6 +42,7 @@ import { createBoard2D } from './view/board2d.js';
 import { createBoard3D } from './view/board3d.js';
 import { fabFlipHint } from './view/fab.js';
 import { createSchematic2D, symbolSelection } from './view/schematic2d.js';
+import { createTraceCurrent } from './view/trace-current.js';
 
 const $ = (id) => document.getElementById(id);
 const quantityButtons = document.querySelectorAll('.qty-group [data-qty]');
@@ -52,6 +53,7 @@ const partSearch = $('part-search-input');
 const partCategory = $('part-cat-select');
 const netSearch = $('net-search-input');
 const netSort = $('net-sort');
+const updateTraceCurrent = createTraceCurrent($('trace-current-card'));
 const compileButtons = [$('compile-pcb-btn'), $('banner-recompile-btn'), $('export-recompile-btn')];
 
 function escapeHtml(s) {
@@ -89,6 +91,7 @@ let renderedInspection;
 let netProject;
 let allNets = [];
 let routeHighlight = '';
+let routeNet = null;
 let renderedSchematic;
 let drcGroups = {};
 let drcFilter = 'All';
@@ -146,6 +149,7 @@ const board2d = createBoard2D($('board-canvas'), {
     });
     const entry = store.active('active');
     if (entry) board2d.setData(entry.inspect, entry.drc, store.state.view, hit);
+    if (activeTab === 'route' && hit?.kind === 'trace') revealTraceCurrent();
   },
   onMark(copper, options) {
     store.setSelection(mergeCopper(store.state.selection, copper, options), {
@@ -735,7 +739,10 @@ function switchTab(tab) {
     $(`tab-${name}`).hidden = name !== tab;
   }
   if (pendingScrollResets.has(tab)) resetPanelScroll(tab);
-  if (tab === 'route' && pendingNetReveal) revealHighlightedNet();
+  if (tab === 'route' && pendingNetReveal) {
+    revealHighlightedNet();
+    if (store.state.selection?.kind === 'trace') revealTraceCurrent();
+  }
   if (prevTab === 'parts' || tab === 'parts') renderAll();
   if (tab === 'export') renderStl();
   if (tab === 'designer') {
@@ -1405,11 +1412,16 @@ function renderNetLists(inspect, s, stale, canCompile) {
   const highlight = s.viewMode === 'pcb' ? s.view.highlight_net : '';
   if (changed || routeHighlight !== highlight) {
     routeHighlight = highlight;
+    routeNet = highlight ? allNets.find(net => net.name === highlight) ?? null : null;
     for (const button of document.querySelectorAll('.net-list button')) {
       button.setAttribute('aria-pressed', String((button.dataset.openNet ?? button.dataset.net) === highlight));
     }
     if (highlight) revealHighlightedNet();
   }
+  // A pad, via or set_view can highlight the same row as an All nets click.
+  // A tapped trace narrows that net to the selected run.
+  const trace = s.selection?.kind === 'trace' && s.selection.net === highlight ? s.selection : null;
+  updateTraceCurrent(inspect?.layers, trace || routeNet, stale ? 'Previous PCB · ' : s.proposal ? 'Preview · ' : '');
   $('clear-net-btn').hidden = !inspect || !highlight;
   const outdated = !!(inspect && stale);
   status.className = outdated ? 'status-box warn' : 'hint';
@@ -1428,13 +1440,22 @@ function renderNetLists(inspect, s, stale, canCompile) {
   if (status.textContent !== message) status.textContent = message;
 }
 
+function revealTraceCurrent() {
+  const card = $('trace-current-card');
+  if (card.open) card.scrollIntoView({ block: 'start' });
+}
+
 function highlightNet(name, bounds) {
   in3d = false;
   const selection = name ? { kind: 'net', net: name, label: `Net ${displayPcbText(name)}` } : null;
   store.setSelection(selection, { mode: 'pcb', highlight_net: name, highlight_component: '', focus_issue: '' });
   commands.syncCanvases();
-  if (name && bounds) board2d.focusBounds(bounds);
-  else if (name) board2d.fit();
+  if (name && bounds) {
+    board2d.focusBounds(bounds);
+    // Keep the net row in reach while showing the rating just below All nets.
+    const card = $('trace-current-card');
+    if (card.open && !$('trace-status').hidden) card.querySelector('summary').scrollIntoView({ block: 'nearest' });
+  } else if (name) board2d.fit();
 }
 
 function issueRow(issue, erc) {

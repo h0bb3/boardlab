@@ -52,6 +52,21 @@ and RS-274X Gerber + Excellon drill export.
   zoom to the net and see its trace length by layer. The list follows the
   board on screen, including a routing preview. Select the row again to
   clear the highlight. **Fit** brings the whole board back into view.
+- **Check trace current** — Tap a trace in 2D PCB or select a routed net in
+  **Route → All nets**. **Trace current (IPC-2221)** uses the highlighted
+  run or the entire net. You can also enter dimensions without a PCB.
+  Set a target in amps, copper weight, layer and allowed temperature rise.
+  Open **Ambient** to set the ambient temperature and optional supply voltage
+  for percentage drop. **Use selection** restores the PCB dimensions.
+  **PASS** compares the target with the [IPC-2221 current estimate](https://www.digikey.com/en/resources/conversion-calculators/conversion-calculator-pcb-trace-width)
+  only. DC resistance, drop and power use copper at ambient plus the allowed
+  rise. Each ounce per square foot represents 35 µm of copper.
+  The estimate puts every routed branch in series at the narrowest width
+  and uses the inner rating if any segment is internal. It excludes vias,
+  pours, missing connections and current sharing. Check the actual current
+  path and thermal conditions before fabrication.
+  Agents can use `calculate_trace_current` with `current_a` and either
+  `net` or both `width_mm` and `length_mm`.
 - **Inspect the underside** — In **PCB**, choose **Flip** or press **F**.
   **Bottom view** mirrors the board horizontally and puts **B.Cu** above
   **F.Cu**. Labels stay readable. Flip again to return to the top. Both
@@ -133,7 +148,7 @@ and RS-274X Gerber + Excellon drill export.
   - Optionally enable **Browser AI** directly in your browser using your own
     API key (Anthropic, Google Gemini, OpenRouter) or a local Ollama /
     OpenAI-compatible endpoint — streaming replies, Stop/cancel button, and a
-    real tool-calling loop over all 32 BoardLab commands. Keys stay strictly
+    real tool-calling loop over all 33 BoardLab commands. Keys stay strictly
     in your browser (`sessionStorage` by default; `localStorage` only on
     explicit opt-in, and never on the GitHub Pages mirror
     <https://h0bb3.github.io/boardlab/>, whose storage other sites share) and are never sent to `vibedit.app` or any server proxy.
@@ -144,11 +159,11 @@ and RS-274X Gerber + Excellon drill export.
   - Standalone local server (`bridge/server.js`): adds headless native MCP
     (`POST /BoardLab/mcp`), read-only `GET /BoardLab/api/parts`, and
     UI-consented multi-threaded routing (`POST /BoardLab/api/route`).
-  - 32 canonical MCP tools: `project_status`, `load_project`,
+  - 33 canonical MCP tools: `project_status`, `load_project`,
     `set_requirement`, `add_block`, `search_parts`, `bind_part`, `add_symbol`,
     `connect_pins`, `set_no_connect`, `check_schematic`, `compile_to_pcb`,
     `estimate_cost`, `get_board_state`, `get_selection`, `load_board`,
-    `route_board`, `reroute_selection`, `get_copper`, `add_track`, `add_via`,
+    `route_board`, `reroute_selection`, `get_copper`, `calculate_trace_current`, `add_track`, `add_via`,
     `move_copper`, `remove_copper`, `inspect_diff`, `apply_proposal`, `discard_proposal`,
     `run_drc`, `explain_issue`, `set_view`, `preview_board`, `export_files`,
     `undo`, `redo`, plus `boardlab_status`.
