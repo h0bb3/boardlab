@@ -82,6 +82,7 @@ export const READS = new Set([
   'get_selection',
   'get_copper',
   'calculate_trace_current',
+  'trace_impedance',
   'inspect_diff',
   'run_drc',
   'explain_issue',
@@ -395,6 +396,21 @@ export const TOOLS = [
       voltage_v: num('Optional supply voltage in V for percentage drop.', { exclusiveMinimum: 0 }),
     },
     ['current_a']
+  ),
+  tool(
+    'trace_impedance',
+    'Estimate outer microstrip impedance, delay, signed deviation and width for a target. Supply width_mm, an exact net (minimum routed outer width on the active PCB), or omit both for the tapped segment or highlighted net. Differential mode gives twice the odd-mode impedance of equal traces. Stackup and gap are assumptions. No PCB edits.',
+    {
+      net: str('Exact PCB net name. Omit width_mm.'),
+      width_mm: num('Manual width of one trace in mm.', { exclusiveMinimum: 0 }),
+      mode: str('Single-ended (default) or differential pair.', { enum: ['single', 'differential'] }),
+      target_ohm: num('Target impedance in ohms (default 50 single, 90 differential).', { exclusiveMinimum: 0 }),
+      spacing_mm: num('Differential only. Edge-to-edge gap in mm, fixed during width solve (default 0.2).', { exclusiveMinimum: 0 }),
+      stackup: str('Nominal FR-4 (default 1.6 mm, εr 4.5), 7628 (0.21 mm, 4.6), 3313 (0.10 mm, 4.05) or custom.', { enum: ['fr4', '7628', '3313', 'custom'] }),
+      height_mm: num('Custom dielectric height to reference plane in mm. Supply with er instead of a preset.', { exclusiveMinimum: 0 }),
+      er: num('Custom relative permittivity. Supply with height_mm.', { minimum: 1, maximum: 18 }),
+      copper_oz: num('Copper weight in oz/ft². Choose 0.5, 1 (default) or 2.', { enum: [0.5, 1, 2] }),
+    }
   ),
   tool(
     'add_track',

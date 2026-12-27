@@ -43,6 +43,7 @@ import { createBoard3D } from './view/board3d.js';
 import { fabFlipHint } from './view/fab.js';
 import { createSchematic2D, symbolSelection } from './view/schematic2d.js';
 import { createTraceCurrent } from './view/trace-current.js';
+import { createImpedance } from './view/impedance.js';
 
 const $ = (id) => document.getElementById(id);
 const quantityButtons = document.querySelectorAll('.qty-group [data-qty]');
@@ -54,6 +55,7 @@ const partCategory = $('part-cat-select');
 const netSearch = $('net-search-input');
 const netSort = $('net-sort');
 const updateTraceCurrent = createTraceCurrent($('trace-current-card'));
+const updateImpedance = createImpedance($('impedance-card'));
 const compileButtons = [$('compile-pcb-btn'), $('banner-recompile-btn'), $('export-recompile-btn')];
 
 function escapeHtml(s) {
@@ -149,7 +151,7 @@ const board2d = createBoard2D($('board-canvas'), {
     });
     const entry = store.active('active');
     if (entry) board2d.setData(entry.inspect, entry.drc, store.state.view, hit);
-    if (activeTab === 'route' && hit?.kind === 'trace') revealTraceCurrent();
+    if (activeTab === 'route' && hit?.kind === 'trace') revealTraceCalculator();
   },
   onMark(copper, options) {
     store.setSelection(mergeCopper(store.state.selection, copper, options), {
@@ -741,7 +743,7 @@ function switchTab(tab) {
   if (pendingScrollResets.has(tab)) resetPanelScroll(tab);
   if (tab === 'route' && pendingNetReveal) {
     revealHighlightedNet();
-    if (store.state.selection?.kind === 'trace') revealTraceCurrent();
+    if (store.state.selection?.kind === 'trace') revealTraceCalculator();
   }
   if (prevTab === 'parts' || tab === 'parts') renderAll();
   if (tab === 'export') renderStl();
@@ -1421,7 +1423,9 @@ function renderNetLists(inspect, s, stale, canCompile) {
   // A pad, via or set_view can highlight the same row as an All nets click.
   // A tapped trace narrows that net to the selected run.
   const trace = s.selection?.kind === 'trace' && s.selection.net === highlight ? s.selection : null;
-  updateTraceCurrent(inspect?.layers, trace || routeNet, stale ? 'Previous PCB · ' : s.proposal ? 'Preview · ' : '');
+  const prefix = stale ? 'Previous PCB · ' : s.proposal ? 'Preview · ' : '';
+  updateTraceCurrent(inspect?.layers, trace || routeNet, prefix);
+  updateImpedance(inspect, trace || routeNet, prefix);
   $('clear-net-btn').hidden = !inspect || !highlight;
   const outdated = !!(inspect && stale);
   status.className = outdated ? 'status-box warn' : 'hint';
@@ -1440,8 +1444,8 @@ function renderNetLists(inspect, s, stale, canCompile) {
   if (status.textContent !== message) status.textContent = message;
 }
 
-function revealTraceCurrent() {
-  const card = $('trace-current-card');
+function revealTraceCalculator() {
+  const card = $('impedance-card').open ? $('impedance-card') : $('trace-current-card');
   if (card.open) card.scrollIntoView({ block: 'start' });
 }
 
@@ -1452,6 +1456,12 @@ function highlightNet(name, bounds) {
   commands.syncCanvases();
   if (name && bounds) {
     board2d.focusBounds(bounds);
+    if ($('impedance-card').open) {
+      // Scroll only far enough to reveal the answer, leaving room for net rows on desktop.
+      const answer = $('impedance-results').hidden ? $('impedance-error') : $('impedance-results').firstElementChild;
+      answer.scrollIntoView({ block: 'nearest' });
+      return;
+    }
     // Keep the net row in reach while showing the rating just below All nets.
     const card = $('trace-current-card');
     if (card.open && !$('trace-status').hidden) card.querySelector('summary').scrollIntoView({ block: 'nearest' });

@@ -1375,6 +1375,163 @@ async function checkAppliedNets(cdp, sessionId) {
   await js(`document.querySelector('[data-tab="designer"]').click()`);
 }
 
+async function tapFittedTrace(cdp, sessionId, mobile) {
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (name, args) => cdp.run(sessionId, name, args);
+  // Tap the middle of a long straight on the fitted board, with normal pad picking.
+  await run('set_view', { fit: true, front: true, back: true, pads: true });
+  await js("document.getElementById('tab-route').scrollTop = 0");
+  const point = await js(`(() => {
+    const i = boardlab.state().proposal.inspect, b = i.bounds_mm;
+    const r = document.getElementById('board-canvas').getBoundingClientRect();
+    const scale = 0.84 * Math.min(r.width / b.width, r.height / b.height);
+    return i.traces.flatMap(t => t.pts.slice(1).map(([x,y], j) => {
+      const [u,v] = t.pts[j];
+      const clearance = Math.min(...[...i.pads, ...i.vias].map(p =>
+        Math.hypot((x+u)/2-p.x_mm, (y+v)/2-p.y_mm))) * scale;
+      return { x: r.left + r.width / 2 + (x + u - b.min_x - b.max_x) * scale / 2,
+        y: r.top + r.height / 2 - (y + v - b.min_y - b.max_y) * scale / 2, clearance, length: Math.hypot(x-u,y-v) };
+    })).filter(p => p.clearance > 17 && document.elementFromPoint(p.x,p.y)?.id === 'board-canvas')
+      .sort((a,b) => b.length-a.length)[0];
+  })()`);
+  const { x, y } = point;
+  if (mobile) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }, sessionId);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, sessionId);
+  } else {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }, sessionId);
+    }
+  }
+  const picked = await js('boardlab.state().selection');
+  assert.equal(picked?.kind, 'trace');
+  return picked;
+}
+
+/** Compare the read-only calculator to the active PCB and MCP in both themes. */
+async function checkImpedance(cdp, sessionId, shotDir, mobile) {
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (name, args) => cdp.run(sessionId, name, args);
+  const device = mobile ? 'mobile' : 'desktop';
+  const field = id => `document.getElementById('impedance-${id}')`;
+  const value = id => js(`${field(id)}.value`);
+  const text = id => js(`${field(id)}.textContent`);
+  const press = async selector => {
+    const el = `document.querySelector('${selector}')`;
+    await js(`${el}.scrollIntoView({ block: 'nearest' })`);
+    await (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, el);
+  };
+  const set = (id, value) => js(`(() => {
+    const input = ${field(id)};
+    input.value = '${value}';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const snapshot = () => js('([boardlab.state().cursor, boardlab.state().history.length, boardlab.state().proposal?.sha256, boardlab.state().selection, boardlab.state().view])');
+  const shot = async name => {
+    await js(`${field('card')}.scrollIntoView({ block: 'start' })`);
+    const overflow = await js(`[...document.querySelectorAll('html, #tab-route, #impedance-card, #impedance-card *')]
+      .filter(el => el.checkVisibility() && el.clientWidth && el.scrollWidth > el.clientWidth + 1)
+      .map(el => el.id || el.tagName)`);
+    assert.deepEqual(overflow, [], name);
+    if (shotDir) {
+      await cdp.waitFor(sessionId, "document.getElementById('toast').hidden");
+      await sleep(180); // Let the touch highlight fade.
+      await cdp.shot(sessionId, shotDir, `${device}-impedance-${name}.png`);
+    }
+    assert.ok(await js(`${field('recommended')}.getBoundingClientRect().bottom <= document.getElementById('tab-route').getBoundingClientRect().bottom`), 'Target width visible at ' + name);
+  };
+  await run('load_project');
+  await run('compile_to_pcb');
+  await press('[data-tab="route"]');
+  await press('#all-nets [data-net="USB_DP"]');
+  await press('#impedance-card > summary');
+  assert.match(await text('source'), /USB_DP has no routed traces. Manual width/);
+  await run('route_board', { engine: 'wasm' });
+  await press('#all-nets [data-net="USB_DP"]');
+  const initial = await snapshot();
+  const copper = await run('trace_impedance', { net: 'USB_DP' });
+  assert.equal(copper.target, 'proposal');
+  assert.match(await text('source'), /Preview · Net USB_DP/);
+  assert.ok((await text('source')).includes(copper.layer));
+  assert.equal(Number(await value('width')), copper.width_mm);
+  const original = await js("import('./src/theme.js').then(m => m.currentTheme())");
+  // On 2-layer FR-4 the thickness correction brings the default 0.2 mm gap just below 0.1 H.
+  await press('[data-ohm="90"]');
+  assert.equal(await value('stackup'), 'fr4');
+  assert.match(await text('error'), /extrapolated/);
+  assert.equal(await text('value'), '121.4 Ω');
+  if (shotDir) {
+    await js(`${field('error')}.scrollIntoView({ block: 'nearest' })`);
+    await cdp.shot(sessionId, shotDir, `${device}-impedance-fr4-gap.png`);
+  }
+  for (const theme of ['light', 'dark']) {
+    if (await js("import('./src/theme.js').then(m => m.currentTheme())") !== theme) await press('#theme-btn');
+    await press('[data-ohm="50"]');
+    await set('stackup', '3313');
+    assert.match(await text('stack'), /0.1 mm · εr 4.05/);
+    assert.ok(await js(`!${field('gap')}.checkVisibility()`));
+    assert.equal(await text('recommended'), '0.1777 mm');
+    await shot('single-' + theme);
+    await press('[data-ohm="90"]');
+    await set('stackup', '7628');
+    assert.ok(await js(`${field('error')}.hidden`));
+    assert.match(await text('stack'), /0.21 mm · εr 4.6/);
+    const r = await run('trace_impedance', { mode: 'differential', stackup: '7628' });
+    assert.equal(await value('gap'), '0.2');
+    assert.equal(await value('target'), '90');
+    assert.equal(await text('value'), r.z_diff_ohm.toFixed(1) + ' Ω');
+    assert.equal(await text('odd'), r.z_odd_ohm.toFixed(1) + ' Ω');
+    assert.equal(await text('even'), r.z_even_ohm.toFixed(1) + ' Ω');
+    assert.equal(await text('recommended'), '0.3165 mm');
+    await shot('usb-' + theme);
+  }
+  if (original !== 'dark') await press('#theme-btn');
+  await press('[data-ohm="100"]');
+  await set('width', 0.31);
+  assert.match(await text('source'), /Manual width/);
+  assert.equal(await value('target'), '100');
+  assert.equal(await text('deviation'), '-9.1%');
+  await set('stackup', 'custom');
+  assert.equal(await value('height'), '0.21');
+  await set('height', 0.15);
+  await set('er', 4.2);
+  await set('copper', 0.5);
+  await set('target', 93);
+  await set('gap', 0);
+  assert.ok(await js(`${field('results')}.hidden`));
+  assert.match(await text('error'), /Edge gap/);
+  await press('[data-mode-z="single"]');
+  assert.equal(await value('target'), '50');
+  assert.ok(await js(`${field('error')}.hidden`));
+  await press('[data-mode-z="differential"]');
+  assert.equal(await value('target'), '93');
+  await set('gap', 0.15);
+  const custom = await run('trace_impedance', {
+    width_mm: 0.31, height_mm: 0.15, er: 4.2, spacing_mm: 0.15, target_ohm: 93, mode: 'differential', copper_oz: 0.5,
+  });
+  assert.equal(await text('value'), custom.impedance_ohm.toFixed(1) + ' Ω');
+  assert.equal(await text('delay'), custom.delay_ps_mm.toFixed(2) + ' ps/mm');
+  assert.deepEqual(await snapshot(), initial);
+  await press('#impedance-restore');
+  assert.equal(Number(await value('width')), copper.width_mm);
+  assert.equal(await value('target'), '93');
+  await run('set_view', { issues: false });
+  const picked = await tapFittedTrace(cdp, sessionId, mobile);
+  const tapped = await run('trace_impedance');
+  assert.equal(tapped.source, 'trace');
+  assert.equal(tapped.layer, picked.layer);
+  assert.equal(tapped.width_mm, picked.tracks[0].width_mm);
+  assert.equal(Number(await value('width')), tapped.width_mm);
+  assert.ok((await text('source')).includes('Trace ' + picked.net));
+  await press('#impedance-card > summary');
+  await run('discard_proposal');
+  assert.equal(await js(`${field('card')}.open`), false);
+  assert.equal(await value('width'), '0.31');
+  assert.match(await text('source'), /Manual width/);
+  await run('set_view', { issues: true });
+  console.log(`  ${device} impedance: USB net, tapped trace, manual stackup, 50/90/100 Ω, both themes passed`);
+}
+
 /** Compare the live Route card with actual Zigbee copper in a proposal. */
 async function checkTraceCurrent(cdp, sessionId, shotDir, mobile) {
   const js = expr => cdp.evalJs(sessionId, expr);
@@ -1467,33 +1624,7 @@ async function checkTraceCurrent(cdp, sessionId, shotDir, mobile) {
   assert.equal(await value('current'), '0.5');
   assert.equal(await value('rise'), '17.5');
 
-  // Tap the middle of a long straight on the fitted board, with normal pad picking.
-  await run('set_view', { fit: true, front: true, back: true, pads: true });
-  await js("document.getElementById('tab-route').scrollTop = 0");
-  const point = await js(`(() => {
-    const i = boardlab.state().proposal.inspect, b = i.bounds_mm;
-    const r = document.getElementById('board-canvas').getBoundingClientRect();
-    const scale = 0.84 * Math.min(r.width / b.width, r.height / b.height);
-    return i.traces.flatMap(t => t.pts.slice(1).map(([x,y], j) => {
-      const [u,v] = t.pts[j];
-      const clearance = Math.min(...[...i.pads, ...i.vias].map(p =>
-        Math.hypot((x+u)/2-p.x_mm, (y+v)/2-p.y_mm))) * scale;
-      return { x: r.left + r.width / 2 + (x + u - b.min_x - b.max_x) * scale / 2,
-        y: r.top + r.height / 2 - (y + v - b.min_y - b.max_y) * scale / 2, clearance, length: Math.hypot(x-u,y-v) };
-    })).filter(p => p.clearance > 17 && document.elementFromPoint(p.x,p.y)?.id === 'board-canvas')
-      .sort((a,b) => b.length-a.length)[0];
-  })()`);
-  const { x, y } = point;
-  if (mobile) {
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }, sessionId);
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, sessionId);
-  } else {
-    for (const type of ['mousePressed', 'mouseReleased']) {
-      await cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }, sessionId);
-    }
-  }
-  const picked = await js('boardlab.state().selection');
-  assert.equal(picked?.kind, 'trace');
+  const picked = await tapFittedTrace(cdp, sessionId, mobile);
   assert.ok(await visible('results'), 'Reveal the results after a trace tap');
   assert.ok((await text('source')).includes(`From trace ${picked.net} (${picked.layer})`));
   assert.equal(Number(await value('length')), Number(length(picked.tracks).toFixed(4)));
@@ -1643,6 +1774,8 @@ async function checkReroute(cdp, sessionId, shotDir, mobile, callTool) {
   if (callTool) {
     const seen = await callTool('get_selection');
     assert.deepEqual([seen.selection.net, seen.selection.track_count], [net, marked.tracks.length]);
+    const impedance = await callTool('trace_impedance', { stackup: '3313' });
+    assert.deepEqual([impedance.source, impedance.width_mm, impedance.net], ['trace', marked.tracks[0].width_mm, net]);
     const made = await callTool('reroute_selection');
     assert.deepEqual(made.diff.changed_nets.map(n => n.name), [net]);
     await callTool('discard_proposal');
@@ -3837,11 +3970,11 @@ async function main() {
       console.log('3D checks passed without console or page errors');
       return;
     }
-    if (/^--(assemble|trace-current)(-live|-mirror)?$/.test(site)) {
+    if (/^--(assemble|trace-current|impedance)(-live|-mirror)?$/.test(site)) {
       const shared = site.endsWith('-mirror');
       const url = site.endsWith('-live') ? 'https://boardlab.vibedit.app/' :
         shared ? 'https://h0bb3.github.io/boardlab/' : baseUrl + '/';
-      const check = site.startsWith('--assemble') ? checkAssemble : checkTraceCurrent;
+      const check = site.startsWith('--assemble') ? checkAssemble : site.startsWith('--impedance') ? checkImpedance : checkTraceCurrent;
       console.log('Running', check.name, 'on', url);
       for (const mobile of [false, true]) {
         await cdp.send('Emulation.setDeviceMetricsOverride', {
@@ -4144,6 +4277,7 @@ async function main() {
     await checkViewPngs(cdp, sessionId, shotDir, false, profileDir);
     await checkAssemble(cdp, sessionId, shotDir, false);
     await checkTraceCurrent(cdp, sessionId, shotDir, false);
+    await checkImpedance(cdp, sessionId, shotDir, false);
     await checkProjectFile(cdp, shotDir, false, profileDir);
     await checkDragDrop(cdp, sessionId, shotDir, false);
 
@@ -4255,6 +4389,7 @@ async function main() {
     await checkViewPngs(cdp, mobSession, shotDir, true, profileDir);
     await checkAssemble(cdp, mobSession, shotDir, true);
     await checkTraceCurrent(cdp, mobSession, shotDir, true);
+    await checkImpedance(cdp, mobSession, shotDir, true);
     await checkProjectFile(cdp, shotDir, true, profileDir);
     await checkReroute(cdp, mobSession, shotDir, true);
     await checkManualRouting(cdp, mobSession, shotDir, true);

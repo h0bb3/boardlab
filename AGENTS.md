@@ -369,6 +369,19 @@ non-obvious facts here in the same commit as the work.
   Gemini's FunctionDeclaration only accepts string enums, so list numeric
   copper choices in the description too. The focused E2E checks accept
   `--trace-current`, `--trace-current-live` and `--trace-current-mirror`.
+- **Controlled impedance (`src/doc/impedance.js`)** needs the width at
+  the tap. `trackRun` puts that segment first even if the run changes
+  width. A whole net uses the narrowest nonzero-length outer trace on
+  the active inspection. Use physical layer order, including for DSN.
+  Inner layers have no microstrip result. Stackup and equal-width pair
+  gap are local assumptions, independent of routing rules and pending
+  edits. The width solver fixes the physical edge gap. For each trial
+  the Hammerstad–Jensen equivalent strips keep their centres, reducing
+  the effective gap used in the Kirschning–Jansen coupling terms. Use
+  the odd mode for pair delay and twice its impedance for the pair.
+  The 390 × 844 Route panel has about 322 px above the status bar. Keep
+  the primary results above the stackup notes. Focused Chromium checks
+  accept `--impedance`, `--impedance-live` and `--impedance-mirror`.
 - **Marked copper (`src/doc/copper.js`, `src/doc/reroute.js`)** is a selection
   with `tracks` and `vias`, whether it came from a tap (`trace`, `via`) or from
   Mark, Shift or an area (`copper`). `reroute_selection` lifts exactly those

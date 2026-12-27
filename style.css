@@ -1253,7 +1253,8 @@ code {
   display: none;
 }
 
-#trace-current-card {
+#trace-current-card,
+#impedance-card {
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
@@ -1284,7 +1285,7 @@ code {
   justify-content: space-between;
 }
 
-#trace-restore {
+.trace-source-row button {
   flex: none;
 }
 
@@ -1292,11 +1293,12 @@ code {
   margin: 0;
 }
 
-#trace-source {
+.trace-source-row .hint {
   color: var(--ink);
 }
 
-#trace-error {
+#trace-error,
+#impedance-error {
   color: var(--err-ink);
   margin-bottom: 8px;
 }
@@ -1317,13 +1319,13 @@ code {
   font-weight: 500;
 }
 
-#trace-results {
+.trace-results {
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface);
 }
 
-#trace-results dl {
+.trace-results dl {
   display: flex;
   text-align: center;
   gap: 6px;
@@ -1331,26 +1333,26 @@ code {
   margin: 0;
 }
 
-#trace-results dl + dl {
+.trace-results dl + dl {
   border-top: 1px solid var(--border);
 }
 
-#trace-results dl div {
+.trace-results dl div {
   flex: 1;
 }
 
-#trace-results dt {
+.trace-results dt {
   color: var(--muted);
   font-size: 12px;
 }
 
-#trace-results dd {
+.trace-results dd {
   margin: 2px 0 0;
   font-size: 13px;
   font-weight: 600;
 }
 
-#trace-results dl:first-child dd {
+.trace-results dl:first-child dd {
   color: var(--accent);
   font-size: 16px;
   font-weight: 700;
@@ -1358,6 +1360,41 @@ code {
 
 #trace-current-card:has(#trace-status.warn) #trace-max {
   color: var(--warn-ink);
+}
+
+#impedance-card summary svg {
+  float: right;
+}
+
+#impedance-card sub {
+  line-height: 0;
+}
+
+#impedance-results:not([hidden]) + #impedance-error {
+  color: var(--warn-ink);
+  margin-top: 8px;
+}
+
+#impedance-card .segmented button {
+  font-size: 13px;
+  padding-inline: 4px;
+}
+
+#impedance-presets {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+#impedance-card .stackup-label {
+  grid-column: span 2;
+}
+
+#impedance-stack {
+  margin-top: 8px;
+  color: var(--ink);
+}
+
+#impedance-note {
+  margin-top: 8px;
 }
 
 #trace-options-label {
@@ -1516,11 +1553,13 @@ code {
 }
 
 #trace-current-card,
+#impedance-card,
 #revision-history {
   padding: 0;
 }
 
 #trace-current-card > summary,
+#impedance-card > summary,
 #revision-history summary {
   padding: 12px;
   cursor: pointer;
@@ -2441,6 +2480,15 @@ code {
 
   .net-list {
     max-height: clamp(150px, 18dvh, 220px);
+  }
+
+  /* Keep the width solution in reach above the mobile status bar. */
+  #impedance-card > summary {
+    padding-block: 9px;
+  }
+
+  #impedance-card :is(.field-grid, .segmented) {
+    margin-block: 5px;
   }
 
   /* Keep notifications clear of the proposal, sticky list footer and chat form. */

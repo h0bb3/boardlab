@@ -447,7 +447,7 @@
                 </label>
               </div>
               <p id="trace-error" class="hint" role="status" hidden></p>
-              <div id="trace-results" aria-live="polite" aria-atomic="true" hidden>
+              <div id="trace-results" class="trace-results" aria-live="polite" aria-atomic="true" hidden>
                 <dl>
                   <div><dt id="trace-limit">Max current</dt><dd id="trace-max"></dd></div>
                   <div><dt>Min width</dt><dd id="trace-min"></dd></div>
@@ -470,6 +470,88 @@
                 </div>
               </details>
               <p id="trace-note" class="hint"></p>
+            </div>
+          </details>
+
+          <details id="impedance-card" class="section-card">
+            <summary>Controlled impedance
+              <svg width="64" height="18" viewBox="0 0 64 18" aria-hidden="true">
+                <path fill="var(--soft)" d="M0 5h64v10H0z" />
+                <path fill="var(--front-dot)" d="M0 15h64v3H0z" />
+                <path id="impedance-strips" fill="var(--front-dot)" d="M20 1h24v4H20z" />
+                <path stroke="var(--accent)" fill="none" d="M4 5.5h6M4 14.5h6M7 5.5v9" />
+              </svg>
+            </summary>
+            <div class="trace-body">
+              <div class="trace-source-row">
+                <p id="impedance-source" class="hint"></p>
+                <button type="button" class="mini-btn btn-secondary" id="impedance-restore" hidden>Use selection</button>
+              </div>
+              <div class="segmented" role="group" aria-label="Microstrip mode">
+                <button type="button" data-mode-z="single" aria-pressed="true">Single-ended (Z<sub>0</sub>)</button>
+                <button type="button" data-mode-z="differential" aria-pressed="false">Differential pair (Z<sub>diff</sub>)</button>
+              </div>
+              <div class="segmented" id="impedance-presets" role="group" aria-label="Impedance targets">
+                <button type="button" data-ohm="50">50 Ω</button>
+                <button type="button" data-ohm="90">90 Ω USB</button>
+                <button type="button" data-ohm="100">100 Ω</button>
+              </div>
+              <div class="field-grid" id="impedance-geometry">
+                <label>Width (mm)
+                  <input id="impedance-width" type="number" step="any" min="0" inputmode="decimal" value="0.25" required />
+                </label>
+                <label hidden>Edge gap (mm)
+                  <input id="impedance-gap" type="number" step="any" min="0" inputmode="decimal" value="0.2" required />
+                </label>
+                <label>Target (Ω)
+                  <input id="impedance-target" type="number" step="any" min="0" inputmode="decimal" value="50" required />
+                </label>
+              </div>
+              <div class="field-grid trace-fields">
+                <label class="stackup-label">Assumed stackup
+                  <select id="impedance-stackup">
+                    <option value="fr4">2-layer FR-4 · 1.6 mm</option>
+                    <option value="7628">4-layer JLCPCB 7628</option>
+                    <option value="3313">4-layer JLCPCB 3313</option>
+                    <option value="custom">Custom</option>
+                  </select>
+                </label>
+                <label>Copper
+                  <select id="impedance-copper">
+                    <option value="0.5">0.5 oz</option>
+                    <option value="1" selected>1 oz</option>
+                    <option value="2">2 oz</option>
+                  </select>
+                </label>
+              </div>
+              <div class="field-grid" id="impedance-custom" hidden>
+                <label>Height to plane (mm)
+                  <input id="impedance-height" type="number" step="any" min="0" inputmode="decimal" required />
+                </label>
+                <label>Dielectric constant εr
+                  <input id="impedance-er" type="number" step="any" min="1" max="18" inputmode="decimal" required />
+                </label>
+              </div>
+              <div id="impedance-results" class="trace-results" aria-live="polite" aria-atomic="true" hidden>
+                <dl>
+                  <div><dt>Estimated Z<sub id="impedance-label">0</sub></dt><dd id="impedance-value"></dd></div>
+                  <div><dt>vs target</dt><dd id="impedance-deviation"></dd></div>
+                  <div><dt>Target width</dt><dd id="impedance-recommended"></dd></div>
+                </dl>
+                <dl id="impedance-modes" hidden>
+                  <div><dt>Isolated Z<sub>0</sub></dt><dd id="impedance-single"></dd></div>
+                  <div><dt>Odd Z<sub>odd</sub></dt><dd id="impedance-odd"></dd></div>
+                  <div><dt>Even Z<sub>even</sub></dt><dd id="impedance-even"></dd></div>
+                </dl>
+                <dl>
+                  <div><dt>Width error</dt><dd id="impedance-width-error"></dd></div>
+                  <div><dt>Effective ε<sub>eff</sub></dt><dd id="impedance-effective"></dd></div>
+                  <div><dt>Delay</dt><dd id="impedance-delay"></dd></div>
+                </dl>
+              </div>
+              <p id="impedance-error" class="hint" role="status" hidden></p>
+              <p id="impedance-stack" class="hint"></p>
+              <p id="impedance-note" class="hint"></p>
             </div>
           </details>
 

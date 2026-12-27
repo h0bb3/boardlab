@@ -67,6 +67,39 @@ and RS-274X Gerber + Excellon drill export.
   path and thermal conditions before fabrication.
   Agents can use `calculate_trace_current` with `current_a` and either
   `net` or both `width_mm` and `length_mm`.
+- **Estimate controlled impedance** — Open **Route → Controlled impedance**.
+  Tap a trace on the PCB for the width at that point, choose a net for its
+  narrowest routed outer trace, or enter a width by hand. **Use selection**
+  restores the PCB width. These calculations leave the design and selection
+  unchanged, including during a routing preview.
+  Choose **50 Ω** for a single trace, **90 Ω USB** or **100 Ω** for a pair,
+  or edit the target. For a pair enter the edge-to-edge gap between equal
+  traces. The solver holds this gap fixed and reports the width of each
+  trace. The two percentages compare impedance with the target and actual
+  width with the calculated width. A positive value means above target.
+
+  The stackup and gap are assumptions. Choose nominal 2-layer FR-4,
+  4-layer JLCPCB 7628 or 3313, or use **Custom** for the dielectric height
+  to the reference plane and relative permittivity. Confirm both with the
+  fabricator. The estimate uses [Hammerstad–Jensen](https://qucs.github.io/tech/node75.html)
+  with 35 µm/oz copper and [Kirschning–Jansen](https://qucs.github.io/tech/node77.html)
+  for edge coupling. Differential impedance is twice the odd-mode impedance.
+  For pairs, delay and effective permittivity also refer to the odd mode.
+  The model assumes a continuous plane under outer traces and omits solder
+  mask, nearby copper and frequency dispersion. It cannot verify the
+  return path or spacing along a routed pair. With thick copper and a
+  tight gap the equivalent-width approximation can overestimate pair
+  impedance by several percent. Check critical designs with the fabricator’s
+  field solver. A warning appears when the actual or thickness-corrected
+  dimensions fall outside the coupled-line fit, even on a nominal stackup.
+
+  MCP `trace_impedance` accepts a `net`, a manual `width_mm`, or neither to
+  follow a tapped trace or highlighted net. For example,
+  `{"net":"USB_DP","mode":"differential","stackup":"7628","spacing_mm":0.2,"target_ohm":90}`
+  uses the active PCB. With a 0.25 mm trace and 1 oz copper this gives
+  about 100.2 Ω and a target width of 0.3165 mm. Supply `height_mm` and
+  `er` together for a custom stackup. An unreachable target returns
+  `recommended_width_mm: null`.
 - **Inspect the underside** — In **PCB**, choose **Flip** or press **F**.
   **Bottom view** mirrors the board horizontally and puts **B.Cu** above
   **F.Cu**. Labels stay readable. Flip again to return to the top. Both
@@ -163,7 +196,7 @@ and RS-274X Gerber + Excellon drill export.
     `set_requirement`, `add_block`, `search_parts`, `bind_part`, `add_symbol`,
     `connect_pins`, `set_no_connect`, `check_schematic`, `compile_to_pcb`,
     `estimate_cost`, `get_board_state`, `get_selection`, `load_board`,
-    `route_board`, `reroute_selection`, `get_copper`, `calculate_trace_current`, `add_track`, `add_via`,
+    `route_board`, `reroute_selection`, `get_copper`, `calculate_trace_current`, `trace_impedance`, `add_track`, `add_via`,
     `move_copper`, `remove_copper`, `inspect_diff`, `apply_proposal`, `discard_proposal`,
     `run_drc`, `explain_issue`, `set_view`, `preview_board`, `export_files`,
     `undo`, `redo`, plus `boardlab_status`.
