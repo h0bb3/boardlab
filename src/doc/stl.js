@@ -33,8 +33,8 @@ function withMiddle(node) {
   return [node[0], ['start', x, y], ['mid', ...at(angle / 2)], ['end', ...at(angle)]];
 }
 
-function edgeShape(node) {
-  if (!/_circle$/.test(node[0])) return drawing(withMiddle(node));
+export function edgeShape(node, error = 0) {
+  if (error || !/_circle$/.test(node[0])) return drawing(withMiddle(node), error);
   const [[x, y], [u, v]] = ['center', 'end'].map(name => child(node, name).slice(1).map(Number));
   const r = Math.hypot(u - x, v - y);
   return { filled: true, pts: Array.from({ length: 96 }, (_, i) => [x + r * Math.cos(i * Math.PI / 48), y + r * Math.sin(i * Math.PI / 48)]) };
@@ -86,7 +86,7 @@ function readKicad(boardBytes) {
 }
 
 // Follow Edge.Cuts lines from end to end. A line that leads nowhere cuts nothing.
-function joinLoops(edges) {
+export function joinLoops(edges) {
   const rest = edges.filter(([a, b]) => a[0] !== b[0] || a[1] !== b[1]);
   const meets = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.01;
   const loops = [];

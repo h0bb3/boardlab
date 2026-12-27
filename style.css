@@ -1406,6 +1406,157 @@ code {
   display: none;
 }
 
+/* A row in the DRC card: a card of its own pushed the first issue below the fold at 390 × 844. */
+#dfm-card {
+  margin: 0 -12px -12px;
+}
+
+#dfm-card > summary {
+  min-height: 40px;
+  padding: 9px 12px;
+}
+
+#dfm-status {
+  float: right;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+#dfm-status.pass,
+.dfm-pill {
+  color: var(--ok-ink);
+  background: var(--ok-bg);
+}
+
+#dfm-status.warn,
+.dfm-rule.warn .dfm-pill {
+  color: var(--warn-ink);
+  background: var(--warn-bg);
+}
+
+#dfm-status.fail,
+.dfm-rule.fail .dfm-pill {
+  color: var(--err-ink);
+  background: var(--err-bg);
+}
+
+#dfm-status.unknown,
+.dfm-rule.unknown .dfm-pill {
+  color: var(--muted);
+  background: var(--surface-alt);
+}
+
+.dfm-body {
+  padding: 0 12px 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dfm-body .hint {
+  margin: 8px 0;
+}
+
+.dfm-body label {
+  display: block;
+  margin: 8px 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#dfm-profile {
+  width: 100%;
+  max-width: none;
+}
+
+.dfm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+}
+
+.dfm-head button {
+  flex: none;
+}
+
+#dfm-note a {
+  color: var(--accent);
+}
+
+.dfm-rules {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.dfm-rules li + li {
+  border-top: 1px solid var(--border);
+}
+
+.dfm-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1px 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  font-size: 13px;
+  font-weight: 400;
+  outline-offset: -2px;
+  overflow-wrap: anywhere;
+}
+
+.dfm-name {
+  font-weight: 700;
+}
+
+.dfm-pill {
+  align-self: start;
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.dfm-values,
+.dfm-detail {
+  grid-column: 1 / -1;
+}
+
+.dfm-values span,
+.dfm-detail {
+  color: var(--muted);
+}
+
+.dfm-detail {
+  font-size: 12px;
+}
+
+/* The reason shows where it matters: on a finding and on the row in use. */
+.dfm-rule.pass:not([aria-pressed='true']) .dfm-why {
+  display: none;
+}
+
+@media (hover: hover) {
+  button.dfm-rule:hover {
+    background: var(--surface-alt);
+  }
+}
+
+button.dfm-rule[aria-pressed='true'] {
+  background: var(--soft);
+  box-shadow: inset 4px 0 var(--accent);
+}
+
 #trace-current-card,
 #impedance-card {
   font-variant-numeric: tabular-nums;

@@ -7,8 +7,13 @@ import { boxShape, gap, insidePolygon, pointToSegment, shapeOf } from './geometr
 
 const point = node => [Number(node[1]), Number(node[2])];
 
+// How many straight pieces keep a curve within error mm.
+function chords(r, sweep, error) {
+  return error && r > error ? Math.min(4096, Math.ceil(sweep / (2 * Math.acos(1 - error / r)))) : 0;
+}
+
 // Points on the circle through three points, or a straight line when they do not bend.
-function arcPoints([ax, ay], [bx, by], [cx, cy]) {
+function arcPoints([ax, ay], [bx, by], [cx, cy], error) {
   const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
   if (Math.abs(d) < 1e-9) return [[ax, ay], [bx, by], [cx, cy]];
   const [a2, b2, c2] = [ax * ax + ay * ay, bx * bx + by * by, cx * cx + cy * cy];
@@ -20,20 +25,21 @@ function arcPoints([ax, ay], [bx, by], [cx, cy]) {
   const along = (px, py) => (((Math.atan2(py - y, px - x) - start) % turn) + turn) % turn;
   const sweep = along(bx, by) <= along(cx, cy) ? along(cx, cy) : along(cx, cy) - turn;
   const slack = r * (1 - Math.cos(sweep / 32));
-  const steps = Math.max(8, Math.ceil(Math.abs(sweep) * 16));
+  const steps = Math.max(8, Math.ceil(Math.abs(sweep) * 16), chords(r, Math.abs(sweep), error));
   const pts = Array.from({ length: steps + 1 }, (_, i) => [x + r * Math.cos(start + (sweep * i) / steps), y + r * Math.sin(start + (sweep * i) / steps)]);
   return Object.assign(pts, { slack });
 }
 
-function polyPoints(node) {
+function polyPoints(node, error) {
   return child(node, 'pts').slice(1).flatMap(p => (p[0] === 'arc'
-    ? arcPoints(point(child(p, 'start')), point(child(p, 'mid')), point(child(p, 'end')))
+    ? arcPoints(point(child(p, 'start')), point(child(p, 'mid')), point(child(p, 'end')), error)
     : [point(p)]));
 }
 
 /** A drawing as a shape in its own frame, KiCad's Y down. Closed drawings count as filled.
- * slack is how far the router's coarser version of a curve can be from this one. */
-export function drawing(node) {
+ * slack is how far the router's coarser version of a curve can be from this one. error asks for
+ * more pieces, so none is further than that many mm from the curve. */
+export function drawing(node, error = 0) {
   const kind = node[0].replace(/^[fg][pr]_/, '');
   const width = Number((child(node, 'width') ?? child(child(node, 'stroke') ?? [], 'width'))?.[1] ?? 0);
   const at = name => point(child(node, name));
@@ -43,22 +49,25 @@ export function drawing(node) {
     const [[x0, y0], [x1, y1]] = [at('start'), at('end')];
     return { ...boxShape([x0, y0, x1, y1]), r };
   }
-  if (kind === 'poly') return { pts: polyPoints(node), r, filled: true };
+  if (kind === 'poly') return { pts: polyPoints(node, error), r, filled: true };
   if (kind === 'circle') {
     const [[x, y], [ex, ey]] = [at('center'), at('end')];
     const radius = Math.hypot(ex - x, ey - y);
     // Drawn just outside the circle, so no straight piece cuts a corner.
-    const out = radius / Math.cos(Math.PI / 64);
-    return { pts: Array.from({ length: 64 }, (_, i) => [x + out * Math.cos((i * Math.PI) / 32), y + out * Math.sin((i * Math.PI) / 32)]), r, filled: true, slack: out - radius * Math.cos(Math.PI / 32) };
+    const n = Math.max(64, chords(radius, 2 * Math.PI, error));
+    const out = radius / Math.cos(Math.PI / n);
+    const turn = (2 * Math.PI) / n;
+    return { pts: Array.from({ length: n }, (_, i) => [x + out * Math.cos(i * turn), y + out * Math.sin(i * turn)]), r, filled: true, slack: out - radius * Math.cos(Math.PI / 32) };
   }
   if (kind === 'arc' && child(node, 'mid')) {
-    const pts = arcPoints(at('start'), at('mid'), at('end'));
+    const pts = arcPoints(at('start'), at('mid'), at('end'), error);
     return { pts, r, slack: pts.slack };
   }
   if (kind === 'curve') {
     const [a, b, c, d] = polyPoints(node);
     const mix = (t, k) => (1 - t) ** 3 * a[k] + 3 * (1 - t) ** 2 * t * b[k] + 3 * (1 - t) * t * t * c[k] + t ** 3 * d[k];
-    return { pts: Array.from({ length: 33 }, (_, i) => [mix(i / 32, 0), mix(i / 32, 1)]), r };
+    const n = error ? 512 : 32;
+    return { pts: Array.from({ length: n + 1 }, (_, i) => [mix(i / n, 0), mix(i / n, 1)]), r };
   }
   throw new Error(`This PCB has a drawing BoardLab cannot measure (${node[0]}). Its tracks can only be changed in KiCad.`);
 }

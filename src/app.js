@@ -27,6 +27,7 @@ import {
   toggleRefPlaced,
 } from './doc/assemble.js';
 import { cplCsv } from './doc/cpl.js';
+import { checkDfm, DFM_DISCLAIMER, DFM_PROFILES, measureDfm } from './doc/dfm.js';
 import { summarizeDrills } from './doc/drills.js';
 import { measureStl } from './doc/stl.js';
 import { searchNets, summarizeNets } from './doc/nets.js';
@@ -90,6 +91,14 @@ let assembleSymbolsRef = null;
 let assembleBytesRef = null;
 let assembleListSignature = '';
 let drillSelectedId = '';
+let dfmProfile = DFM_PROFILES[0].id;
+let dfmSelected = ''; // A rule id, marked on the PCB while Checks is open.
+let dfmInspect = null;
+let dfmMeasured = null;
+let dfmReport = null;
+let dfmError = '';
+let dfmOverlay = null;
+let renderedDfm = null;
 let drillProjectRoot;
 let drillInspectRef = null;
 let drillBytesRef = null;
@@ -760,7 +769,7 @@ function switchTab(tab) {
     revealHighlightedNet();
     if (store.state.selection?.kind === 'trace') revealTraceCalculator();
   }
-  if (prevTab === 'parts' || tab === 'parts' || prevTab === 'export' || tab === 'export') renderAll();
+  if (prevTab === 'parts' || tab === 'parts' || prevTab === 'export' || tab === 'export' || prevTab === 'checks' || tab === 'checks') renderAll();
   if (tab === 'export') renderStl();
   if (tab === 'designer') {
     const logEl = $('chat-log');
@@ -1724,9 +1733,10 @@ function renderAll() {
     activeTab === 'export' && drillSelectedId && drillSummaryCache
       ? drillSummaryCache.groups.find((g) => g.id === drillSelectedId) || null
       : null;
+  updateDfm(act, s);
   const drillOverlay = activeDrillGroup
     ? { groupId: activeDrillGroup.id, group: activeDrillGroup, holes: activeDrillGroup.holes }
-    : EMPTY_DRILLS;
+    : dfmOverlay ?? EMPTY_DRILLS;
 
   const flipped = in3d ? board3d.flipped : board2d.flipped;
   $('schematic-canvas').hidden = isPcbMode;
@@ -1828,6 +1838,7 @@ function renderAll() {
         const typeText = g.type === 'Slot' ? `Slot · ${g.plated ? 'PTH' : 'NPTH'}` : g.type;
         return `${g.size_label} ${typeText} · ${g.count} ${g.count === 1 ? 'hole' : 'holes'} (${g.tool})`;
       })()
+    : isPcbMode && dfmOverlay ? dfmOverlay.label
     : '';
   const pcbHint = board2d.tool === 'measure' ? 'Tap two points · Clear to reset'
     : board2d.tool === 'mark' ? 'Tap tracks and vias, or drag an area'
@@ -1959,6 +1970,8 @@ function renderAll() {
       : 'Load a board to run DRC.';
     $('drc-unsupported-list').innerHTML = '';
   }
+
+  renderDfm(act, pcbStale, prop, rev);
 
   // Route tab: use the same inspection as the canvas and the Open KPI.
   renderNetLists(act?.inspect, s, pcbStale, canCompile);
@@ -2118,6 +2131,137 @@ function renderStl() {
       cur.format === 'dsn' ? 'DSN files can lack drill sizes and board thickness.' : '',
       skipped ? `${skipped} ${skipped === 1 ? 'opening' : 'openings'} could not be included.` : '',
     ].filter(Boolean).join(' '));
+}
+
+// Measured on the PCB in view, and only while Checks is open.
+function updateDfm(act, s) {
+  if (act?.inspect !== dfmInspect) {
+    dfmInspect = act?.inspect ?? null;
+    dfmMeasured = dfmReport = null;
+    dfmSelected = dfmError = '';
+  }
+  if (activeTab === 'checks' && act && !dfmMeasured && !dfmError) {
+    try {
+      dfmMeasured = measureDfm(act);
+    } catch (err) {
+      dfmError = String(err?.message || err); // An odd file must not stop the rest of the page.
+    }
+  }
+  if (activeTab !== 'checks' || !dfmMeasured) {
+    dfmOverlay = null;
+    dfmSelected = ''; // Leaving Checks ends the mark, so coming back never moves the camera.
+    return;
+  }
+  if (dfmReport?.profile.id !== dfmProfile) dfmReport = checkDfm(dfmMeasured, dfmProfile);
+  // A later tap, DRC row or schematic view takes over from the mark.
+  if (s.selection || s.view.focus_issue || s.viewMode !== 'pcb') dfmSelected = '';
+  const rule = dfmReport.rules.find((r) => r.id === dfmSelected);
+  if (!rule) dfmOverlay = null;
+  else if (dfmOverlay?.rule !== rule) {
+    const { spot } = rule;
+    dfmOverlay = {
+      rule,
+      groupId: spot ? `dfm:${dfmProfile}:${rule.id}` : '',
+      group: null,
+      // Leave room inside the ring to see the place itself.
+      holes: (spot?.shapes ?? []).map((shape) => ({
+        ...shape, mark: true, diameter_mm: shape.diameter_mm + 0.6,
+        slot_length_mm: shape.slot_length_mm && shape.slot_length_mm + 0.6,
+      })),
+      focus: spot && { x_mm: rule.location_mm[0], y_mm: rule.location_mm[1], span_mm: dfmSpan(spot) },
+      label: `${rule.label} ${rule.measured}`,
+    };
+  }
+}
+
+const dfmSpan = (spot) => Math.max(6, spot.span_mm * 1.6);
+
+function clearDfm() {
+  dfmSelected = '';
+  renderAll();
+}
+
+function focusDfm() {
+  const { rule } = dfmOverlay;
+  if (!rule.spot) {
+    if (in3d) board3d.fit();
+    else board2d.fit();
+    return;
+  }
+  const { side } = rule.spot;
+  if (in3d) {
+    if (side) board3d.setSide(side === 'back');
+    renderAll();
+    return;
+  }
+  // CAD shows both sides, Fab only one.
+  if (board2d.fab && side && board2d.flipped !== (side === 'back')) {
+    board2d.flip();
+    renderAll();
+  }
+  const [x, y] = rule.location_mm;
+  const half = dfmSpan(rule.spot) / 2;
+  board2d.focusBounds([x - half, y - half, x + half, y + half]);
+}
+
+function toggleDfmRule(id) {
+  if (dfmSelected === id) return clearDfm();
+  const { spot } = dfmReport.rules.find((r) => r.id === id);
+  // Any selection takes over from the mark, so clear it first. Keep a net highlight, and show the copper.
+  store.setSelection(null, { mode: 'pcb', focus_issue: '', ...(spot?.side ? { [spot.side]: true } : {}) });
+  commands.syncCanvases();
+  dfmSelected = id;
+  renderAll();
+  focusDfm();
+}
+
+const DFM_STATUS = { pass: 'Pass', warn: 'Review', fail: 'Fail', unknown: 'Unknown' };
+
+function renderDfm(act, stale, proposal, rev) {
+  $('dfm-card').hidden = !act;
+  if (!act || activeTab !== 'checks') return;
+  const pill = $('dfm-status');
+  $('dfm-rules').hidden = $('dfm-note').hidden = !dfmReport;
+  if (!dfmReport) {
+    pill.className = 'unknown';
+    pill.textContent = 'Not measured';
+    $('dfm-basis').textContent = `Could not measure this PCB. ${dfmError}`;
+    return;
+  }
+  const { profile, status, rules, counts, not_checked } = dfmReport;
+  pill.className = status;
+  pill.textContent = `${profile.name}: ${counts.fail ? `${counts.fail} to fix` : counts.warn ? `${counts.warn} to review`
+    : counts.unknown ? `${counts.unknown} unknown` : 'Pass'}`;
+  $('dfm-clear-btn').hidden = !dfmSelected;
+  $('dfm-basis').textContent = stale ? 'Previous PCB. Recompile to check the current schematic.'
+    : proposal ? 'Measured on the routing proposal in view.' : `Measured on approved Revision ${rev.revision}.`;
+  if (renderedDfm !== dfmReport) {
+    renderedDfm = dfmReport;
+    const link = document.createElement('a');
+    Object.assign(link, { href: profile.source, target: '_blank', rel: 'noopener noreferrer', textContent: `${profile.name}’s published limits` });
+    $('dfm-note').replaceChildren(link, ` read ${profile.checked}. ${DFM_DISCLAIMER}`);
+    $('dfm-unchecked').innerHTML = not_checked.map((t) => `<li>${escapeHtml(t)}</li>`).join('');
+    const focused = $('dfm-rules').contains(document.activeElement) && document.activeElement.dataset.dfm;
+    $('dfm-rules').replaceChildren(...rules.map((rule) => {
+      const li = document.createElement('li');
+      const row = document.createElement(rule.spot || rule.bounds_mm ? 'button' : 'div');
+      if (row.tagName === 'BUTTON') row.type = 'button';
+      row.className = `dfm-rule ${rule.status}`;
+      row.dataset.dfm = rule.id;
+      const places = rule.places > 1 ? ` · ${rule.places} places` : '';
+      row.innerHTML =
+        `<span class="dfm-name">${escapeHtml(rule.label)}</span><span class="dfm-pill">${DFM_STATUS[rule.status]}</span>` +
+        `<span class="dfm-values"><strong>${escapeHtml(rule.measured)}</strong>${rule.limit ? ` <span>limit ${escapeHtml(rule.limit)}${rule.approximate ? ' (approx.)' : ''}</span>` : ''}</span>` +
+        `<span class="dfm-detail">${escapeHtml(rule.detail)}${places}</span>` +
+        (rule.note ? `<span class="dfm-detail dfm-why">${escapeHtml(rule.note)}</span>` : '');
+      li.append(row);
+      return li;
+    }));
+    if (focused) $('dfm-rules').querySelector(`button[data-dfm="${focused}"]`)?.focus();
+  }
+  for (const row of $('dfm-rules').querySelectorAll('button')) {
+    row.setAttribute('aria-pressed', String(row.dataset.dfm === dfmSelected));
+  }
 }
 
 function toggleDrillGroup(groupId) {
@@ -2474,6 +2618,7 @@ document.addEventListener('keydown', (e) => {
     drillSelectedId = '';
     renderAll();
   }
+  else if (dfmOverlay) clearDfm();
   else if (in3d && store.state.selection?.side) select3D(null);
   else if (in3d) $('pcb-3d-btn').click();
   else if (store.state.viewMode === 'pcb' && board2d.tool === 'measure') board2d.clearMeasure();
@@ -2645,11 +2790,13 @@ $('theme-btn').addEventListener('click', () => {
 $('pcb-3d-btn').addEventListener('click', () => {
   in3d = !in3d;
   renderAll();
+  if (dfmOverlay) focusDfm();
 });
 $('fab-btn').addEventListener('click', () => {
   board2d.setFab(in3d || !board2d.fab);
   in3d = false;
   renderAll();
+  if (dfmOverlay) focusDfm();
 });
 $('mask-select').addEventListener('change', (event) => {
   board2d.setFab(board2d.fab, event.target.value);
@@ -3054,6 +3201,22 @@ $('dl-stl-btn').addEventListener('click', async () => {
     kind: 'stl', target: 'current', include_components: $('stl-components').checked, download: true,
   });
   showToast(res.ok ? `Downloaded ${res.result.filename}` : res.error);
+});
+
+$('dfm-profile').replaceChildren(...DFM_PROFILES.map((p) => new Option(p.label, p.id)));
+$('dfm-profile').addEventListener('change', (e) => {
+  dfmProfile = e.target.value;
+  dfmSelected = '';
+  renderAll();
+});
+$('dfm-rules').addEventListener('click', (e) => {
+  const row = e.target.closest('button[data-dfm]');
+  if (row) toggleDfmRule(row.dataset.dfm);
+});
+$('dfm-clear-btn').addEventListener('click', (e) => {
+  const row = e.currentTarget.matches(':focus-visible') && $('dfm-rules').querySelector('[aria-pressed="true"]');
+  clearDfm();
+  if (row) row.focus();
 });
 
 $('drills-list').addEventListener('click', (e) => {

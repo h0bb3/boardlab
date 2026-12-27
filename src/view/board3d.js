@@ -136,7 +136,8 @@ export function buildDrillHighlightMesh(holes, centre) {
   };
   for (const hole of holes) {
     const r = Math.max(0.12, (hole.diameter_mm || 0.3) * 0.5);
-    const ringW = Math.max(0.45, Math.min(1.05, r * 0.45));
+    // A mark is no hole: a thin ring on both faces, without a barrel over the copper in between.
+    const ringW = hole.mark ? 0.18 : Math.max(0.45, Math.min(1.05, r * 0.45));
     const reach = hole.slot_length_mm && hole.slot_length_mm > hole.diameter_mm
       ? (hole.slot_length_mm - hole.diameter_mm) * 0.5
       : 0;
@@ -170,7 +171,7 @@ export function buildDrillHighlightMesh(holes, centre) {
       // Bottom annular ring
       quad([ix1, iy1, -zOut], [ox1, oy1, -zOut], [ox0, oy0, -zOut], [ix0, iy0, -zOut]);
       // Inner barrel wall
-      quad([ix0, iy0, -zOut], [ix1, iy1, -zOut], [ix1, iy1, zOut], [ix0, iy0, zOut]);
+      if (!hole.mark) quad([ix0, iy0, -zOut], [ix1, iy1, -zOut], [ix1, iy1, zOut], [ix0, iy0, zOut]);
     }
   }
   return out;
@@ -443,6 +444,7 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
   let lastStateKey = '';
   let lastDrillRef = null;
   let lastDrillId = '';
+  let focus = null, lastFocus = null; // A point on the board to keep in the middle.
   let bottom = false;
 
   function draw() {
@@ -454,11 +456,22 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
     const px = 0.88 * Math.min(rect.width / frame.width, height / frame.height);
     const sx = px * 2 / rect.width, sy = px * 2 / rect.height;
     const rotation = boardRotation(turn, tilt, flipAngle);
+    const size = [sx * zoom, sy * zoom];
+    const middle = 1 - (end + top) / rect.height;
+    const distance = cameraDistance(inspect.bounds_mm.width, inspect.bounds_mm.height);
+    let shift = [-frame.x * sx, middle - frame.y * sy];
+    if (focus) {
+      // The vertex shader divides by w before it adds the shift.
+      const [x, y] = [focus.x_mm - mesh.centre[0], focus.y_mm - mesh.centre[1]];
+      const z = rotation[8] < 0 ? -HALF_THICKNESS : HALF_THICKNESS;
+      const [px, py, pz] = [0, 1, 2].map(k => rotation[k] * x + rotation[k + 3] * y + rotation[k + 6] * z);
+      const w = 1 - pz / distance;
+      shift = [-px * size[0] / w, middle - py * size[1] / w];
+    }
     camera = {
-      rotation, size: [sx * zoom, sy * zoom],
-      shift: [-frame.x * sx, 1 - (end + top) / rect.height - frame.y * sy],
+      rotation, size, shift,
       width: rect.width, height: rect.height,
-      distance: cameraDistance(inspect.bounds_mm.width, inspect.bounds_mm.height),
+      distance,
       white: mask === 'white',
     };
     renderer.draw(camera);
@@ -488,6 +501,7 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
     turn = defaultTurn;
     tilt = defaultTilt;
     zoom = 1;
+    focus = null;
     frame = framing(mesh.vertices, inspect.bounds_mm, flipped);
   }
   function fit() {
@@ -567,6 +581,7 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
     renderer.dispose();
     clearHover();
     renderer = project = inspect = mesh = camera = selected = null;
+    focus = lastFocus = null;
     lastStateKey = '';
     lastDrillRef = null;
     lastDrillId = '';
@@ -616,7 +631,16 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
         lastDrillRef = nextDrillHoles;
         renderer.setDrills(mesh, nextDrillHoles ? drills : null);
       }
-      const redraw = repaint || stateChanged || drillChanged || hit !== selected;
+      const focusChanged = (drills?.focus ?? null) !== lastFocus;
+      if (focusChanged) {
+        lastFocus = drills?.focus ?? null;
+        // Clearing the mark leaves the camera where it is. Fit takes it back.
+        if (lastFocus) {
+          focus = lastFocus;
+          zoom = Math.min(8, Math.max(1, Math.min(frame.width, frame.height) / focus.span_mm));
+        }
+      }
+      const redraw = repaint || stateChanged || drillChanged || focusChanged || hit !== selected;
       selected = hit;
       resize(redraw);
     } catch (error) {

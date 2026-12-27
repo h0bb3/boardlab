@@ -19,6 +19,7 @@ import { traceImpedanceForBoard } from '../doc/impedance.js';
 import { describeCopper, editCopper, editReply, requireKnownArgs } from '../doc/edit.js';
 import { markedCopper, requireSeenProposal, rerouteCopper } from '../doc/reroute.js';
 import { openedLabel, openProjectFile, projectFile } from '../doc/project-file.js';
+import { dfmForBoard } from '../doc/dfm.js';
 import { buildDrillsResponse, exportDrills } from '../doc/drills.js';
 import { exportStl } from '../doc/stl.js';
 import { requirementLabel } from '../doc/revisions.js';
@@ -719,6 +720,11 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         ...entry.drc,
         summary: explainDrcSummary(entry.drc),
       };
+    }
+
+    if (name === 'check_dfm') {
+      requireKnownArgs(name, a);
+      return dfmForBoard(a, store.current(), store.state.proposal, store.currentProject()?.stale?.pcb);
     }
 
     if (name === 'explain_issue') {

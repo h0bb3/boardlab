@@ -385,6 +385,23 @@
               <button type="button" id="rerun-drc-btn" class="btn-secondary">Re-run DRC</button>
             </div>
             <div id="drc-summary-box" class="status-box"></div>
+            <details id="dfm-card" hidden>
+              <summary>DFM preflight <span id="dfm-status" role="status"></span></summary>
+              <div class="dfm-body">
+                <label for="dfm-profile">Manufacturer</label>
+                <select id="dfm-profile"></select>
+                <div class="dfm-head">
+                  <p id="dfm-basis" class="hint"></p>
+                  <button type="button" id="dfm-clear-btn" class="mini-btn btn-ghost" hidden>Clear</button>
+                </div>
+                <ul id="dfm-rules" class="dfm-rules" aria-label="Manufacturing limits"></ul>
+                <p id="dfm-note" class="hint"></p>
+                <details>
+                  <summary>Not covered by this check</summary>
+                  <ul id="dfm-unchecked" class="bullet-list"></ul>
+                </details>
+              </div>
+            </details>
           </div>
           <div id="drc-results" hidden>
             <div id="drc-filters" class="segmented" role="group" aria-label="Filter PCB issues by severity">

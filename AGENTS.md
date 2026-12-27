@@ -342,6 +342,32 @@ non-obvious facts here in the same commit as the work.
   Export below `3D model (STL)` and keep `Download Drill CSV` disabled before
   a PCB exists so Tab order and 390 × 844 layout invariants stay intact. The
   E2E suite also accepts `--drills`, `--drills-live` and `--drills-mirror`.
+- **DFM preflight in Checks (`src/doc/dfm.js`)** measures the inspected PCB
+  once and compares it with three profiles. Every limit comes from the
+  maker's own page, read on the date in `checked`. Change a figure only after
+  reading that page again, and update the date. `approx` marks figures the
+  page is ambiguous about: JLCPCB's via ring is derived from its smallest
+  via, PCBWay's edge distance and slots are only in its advanced table, and
+  neither maker states the 100 × 100 mm price step in text. A `warn` is a
+  published recommendation or surcharge. Without one it is within 10% of the
+  limit. JLCPCB has a stricter limit between SMD pads than elsewhere. The kind
+  closest to its own limit speaks for the spacing, drill and ring rows.
+  Read KiCad pads, slots, cutouts, padstacks and curves from the board bytes.
+  The inspection circumscribes rounded pads, simplifies custom ones, has one
+  size per slot and skips arcs, unplated holes and tracks with `layers`. It
+  also has no nets for a KiCad 10 file, which lacks the net table, and reads
+  blind vias as through vias. So 0 open connections can be wrong. Whatever
+  could not be read makes its rule `unknown`, never `pass`: also DSN holes and
+  loose Edge.Cuts lines. Curves are split to within 0.5 µm here but coarsely
+  in STL and rerouting, where the vertex count matters. Pours are not measured,
+  and open nets that all have one give `warn`, as KiCad may join them on refill.
+  The mark is live-camera view state that shares the drill overlay with
+  `mark: true` (no filled hole, no barrel in 3D). Any selection, DRC row, new
+  inspection or leaving Checks ends it. `focus` in `board3d` lasts until Fit,
+  so clearing a mark leaves the camera alone. It is a folded row at the
+  bottom of the DRC card. As a card of its own it pushed the first DRC row
+  under the sticky footer at 390 × 844. Focused Chromium checks accept
+  `--dfm`, `--dfm-live` and `--dfm-mirror`.
 - **PCB ruler** measures in board mm with positive Y up. Compare all visible
   pad and via centres within 12 CSS pixels together. The normal hit test
   prioritises DRC and vias, so it can choose a more distant point. Keep taps

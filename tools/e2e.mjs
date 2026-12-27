@@ -1986,6 +1986,185 @@ async function checkStalePcb(cdp, sessionId, shotDir, mobile, profileDir) {
 }
 
 /** Save an edited schematic from Export, then open the file in a new tab through Import. */
+// A deliberately tight board: every measured rule fails JLCPCB at a known place.
+const TIGHT_PCB = `(kicad_pcb (version 20240108) (generator "test") (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "") (net 1 "SIG_A") (net 2 "SIG_B") (net 3 "GND")
+  (gr_rect (start 100 100) (end 140 130) (stroke (width 0.05) (type solid)) (fill none) (layer "Edge.Cuts"))
+  (footprint "Test:R" (layer "F.Cu") (at 110 110) (property "Reference" "R1" (at 0 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "SIG_A"))
+    (pad "2" smd rect (at 5 0) (size 1 1) (layers "F.Cu") (net 2 "SIG_B")))
+  (segment (start 110 110) (end 110 120) (width 0.09) (layer "F.Cu") (net 1))
+  (segment (start 118 120) (end 124 120) (width 0.2) (layer "B.Cu") (net 1))
+  (segment (start 118 120.28) (end 124 120.28) (width 0.2) (layer "B.Cu") (net 2))
+  (via (at 130 110) (size 0.5) (drill 0.12) (layers "F.Cu" "B.Cu") (net 3))
+  (via (at 132 116) (size 0.38) (drill 0.3) (layers "F.Cu" "B.Cu") (net 3))
+  (segment (start 100.2 105) (end 100.2 108) (width 0.2) (layer "F.Cu") (net 3)))`;
+
+async function checkDfm(cdp, sessionId, shotDir, mobile) {
+  const device = mobile ? 'mobile' : 'desktop';
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (name, args) => cdp.run(sessionId, name, args);
+  const press = async selector => {
+    await js(`${selector}.scrollIntoView({ block: 'center' })`);
+    await (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, selector);
+    await sleep(80);
+  };
+  const id = name => `document.getElementById('${name}')`;
+  const row = rule => `document.querySelector('#dfm-rules [data-dfm="${rule}"]')`;
+  const text = expr => js(`${expr}.innerText`);
+  const openChecks = async () => {
+    await js(`document.querySelector('[data-tab="checks"]').click(); ${id('dfm-card')}.open = true; ${id('dfm-card')}.scrollIntoView({ block: 'start' })`);
+    await sleep(60);
+  };
+  const choose = async profile => {
+    await js(`(() => { const s = ${id('dfm-profile')}; s.value = '${profile}'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(60);
+  };
+  const history = () => js('([boardlab.state().cursor, boardlab.state().history.map(r => r.label), Boolean(boardlab.state().proposal)])');
+  const noOverflow = async () => assert.deepEqual(await js(`[...document.querySelectorAll('html, #tab-checks, #dfm-card, #dfm-card *')]
+    .filter(el => el.checkVisibility() && el.tagName !== 'SELECT' && getComputedStyle(el).display !== 'inline' && el.scrollWidth > el.clientWidth + 1)
+    .map(el => el.id || el.className || el.tagName)`), [], `${device} DFM overflow`);
+  const grab = canvas => js(`(() => {
+    const el = ${id('CANVAS')};
+    const g = new OffscreenCanvas(el.width, el.height).getContext('2d');
+    g.drawImage(el, 0, 0);
+    window.__dfmShot = window.__dfmNext;
+    window.__dfmNext = g.getImageData(0, 0, el.width, el.height);
+  })()`.replace('CANVAS', canvas));
+  // Clearing the mark keeps the camera, so what changes is the mark. Its middle in
+  // CSS pixels from the middle of the canvas shows where the zoom went.
+  const markOffset = async canvas => {
+    await grab(canvas);
+    await cdp.press(sessionId, 'Escape', 'Escape', 27);
+    await sleep(100);
+    await grab(canvas);
+    return js(`(() => {
+      const [a, b] = [window.__dfmShot, window.__dfmNext];
+      let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1;
+      for (let i = 0; i < a.data.length; i += 4) {
+        if (Math.abs(a.data[i] - b.data[i]) + Math.abs(a.data[i + 1] - b.data[i + 1]) + Math.abs(a.data[i + 2] - b.data[i + 2]) < 60) continue;
+        const x = i / 4 % a.width, y = Math.floor(i / 4 / a.width);
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+      }
+      delete window.__dfmShot; delete window.__dfmNext;
+      return x1 < 0 ? null : { dx: ((x0 + x1) / 2 - a.width / 2) / devicePixelRatio, dy: ((y0 + y1) / 2 - a.height / 2) / devicePixelRatio, size: (x1 - x0) / devicePixelRatio };
+    })()`);
+  };
+  const centred = async (canvas, what) => {
+    const m = await markOffset(canvas);
+    assert.ok(m, `${device} ${what}: the mark must be visible`);
+    // The overlays keep the clear middle of the canvas up to about 60 px off its centre.
+    assert.ok(Math.abs(m.dx) < 25 && Math.abs(m.dy) < 90 && m.size > 8, `${device} ${what}: mark is off centre ${JSON.stringify(m)}`);
+  };
+
+  // 1) The Zigbee dongle: open nets fail, then the routing proposal passes.
+  await run('load_project');
+  assert.equal(await js(`${id('dfm-card')}.hidden`), !(await js('Boolean(boardlab.state().history[0].inspect)')));
+  await run('compile_to_pcb');
+  await openChecks();
+  assert.match(await text(id('dfm-status')), /JLCPCB: 1 to fix/);
+  assert.match(await text(row('unrouted_nets')), /30 open connections/);
+  assert.match(await text(id('dfm-note')), /Always confirm the current specification with the manufacturer\. BoardLab never places orders\./);
+  await run('route_board', { engine: 'wasm', max_passes: 40 });
+  await openChecks();
+  assert.match(await text(id('dfm-basis')), /routing proposal/);
+  assert.equal(await text(id('dfm-status')), 'JLCPCB: Pass');
+  const before = await history();
+  assert.equal((await run('check_dfm', { profile: 'oshpark_2l' })).status, 'pass');
+  await noOverflow();
+  await cdp.shot(sessionId, shotDir, `${device}-dfm-zigbee.png`);
+  await press(row('clearance'));
+  await cdp.shot(sessionId, shotDir, `${device}-dfm-zigbee-clearance.png`);
+  await centred('board-canvas', 'Zigbee clearance');
+  assert.deepEqual(await history(), before, 'DFM must leave history and the proposal alone');
+  await run('discard_proposal');
+
+  // 2) A tight board fails each rule, and every row leads to its place.
+  await run('load_board', { filename: 'tight.kicad_pcb', content: TIGHT_PCB });
+  await openChecks();
+  assert.match(await text(id('dfm-status')), /JLCPCB: 5 to fix/);
+  for (const [rule, value] of [['trace_width', '0.09 mm'], ['clearance', '0.08 mm'], ['drill', '0.12 mm'], ['annular_ring', '0.04 mm'], ['edge_clearance', '0.1 mm']]) {
+    assert.ok((await text(row(rule))).includes(value), `${rule}: ${await text(row(rule))}`);
+    assert.ok(await js(`${row(rule)}.classList.contains('fail')`), rule);
+    await press(row(rule));
+    assert.equal(await js(`${row(rule)}.getAttribute('aria-pressed')`), 'true');
+    assert.ok((await text(id('selection-label'))).includes(value));
+    if (rule === 'clearance') await cdp.shot(sessionId, shotDir, `${device}-dfm-tight-2d.png`);
+    // The place at the edge and the long track may sit against an overlay margin.
+    await centred('board-canvas', `2D ${rule}`);
+    assert.equal(await js(`${id('dfm-clear-btn')}.hidden`), true, 'Esc clears the mark');
+  }
+  // Fab turns to the only side that shows the place.
+  await press(id('fab-btn'));
+  await press(row('clearance'));
+  assert.equal(await js(`${id('flip-btn')}.getAttribute('aria-pressed')`), 'true');
+  await cdp.shot(sessionId, shotDir, `${device}-dfm-tight-fab.png`);
+  await centred('board-canvas', 'Fab clearance');
+  await press(row('trace_width'));
+  assert.equal(await js(`${id('flip-btn')}.getAttribute('aria-pressed')`), 'false');
+  // The same mark carries over to 3D, which zooms and turns on its own.
+  await press(id('pcb-3d-btn'));
+  await cdp.waitFor(sessionId, `!${id('board-3d-canvas')}.hidden && ${id('board-3d-canvas')}.width > 10`, 5_000);
+  await sleep(100);
+  await centred('board-3d-canvas', '3D trace width');
+  for (const rule of ['drill', 'clearance', 'edge_clearance']) {
+    await press(row(rule));
+    await sleep(120);
+    await cdp.shot(sessionId, shotDir, `${device}-dfm-tight-3d-${rule}.png`);
+    await centred('board-3d-canvas', `3D ${rule}`);
+    assert.equal(await js(`${id('board-3d-canvas')}.hidden`), false, 'Esc clears the mark before leaving 3D');
+  }
+  await press(id('pcb-3d-btn'));
+  await press(id('fab-btn'));
+
+  // A net highlight survives, a hidden layer comes back, and leaving Checks ends the mark.
+  await run('set_view', { highlight_net: 'SIG_B', back: false });
+  await press(row('clearance'));
+  assert.deepEqual(await js('[boardlab.state().view.highlight_net, boardlab.state().view.back]'), ['SIG_B', true]);
+  await js(`document.querySelector('[data-tab="route"]').click()`);
+  await press(id('fit-btn'));
+  await grab('board-canvas');
+  await openChecks();
+  assert.equal(await js(`document.querySelectorAll('#dfm-rules [aria-pressed="true"]').length`), 0);
+  await grab('board-canvas');
+  assert.ok(await js(`(() => { const [a, b] = [__dfmShot.data, __dfmNext.data]; return a.length === b.length && a.every((v, i) => v === b[i]); })()`), 'Coming back must leave the camera alone');
+  await run('set_view', { highlight_net: '' });
+
+  // 3) The profile changes limits and verdicts. A DRC row takes over from the mark.
+  await choose('oshpark_2l');
+  assert.match(await text(id('dfm-status')), /OSH Park: 5 to fix/);
+  assert.ok((await text(row('trace_width'))).includes('≥ 0.1524 mm'));
+  assert.match(await js(`document.querySelector('#dfm-note a').href`), /^https:\/\/docs\.oshpark\.com\//);
+  await press(row('drill'));
+  await js(`document.querySelector('#drc-issue-list button').click()`);
+  await sleep(60);
+  assert.equal(await js(`document.querySelectorAll('#dfm-rules [aria-pressed="true"]').length`), 0);
+  await press(id('theme-btn'));
+  await js(`${id('dfm-card')}.scrollIntoView({ block: 'start' })`);
+  await noOverflow();
+  await cdp.shot(sessionId, shotDir, `${device}-dfm-tight-dark.png`);
+  await press(id('theme-btn'));
+
+  // 4) Demo boards: size over the price step, and pours that KiCad refills.
+  await run('load_board', { demo: 'pic_programmer' });
+  await openChecks();
+  await choose('jlcpcb_2l');
+  assert.match(await text(row('board_size')), /160\.02 × 99\.06 mm/);
+  assert.match(await text(row('board_size')), /typical value/);
+  await noOverflow();
+  await cdp.shot(sessionId, shotDir, `${device}-dfm-pic.png`);
+  await run('load_board', { demo: 'ecc83' });
+  await openChecks();
+  await press(row('annular_ring'));
+  await centred('board-canvas', 'ECC83 ring');
+  await run('load_board', { demo: 'sonde_xilinx-dsn' });
+  await openChecks();
+  assert.match(await text(row('drill')), /Not measured/);
+  await js(`${id('dfm-card')}.open = false`);
+  await run('load_project');
+}
+
 async function checkProjectFile(cdp, shotDir, mobile, profileDir) {
   // The suite's own server allows 300 requests a minute, which two more page loads can exceed.
   const srv = await start({ port: 0, host: '127.0.0.1', base: '/BoardLab', serveStatic: true });
@@ -4310,11 +4489,11 @@ async function main() {
       console.log('3D checks passed without console or page errors');
       return;
     }
-    if (/^--(assemble|trace-current|impedance|pinout)(-live|-mirror)?$/.test(site)) {
+    if (/^--(assemble|trace-current|impedance|pinout|dfm)(-live|-mirror)?$/.test(site)) {
       const shared = site.endsWith('-mirror');
       const url = site.endsWith('-live') ? 'https://boardlab.vibedit.app/' :
         shared ? 'https://h0bb3.github.io/boardlab/' : baseUrl + '/';
-      const check = site.startsWith('--pinout') ? checkPinout : site.startsWith('--assemble') ? checkAssemble : site.startsWith('--impedance') ? checkImpedance : checkTraceCurrent;
+      const check = site.startsWith('--dfm') ? checkDfm : site.startsWith('--pinout') ? checkPinout : site.startsWith('--assemble') ? checkAssemble : site.startsWith('--impedance') ? checkImpedance : checkTraceCurrent;
       console.log('Running', check.name, 'on', url);
       for (const mobile of [false, true]) {
         await cdp.send('Emulation.setDeviceMetricsOverride', {
@@ -4640,6 +4819,7 @@ async function main() {
     await checkImpedance(cdp, sessionId, shotDir, false);
     await checkPinout(cdp, sessionId, shotDir, false, { profileDir });
     await checkDrills(cdp, sessionId, shotDir, false, profileDir);
+    await checkDfm(cdp, sessionId, shotDir, false);
     await checkProjectFile(cdp, shotDir, false, profileDir);
     await checkDragDrop(cdp, sessionId, shotDir, false);
 
@@ -4754,6 +4934,7 @@ async function main() {
     await checkImpedance(cdp, mobSession, shotDir, true);
     await checkPinout(cdp, mobSession, shotDir, true, { profileDir });
     await checkDrills(cdp, mobSession, shotDir, true, profileDir);
+    await checkDfm(cdp, mobSession, shotDir, true);
     await checkProjectFile(cdp, shotDir, true, profileDir);
     await checkReroute(cdp, mobSession, shotDir, true);
     await checkManualRouting(cdp, mobSession, shotDir, true);

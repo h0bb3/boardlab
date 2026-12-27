@@ -145,6 +145,15 @@ and RS-274X Gerber + Excellon drill export.
   side, zoom and theme. It includes the viewing angle and assembly in 3D,
   or highlights, visible layers and the ruler in 2D. You can save a PCB
   preview before applying it. Use **Fit** first to include the whole design.
+- **DFM preflight:** Open **Checks → DFM preflight** to compare the narrowest
+  track, copper spacing, drill, annular ring and copper-to-edge distance, plus
+  board size, layers and unrouted nets, with the published standard 2-layer
+  limits of [JLCPCB](https://jlcpcb.com/capabilities/pcb-capabilities),
+  [PCBWay](https://www.pcbway.com/capabilities.html) or
+  [OSH Park](https://docs.oshpark.com/services/two-layer/). Select a row to zoom
+  to the tightest place in 2D, Fab or 3D. Agents use `check_dfm`. The limits are
+  typical and some are approximate: always confirm the manufacturer's current
+  specification. Copper pours are not measured, and BoardLab never places orders.
 - **Gerber ZIP:** After **Generate Gerbers & Excellon drill** in Export,
   **Download Gerber ZIP** packs the Gerber and drill files in one archive to
   upload to a PCB manufacturer.
@@ -204,13 +213,13 @@ and RS-274X Gerber + Excellon drill export.
   - Standalone local server (`bridge/server.js`): adds headless native MCP
     (`POST /BoardLab/mcp`), read-only `GET /BoardLab/api/parts`, and
     UI-consented multi-threaded routing (`POST /BoardLab/api/route`).
-  - 35 canonical MCP tools: `project_status`, `load_project`,
+  - 36 canonical MCP tools: `project_status`, `load_project`,
     `set_requirement`, `add_block`, `search_parts`, `bind_part`, `add_symbol`,
     `connect_pins`, `set_no_connect`, `check_schematic`, `compile_to_pcb`,
     `estimate_cost`, `get_board_state`, `inspect_pinout`, `get_selection`, `load_board`,
     `route_board`, `reroute_selection`, `get_copper`, `calculate_trace_current`, `trace_impedance`, `add_track`, `add_via`,
     `move_copper`, `remove_copper`, `inspect_diff`, `apply_proposal`, `discard_proposal`,
-    `run_drc`, `explain_issue`, `set_view`, `preview_board`, `export_files`,
+    `run_drc`, `check_dfm`, `explain_issue`, `set_view`, `preview_board`, `export_files`,
     `undo`, `redo`, plus `boardlab_status`.
 
 ## Run Locally

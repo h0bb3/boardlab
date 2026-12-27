@@ -67,6 +67,7 @@ export function createBoard2D(canvas, {
   };
   let selection = null;
   let assemble = { active: false, highlightRefs: new Set(), placedRefs: new Set(), placements: null };
+  // Drill holes and slots, or the one place a DFM rule points at (mark), which is not a hole.
   const EMPTY_HOLES = Object.freeze([]);
   let drills = { groupId: '', holes: EMPTY_HOLES };
   let tool = '';
@@ -593,7 +594,7 @@ export function createBoard2D(canvas, {
           g.beginPath();
           g.roundRect(-halfLen, -halfW, halfLen * 2, halfW * 2, halfW);
           g.fillStyle = mask ? '#0c1416' : pal.drill;
-          g.fill();
+          if (!hole.mark) g.fill();
           g.beginPath();
           g.roundRect(-outerHalfLen, -outerHalfW, outerHalfLen * 2, outerHalfW * 2, outerHalfW);
           g.fillStyle = fill;
