@@ -204,8 +204,8 @@ pub struct FabSource {
     pub holes: Vec<PadHole>,
     pub bare: Vec<BareLand>,
     pub vias: Vec<FileVia>,
-    /// Tracks the router does not load, and their layers: curved ones and those that open the mask.
-    pub tracks: Vec<(usize, Stroke)>,
+    /// The curved tracks and their layers. The router's own are made of straight pieces.
+    pub arcs: Vec<(usize, Stroke)>,
     /// The plated and surface-mount pads at a point and layer, in file order.
     pub pads: HashMap<(i32, i32, usize), VecDeque<PadCopper>>,
     pub unused: Unused,
@@ -351,22 +351,29 @@ pub fn drawing_path(node: &Sexp) -> Option<(Pt, Vec<Step>)> {
 
 /// Centre and radius of an arc, and its sweep, positive counter-clockwise with Y up. None when it is straight.
 pub fn arc_circle(s: Pt, m: Pt, e: Pt) -> Option<(Pt, f64, f64)> {
-    if same(s, e) {
-        // A whole circle: the middle is straight across.
-        let c = ((s.0 + m.0) * 0.5, (s.1 + m.1) * 0.5);
-        let r = (s.0 - c.0).hypot(s.1 - c.1);
-        return (r > SAME).then_some((c, r, std::f64::consts::TAU));
-    }
+    // arcPoints in geometry.js decides in the same way. The limits lie where a rounding error, such
+    // as from a move or a turn, cannot matter.
     let (bx, by) = (m.0 - s.0, m.1 - s.1);
     let (cx, cy) = (e.0 - s.0, e.1 - s.1);
-    let cross = bx * cy - by * cx;
     let (b2, c2) = (bx * bx + by * by, cx * cx + cy * cy);
-    // The height of the middle over the chord: under 0.1 µm the arc is a line.
-    if cross.abs() < 1e-4 * c2.sqrt() {
+    // KiCad counts in whole nanometres, so ends one apart are not the same point.
+    if c2 < 0.25 * SAME * SAME {
+        // A whole circle: the middle is straight across.
+        let r = b2.sqrt() * 0.5;
+        return (r > SAME).then_some(((s.0 + bx * 0.5, s.1 + by * 0.5), r, std::f64::consts::TAU));
+    }
+    let cross = bx * cy - by * cx;
+    if cross == 0.0 {
         return None;
     }
     let (ux, uy) = ((cy * b2 - by * c2) / (2.0 * cross), (bx * c2 - cx * b2) / (2.0 * cross));
     let r = ux.hypot(uy);
+    // Under half a turn, an arc within 0.1 µm of its chord is a line. The height of the middle
+    // alone says too little, since it can be near one end. Over half a turn, 5 m is beyond any board.
+    let minor = bx * (cx - bx) + by * (cy - by) > 0.0;
+    if (minor && c2 < 8e-4 * r) || (!minor && r > 5000.0) {
+        return None;
+    }
     let (a0, a1) = ((-uy).atan2(-ux), (cy - uy).atan2(cx - ux));
     let sweep = if cross > 0.0 {
         (a1 - a0).rem_euclid(std::f64::consts::TAU)
@@ -652,10 +659,10 @@ fn is_set(node: &Sexp, key: &str) -> bool {
 }
 
 /// A track, straight or curved, and its layer.
-fn track(node: &Sexp, names: &HashMap<&str, usize>) -> Option<(usize, Stroke)> {
+pub fn track(node: &Sexp, copper: impl Fn(&str) -> Option<usize>) -> Option<(usize, Stroke)> {
     // One that also opens the mask lists both layers.
     let layer = ["layer", "layers"].iter().filter_map(|k| node.find_first(k)?.as_list())
-        .flat_map(|l| &l[1..]).find_map(|l| names.get(l.as_atom()?).copied())?;
+        .flat_map(|l| &l[1..]).find_map(|l| copper(l.as_atom()?))?;
     let ((x, y), step) = if node.is_head("arc") {
         let (s, m, e) = arc_points(node)?;
         (s, Step::Arc((m.0, -m.1), (e.0, -e.1)))
@@ -811,15 +818,15 @@ pub fn read(path: &Path, board: &Board) -> Result<FabSource, String> {
             }
             "segment" | "arc" => {
                 out.other_openings |= on_mask(node, &[]);
-                let Some((layer, stroke)) = track(node, &names) else { continue };
+                let Some((layer, stroke)) = track(node, |l| names.get(l).copied()) else { continue };
                 // Within 10 nm, since a whole land can depend on whether the track reaches the hole.
                 let pts = flatten(stroke.start, &stroke.steps, 0.00001);
                 let ink = vec![Ink { pts, filled: false, pen: stroke.width }];
                 wires.push(Conductor {
                     kind: Kind::Track, net: net_of(node), pieces: vec![Piece { layer, ink }], span: (layer, layer), rule: Rule::default(), lands: Vec::new(),
                 });
-                if node.is_head("arc") || extract_layer_atom(node).is_none() {
-                    out.tracks.push((layer, stroke));
+                if node.is_head("arc") {
+                    out.arcs.push((layer, stroke));
                 }
             }
             head if head.starts_with("gr_") || matches!(head, "dimension" | "target" | "zone" | "table" | "barcode") => {

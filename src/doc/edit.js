@@ -3,9 +3,9 @@
 // result, so its DRC decides. Shared by the browser tab and headless MCP.
 
 import { TOOLS } from '../api/schema.js';
-import { copperIn, copperSelection, padBox, readCopper, trackKey, units, viaKey } from './copper.js';
+import { asRead, bareTrack, copperIn, copperSelection, padBox, readCopper, refuseTwins, trackKey, units, viaKey } from './copper.js';
 import { displayPcbText, fmtMm, fmtOpenConnections } from './explain.js';
-import { gap, insidePolygon, padShape, pointToSegment, shapeOf, trackShape, viaShape } from './geometry.js';
+import { crossings, gap, insidePolygon, offTrack, padShape, pointToSegment, shapeOf, trackPath, trackShape, viaShape } from './geometry.js';
 import { hiddenHits, readHidden } from './hidden.js';
 import { isBox, listNets, markedCopper, proposalFrom } from './reroute.js';
 import { sha256Hex } from '../router/wasi.js';
@@ -91,7 +91,7 @@ function requireOnBoard(inspect, points) {
 function chooseCopper(inspect, args, selection) {
   const { tracks = [], vias = [], nets, area_mm: area } = args;
   const exact = args.tracks !== undefined || args.vias !== undefined;
-  if (!Array.isArray(tracks) || tracks.some(t => !t || typeof t.net !== 'string' || typeof t.layer !== 'string' || !isPoint(t.from) || !isPoint(t.to))) {
+  if (!Array.isArray(tracks) || tracks.some(t => !t || typeof t.net !== 'string' || typeof t.layer !== 'string' || !isPoint(t.from) || !isPoint(t.to) || (t.mid !== undefined && !isPoint(t.mid)))) {
     throw new Error('tracks must be a list of { net, layer, from: [x, y], to: [x, y] }, as get_copper gives them.');
   }
   if (!Array.isArray(vias) || vias.some(v => !v || typeof v.net !== 'string' || !isPoint(v.at))) {
@@ -101,13 +101,18 @@ function chooseCopper(inspect, args, selection) {
   if (!tracks.length && !vias.length) throw new Error('tracks and vias are empty. Name what to change, or leave them out to use nets, area_mm or the marking.');
   if (nets !== undefined || area !== undefined) throw new Error('Name copper with tracks and vias, or with nets and area_mm, but not both.');
   const copper = copperIn(inspect);
+  // A curved track can be named by its ends alone, unless two share them.
+  const onlyCurve = item => {
+    const found = copper.tracks.filter(t => t.mid && trackKey({ ...t, mid: null }) === trackKey(item));
+    return found.length === 1 ? found[0] : null;
+  };
   const known = new Map([...copper.tracks.map(t => [trackKey(t), t]), ...copper.vias.map(v => [viaKey(v), v])]);
-  const pick = (list, key, describe) => list.map(item => {
+  const pick = (list, key, describe) => [...new Set(list.map(item => {
     const net = findNet(inspect, item.net).name;
-    const found = known.get(key({ ...item, net }));
+    const found = known.get(key({ ...item, net })) ?? (item.mid || item.at ? null : onlyCurve({ ...item, net }));
     if (!found) throw new Error(`There is no ${describe(item)}. Read the current copper with get_copper.`);
     return found;
-  });
+  }))];
   return copperSelection({
     tracks: pick(tracks, trackKey, t => `track on ${t.net} (${t.layer}) from ${show(t.from)} to ${show(t.to)}`),
     vias: pick(vias, viaKey, v => `via on ${v.net} at ${show(v.at)}`),
@@ -150,6 +155,9 @@ function rewrite(text, changes, added) {
   return `${out.slice(0, close).trimEnd()}\n${added}${out.slice(close)}`;
 }
 
+// An arc's three points move as they stand in the file, since rounding them would change its shape.
+const moveArc = (form, [dx, dy]) => form.replace(/(\(\s*(?:start|mid|end)\s+)([^\s()]+)\s+([^\s()]+)/g, (_, head, x, y) =>
+  `${head}${Number((Number(x) + dx).toFixed(6))} ${Number((Number(y) - dy).toFixed(6))}`);
 const setPoint = (form, name, point) => form.replace(new RegExp(String.raw`(\(\s*${name}\s+)[^\s()]+\s+[^\s()]+`), (_, head) => head + xy(point));
 
 // ---------------------------------------------------------------------------
@@ -162,7 +170,8 @@ function moveCopper(file, inspect, chosen, by) {
   if (moving.some(item => item.locked)) throw new Error('Some of that copper is locked in KiCad, so nothing was moved.');
   const movingSet = new Set(moving);
   const layers = inspect.layers.map(l => l.name);
-  const onTrack = (p, t) => pointToSegment(p, t.from, t.to) < 2e-4;
+  // The saved middle of an arc is rounded, so its curve is a little less exact.
+  const onTrack = (p, t) => offTrack(p, t) < (t.mid ? 1e-3 : 2e-4);
   const others = net => ({
     tracks: file.tracks.filter(t => t.net === net && !movingSet.has(t)),
     vias: file.vias.filter(v => v.net === net && !movingSet.has(v)),
@@ -180,6 +189,7 @@ function moveCopper(file, inspect, chosen, by) {
   const defaultWidth = net => inspect.nets.find(n => n.name === net)?.track_width_mm ?? 0.25;
   for (const item of moving) {
     const near = around.get(item.net);
+    const moved = item.at ? null : { ...item, path: trackPath(item).map(([x, y]) => [x + by[0], y + by[1]]) };
     if (item.at) {
       for (const layer of layers) joint(item.net, layer, item.at, null, true);
       continue;
@@ -188,6 +198,10 @@ function moveCopper(file, inspect, chosen, by) {
     joint(item.net, item.layer, item.to, item.width_mm);
     for (const t of near.tracks) {
       if (t.layer === item.layer) for (const p of [t.from, t.to]) if (onTrack(p, item)) joint(item.net, item.layer, p, t.width_mm);
+      // Tracks that cross are connected, although neither ends there.
+      if (t.layer !== item.layer || [t.from, t.to].some(p => onTrack(p, item)) || [item.from, item.to].some(p => onTrack(p, t))) continue;
+      const [at] = crossings(item, t);
+      if (at && !crossings(moved, t).length) joint(item.net, item.layer, roundPoint(at), Math.min(item.width_mm, t.width_mm));
     }
     for (const v of near.vias) if (onTrack(v.at, item)) joint(item.net, item.layer, v.at, item.width_mm);
     for (const p of near.pads) {
@@ -196,6 +210,7 @@ function moveCopper(file, inspect, chosen, by) {
     }
   }
 
+  const crosses = (a, b) => crossings(a, b).some(at => ![b.from, b.to].some(p => Math.hypot(p[0] - at[0], p[1] - at[1]) < 1e-3));
   // A track with something else along it would leave that behind if one end moved.
   const carries = (t, at) => {
     const far = same(t.from, at) ? t.to : t.from;
@@ -203,7 +218,7 @@ function moveCopper(file, inspect, chosen, by) {
     const near = around.get(t.net);
     const apart = p => !same(p, at) && !same(p, far);
     return [...near.tracks, ...moving.filter(m => !m.at && m.net === t.net)]
-      .some(o => o !== t && o.layer === t.layer && [o.from, o.to].some(p => apart(p) && gap({ pts: [p], r: o.width_mm / 2 }, own) <= 0)) ||
+      .some(o => o !== t && o.layer === t.layer && ([o.from, o.to].some(p => apart(p) && gap({ pts: [p], r: o.width_mm / 2 }, own) <= 0) || crosses(o, t))) ||
       [...near.vias, ...moving.filter(m => m.at && m.net === t.net)].some(v => apart(v.at) && pointToSegment(v.at, t.from, t.to) <= t.width_mm / 2) ||
       near.pads.some(p => p.layers.includes(layers.indexOf(t.layer)) && gap({ pts: [far], r: 0 }, padShape(p)) > 0 && gap(own, padShape(p)) <= 0);
   };
@@ -214,7 +229,7 @@ function moveCopper(file, inspect, chosen, by) {
     const next = shift(at, by);
     const near = around.get(net);
     const touching = near.tracks.filter(t => t.layer === layer && onTrack(at, t));
-    const loose = touching.filter(t => !t.locked && (same(t.from, at) || same(t.to, at)) && !carries(t, at));
+    const loose = touching.filter(t => !t.locked && !t.mid && !same(t.from, t.to) && (same(t.from, at) || same(t.to, at)) && !carries(t, at));
     const dot = { pts: [at], r: 0 };
     const nextDot = { pts: [next], r: 0 };
     const pads = near.pads.filter(p => p.layers.includes(layers.indexOf(layer)) && gap(dot, padShape(p)) <= 0);
@@ -239,7 +254,7 @@ function moveCopper(file, inspect, chosen, by) {
 
 const nameOf = item => (item.at
   ? `The via at ${show(item.at)}`
-  : `The track from ${show(item.from)} to ${show(item.to)} on ${item.layer}`);
+  : `The ${item.mid ? 'curved ' : ''}track from ${show(item.from)} to ${show(item.to)} on ${item.layer}`);
 
 function hit(item, other, free, limit) {
   if (!other) return `${nameOf(item)} crosses a cutout in the board, or is too close to its edge.`;
@@ -287,13 +302,19 @@ function collisions(inspect, items) {
 }
 
 /** Refuse the edit if any copper in a new place breaks a rule. Errors elsewhere were there before. */
-function refuse({ inspect, drc }, hidden, items) {
-  const keys = new Set(items.map(item => (item.at ? viaKey(item) : trackKey(item))));
+function refuse({ inspect, drc }, hidden, items, added) {
+  const keyOf = item => (item.at ? viaKey(item) : trackKey(item));
+  const keys = new Set(items.map(keyOf));
+  const fresh = new Set(added.map(keyOf));
   const copper = new Map([
     ...inspect.traces.map(t => [t.id, copperIn({ ...inspect, traces: [t], vias: [] }).tracks.map(trackKey)]),
     ...inspect.vias.map(v => [v.id, copperIn({ ...inspect, traces: [], vias: [v] }).vias.map(viaKey)]),
   ]);
-  const issues = drc.issues.filter(i => i.severity === 'error' && i.items.some(id => copper.get(id)?.some(k => keys.has(k))));
+  const read = new Set([...copper.values()].flat());
+  if ([...keys].some(key => !read.has(key))) throw new Error('The changed copper could not be found again in the PCB file, so it could not be checked. Nothing was changed.');
+  // A track that was too narrow before may still be moved.
+  const issues = drc.issues.filter(i => i.severity === 'error' &&
+    i.items.some(id => copper.get(id)?.some(k => (i.code === 'track_width' ? fresh : keys).has(k))));
   const unseen = hiddenHits(inspect, hidden, items, hit);
   if (!issues.length && !unseen.length) return;
   const reasons = [...unseen, ...(issues.length ? collisions(inspect, items) : [])];
@@ -339,7 +360,7 @@ export async function editCopper(name, { board, approved, args, selection = null
       throw new Error('points must be a list of 2 to 200 [x, y] positions in millimetres.');
     }
     const points = args.points.map(roundPoint);
-    const width_mm = args.width_mm === undefined ? net.track_width_mm : requireSize(args.width_mm, 'width_mm', 0.05, 20, least.track_width_mm);
+    const width_mm = args.width_mm === undefined ? Math.max(net.track_width_mm, least.track_width_mm) : requireSize(args.width_mm, 'width_mm', 0.05, 20, least.track_width_mm);
     requireOnBoard(now, points);
     const tracks = points.slice(1).map((to, i) => ({ net: net.name, layer: args.layer, width_mm, from: points[i], to }));
     const there = new Set(file.tracks.map(t => t.key));
@@ -370,6 +391,7 @@ export async function editCopper(name, { board, approved, args, selection = null
     const keys = new Set([...chosen.tracks.map(trackKey), ...chosen.vias.map(viaKey)]);
     const items = [...file.tracks, ...file.vias].filter(item => keys.has(item.key));
     if (new Set(items.map(i => i.key)).size < keys.size) throw new Error('Some of that copper is not in the PCB file. Read it again with get_copper.');
+    refuseTwins(items, chosen.tracks);
     nets = chosen.nets;
     if (name === 'remove_copper') {
       const free = items.filter(i => !i.locked);
@@ -381,22 +403,26 @@ export async function editCopper(name, { board, approved, args, selection = null
       done = `Removed ${count(free.filter(i => !i.at).length, 'track')} and ${count(free.filter(i => i.at).length, 'via')} on ${listNets(nets)}`;
     } else {
       if (!isPoint(args.by) || same(args.by, [0, 0])) throw new Error('by must be a [dx, dy] distance in millimetres, not [0, 0].');
-      const { moving, ends, bridges } = moveCopper(file, now, chosen, args.by);
+      const by = roundPoint(args.by);
+      const { moving, ends, bridges } = moveCopper(file, now, chosen, by);
       const move = (item, to) => {
         const form = text.slice(item.start, item.end);
         if (item.at) {
           changes.push({ ...item, next: setPoint(form, 'at', to.at) });
           const { radius_mm, drill_mm } = chosen.vias.find(v => viaKey(v) === item.key);
           placed.vias.push({ net: item.net, at: to.at, radius_mm, drill_mm });
-        } else if (same(to.from, to.to)) {
+        } else if (ends.has(item) && same(to.from, to.to)) {
           changes.push({ ...item, next: '' });
         } else {
-          changes.push({ ...item, next: setPoint(setPoint(form, 'start', to.from), 'end', to.to) });
-          placed.tracks.push({ net: item.net, layer: item.layer, width_mm: item.width_mm, ...to });
+          changes.push({ ...item, next: to.mid ? moveArc(form, by) : setPoint(setPoint(form, 'start', to.from), 'end', to.to) });
+          placed.tracks.push(asRead({ net: item.net, layer: item.layer, width_mm: item.width_mm, ...to }));
         }
       };
       for (const item of moving) {
-        move(item, item.at ? { at: shift(item.at, args.by) } : { from: shift(item.from, args.by), to: shift(item.to, args.by) });
+        // The same numbers as moveArc writes, so that they round as when the router reads them.
+        const written = ([x, y]) => roundPoint([Number((x + by[0]).toFixed(6)), Number((y + by[1]).toFixed(6))]);
+        const curve = item.mid && { from: written(item.from), to: written(item.to), mid: written(item.mid), path: trackPath(item).map(([x, y]) => [x + by[0], y + by[1]]) };
+        move(item, item.at ? { at: shift(item.at, by) } : { from: shift(item.from, by), to: shift(item.to, by), ...curve });
       }
       for (const [item, to] of ends) move(item, to);
       const staying = new Set([...file.tracks, ...file.vias].filter(i => !moving.includes(i) && !ends.has(i)).map(i => i.key));
@@ -406,9 +432,9 @@ export async function editCopper(name, { board, approved, args, selection = null
         if (staying.has(key) || final.has(key)) throw new Error(`${nameOf(item)} would lie exactly on another ${item.at ? 'via' : 'track'} of the same net. Remove one of them instead.`);
         final.add(key);
       }
-      added.tracks = bridges.filter(b => !staying.has(trackKey(b)) && !final.has(trackKey(b)));
+      added.tracks = bridges.map(b => ({ ...b, width_mm: Math.max(b.width_mm, least.track_width_mm) })).filter(b => !staying.has(trackKey(b)) && !final.has(trackKey(b)));
       placed.tracks.push(...added.tracks);
-      requireOnBoard(now, [...placed.tracks.flatMap(t => [t.from, t.to]), ...placed.vias.map(v => v.at)]);
+      requireOnBoard(now, [...placed.tracks.flatMap(t => [t.from, t.to, ...(t.mid ? [t.mid] : [])]), ...placed.vias.map(v => v.at)]);
       if (ends.size) notes.push(`${ends.size === 1 ? 'One connected track was' : `${ends.size} connected tracks were`} stretched to follow.`);
       if (added.tracks.length) notes.push(`${added.tracks.length === 1 ? 'One track was' : `${added.tracks.length} tracks were`} added to stay connected to what did not move.`);
       label = `Moved copper on ${listNets(nets)}`;
@@ -418,7 +444,7 @@ export async function editCopper(name, { board, approved, args, selection = null
 
   const boardBytes = enc.encode(rewrite(text, changes, writeCopper(file, added, layers, text)));
   const result = await inspect({ ...files, boardBytes });
-  refuse(result, readHidden(text, file.forms, now), [...placed.tracks, ...placed.vias]);
+  refuse(result, readHidden(text, file.forms, now), [...placed.tracks, ...placed.vias], added.tracks);
 
   const proposal = await proposalFrom({
     board, approved, base, label, inspect,
@@ -433,7 +459,7 @@ export async function editCopper(name, { board, approved, args, selection = null
     selection: copperSelection(placed),
     edited: {
       nets,
-      ...(placed.tracks.length ? { tracks: placed.tracks } : {}),
+      ...(placed.tracks.length ? { tracks: placed.tracks.map(bareTrack) } : {}),
       ...(placed.vias.length ? { vias: placed.vias.map(v => ({ net: v.net, at: v.at, diameter_mm: round(2 * v.radius_mm), drill_mm: v.drill_mm })) } : {}),
       ...(name === 'add_track' ? { ends: trackEnds(result.inspect, placed.tracks) } : {}),
       open_connections: Object.fromEntries(nets.filter(Boolean).map(net => [net, result.inspect.nets.find(n => n.name === net).open_connections])),
@@ -517,7 +543,7 @@ export function describeCopper({ inspect, proBytes }, args) {
     pads: pads.slice(0, max).map(({ p, net, box }) => ({
       pad: `${p.comp_ref}.${p.pin_name}`, net, at: [p.x_mm, p.y_mm], box_mm: box.map(round), layers: p.layers.map(l => layers[l]),
     })),
-    tracks: copper.tracks.slice(0, max),
+    tracks: copper.tracks.slice(0, max).map(bareTrack),
     vias: copper.vias.slice(0, max).map(v => ({ net: v.net, at: v.at, diameter_mm: round(2 * v.radius_mm), drill_mm: v.drill_mm })),
     keepouts: inspect.keepouts.filter(k => overlaps(boxOf(k.pts))).slice(0, max).map(k => ({
       layer: layers[k.layer], blocks: [...(k.trace_keepout ? ['tracks'] : []), ...(k.via_keepout ? ['vias'] : [])], points: k.pts,

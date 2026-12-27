@@ -2,6 +2,7 @@
 // Derived from Freerouting v1.9.0 (https://github.com/freerouting/freerouting),
 // originally authored by Alfons Wirtz and Freerouting contributors (GPLv3).
 // Modified 2026-12-16: ported to standalone native Rust CLI (freerouting-rs).
+// Modified 2026-12-27: keeps which tracks are arcs in the board file, and the narrowest track allowed.
 
 //! Board database, clearance rules, connectivity graph, and SIMD spatial search trees.
 
@@ -884,6 +885,11 @@ pub struct Board {
     pub net_by_name: HashMap<String, i32>,
     pub placements: Vec<PlacementInfo>,
     pub items: Vec<Item>,
+    /// The tracks that are arcs in the board file, by item id, and the middle of each. As items
+    /// they are fixed polylines, close enough to the arc for clearances (see `kicad::CURVE`).
+    pub curves: HashMap<usize, IntPoint>,
+    /// The narrowest track the project allows, 0 when it does not say.
+    pub min_track_width: i32,
     pub free_item_ids: Vec<usize>,
     pub reuse_item_ids: bool,
     pub default_trace_half_width: i32,
@@ -2107,29 +2113,24 @@ impl Board {
                 }
                 match (&a.kind, &b.kind) {
                     (ItemKind::Trace { pts: pa, half_width: hwa, .. }, ItemKind::Trace { pts: pb, half_width: hwb, .. }) => {
-                        // Require genuine copper overlap well inside the narrower trace radius (NOT grazing endcaps!),
-                        // matching KiCad 9's strict connectivity check so two nearly-touching tracks never read as connected.
-                        let tol = ((*hwa).min(*hwb) as f64) * 0.85;
+                        // KiCad joins copper that overlaps. The margin of 15% of the narrower track's half
+                        // width keeps two that only graze each other apart. Between straight tracks only the
+                        // narrower one's copper counts, since the reference routing depends on it.
+                        let mut tol = ((*hwa).min(*hwb) as f64) * 0.85;
+                        if self.curves.contains_key(&a.id) || self.curves.contains_key(&b.id) {
+                            tol += (*hwa).max(*hwb) as f64;
+                        }
                         let tol2 = tol * tol;
-                        // Either endpoint of `a` touches `b`, or either endpoint of `b` touches `a`
-                        let a_ends = [pa[0], *pa.last().unwrap()];
-                        let b_ends = [pb[0], *pb.last().unwrap()];
-                        for &ep in &a_ends {
-                            let fe = ep.to_float();
+                        // Tracks that cross are joined in KiCad too, although neither ends there.
+                        for wa in pa.windows(2) {
                             for wb in pb.windows(2) {
-                                if crate::geom::point_seg_dist_sq(fe, wb[0].to_float(), wb[1].to_float()) <= tol2 {
+                                if crate::geom::seg_seg_dist_sq(wa[0].to_float(), wa[1].to_float(), wb[0].to_float(), wb[1].to_float()) <= tol2 {
                                     return true;
                                 }
                             }
                         }
-                        for &ep in &b_ends {
-                            let fe = ep.to_float();
-                            for wa in pa.windows(2) {
-                                if crate::geom::point_seg_dist_sq(fe, wa[0].to_float(), wa[1].to_float()) <= tol2 {
-                                    return true;
-                                }
-                            }
-                        }
+                        // This looked at all of both tracks, so no other pair of pieces says more.
+                        return false;
                     }
                     (ItemKind::Trace { pts, .. }, ItemKind::Pin { center, shapes, .. }) => {
                         // Use exact PadShape connection geometry so rotated RoundRect and Oval pads
@@ -2141,6 +2142,7 @@ impl Board {
                                 }
                             }
                         }
+                        return false;
                     }
                     (ItemKind::Pin { center, shapes, .. }, ItemKind::Trace { pts, .. }) => {
                         if let Some(Some(ps)) = shapes.get(la) {
@@ -2150,6 +2152,19 @@ impl Board {
                                 }
                             }
                         }
+                        return false;
+                    }
+                    // A via's octagon reaches up to 8% outside its copper, which a thin track can pass through.
+                    // KiCad joins what overlaps. The margin is the one between two tracks.
+                    (ItemKind::Trace { pts, half_width, .. }, ItemKind::Via { center, padstack_idx, .. })
+                    | (ItemKind::Via { center, padstack_idx, .. }, ItemKind::Trace { pts, half_width, .. }) => {
+                        let reach = self.padstacks[*padstack_idx].radius_on(la) as f64 + *half_width as f64 * 0.85;
+                        for w in pts.windows(2) {
+                            if crate::geom::point_seg_dist_sq(center.to_float(), w[0].to_float(), w[1].to_float()) <= reach * reach {
+                                return true;
+                            }
+                        }
+                        return false;
                     }
                     (ItemKind::Trace { pts, .. }, _) => {
                         // Require trace centerline to enter the pad/via copper (matching KiCad 9.0.2

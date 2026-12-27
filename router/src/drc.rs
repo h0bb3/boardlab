@@ -181,80 +181,100 @@ pub fn run_drc_report(board: &mut Board, input_format: &str) -> DrcReport {
                 pts,
             } => {
                 let lname = layer_name(board, layer);
-                for w in pts.windows(2) {
-                    if !board.check_trace_segment_clear(
-                        w[0], w[1], half_width, layer, net_no, cl, &ignore, &mut scratch,
-                    ) {
-                        let mid = IntPoint::new(
-                            ((w[0].x as i64 + w[1].x as i64) / 2) as i32,
-                            ((w[0].y as i64 + w[1].y as i64) / 2) as i32,
-                        );
-                        let loc = pt_mm(board, mid);
-                        let margin = half_width + board.boundary_clearance;
-                        let edge_fail = board.boundary_clearance > 0
-                            && (board.seg_violates_boundary_margin(w[0], w[1], margin)
-                                || w[0].x - margin < board.bounding_box.lx
-                                || w[0].x + margin > board.bounding_box.rx
-                                || w[0].y - margin < board.bounding_box.ly
-                                || w[0].y + margin > board.bounding_box.uy
-                                || w[1].x - margin < board.bounding_box.lx
-                                || w[1].x + margin > board.bounding_box.rx
-                                || w[1].y - margin < board.bounding_box.ly
-                                || w[1].y + margin > board.bounding_box.uy);
-                        let (code, rule, title, message, suggestion, measured_mm, limit_mm) =
-                            if edge_fail {
-                                let d = to_mm(
-                                    board,
-                                    (board.seg_dist_sq_to_boundary(w[0], w[1]).sqrt()
-                                        - half_width as f64)
-                                        .max(0.0),
-                                );
-                                let lim = to_mm(board, board.boundary_clearance as f64);
-                                (
-                                    "edge_clearance",
-                                    "Copper to board edge clearance",
-                                    format!("Trace on net {nname} is too close to the board edge"),
-                                    format!(
-                                        "Trace segment #{id} on {lname} clears the board edge by {:.3} mm, below the {:.3} mm rule.",
-                                        d, lim
-                                    ),
-                                    "Reroute or pull the trace inward away from the board outline."
-                                        .to_string(),
-                                    Some(d),
-                                    Some(lim),
-                                )
-                            } else {
-                                let lim = to_mm(board, board.clearance.default_clearance as f64);
-                                (
-                                    "clearance",
-                                    "Copper clearance / keepout",
-                                    format!("Clearance violation on net {nname}"),
-                                    format!(
-                                        "Trace segment #{id} on {lname} violates copper clearance, drill clearance, or a keepout zone."
-                                    ),
-                                    "Increase spacing, move the conflicting trace to the opposite copper layer, or re-run autorouting."
-                                        .to_string(),
-                                    None,
-                                    Some(lim),
-                                )
-                            };
-                        issues.push(DrcIssue {
-                            id: format!("drc-{next_id}"),
-                            severity: "error",
-                            code,
-                            rule: rule.to_string(),
-                            title,
-                            message,
-                            suggestion,
-                            location_mm: loc,
-                            layer: Some(lname.clone()),
-                            nets: vec![nname.clone()],
-                            items: vec![id],
-                            measured_mm,
-                            limit_mm,
-                        });
-                        next_id += 1;
+                let curved = board.curves.contains_key(&id);
+                // An arc is many short pieces, so the ones in a row that break the same rule are one finding.
+                let mut runs: Vec<(usize, usize, bool)> = Vec::new();
+                for (i, w) in pts.windows(2).enumerate() {
+                    if board.check_trace_segment_clear(w[0], w[1], half_width, layer, net_no, cl, &ignore, &mut scratch) {
+                        continue;
                     }
+                    let margin = half_width + board.boundary_clearance;
+                    let edge_fail = board.boundary_clearance > 0
+                        && (board.seg_violates_boundary_margin(w[0], w[1], margin)
+                            || w[0].x - margin < board.bounding_box.lx
+                            || w[0].x + margin > board.bounding_box.rx
+                            || w[0].y - margin < board.bounding_box.ly
+                            || w[0].y + margin > board.bounding_box.uy
+                            || w[1].x - margin < board.bounding_box.lx
+                            || w[1].x + margin > board.bounding_box.rx
+                            || w[1].y - margin < board.bounding_box.ly
+                            || w[1].y + margin > board.bounding_box.uy);
+                    match runs.last_mut() {
+                        Some((_, last, edge)) if curved && *last + 1 == i && *edge == edge_fail => *last = i,
+                        _ => runs.push((i, i, edge_fail)),
+                    }
+                }
+                let what = if curved { "Curved trace" } else { "Trace segment" };
+                for (first, last, edge_fail) in runs {
+                    let to_edge = |i: usize| board.seg_dist_sq_to_boundary(pts[i], pts[i + 1]);
+                    // The piece to point at: the one nearest the edge, else the middle one.
+                    let at = if edge_fail {
+                        (first..=last).min_by(|&a, &b| to_edge(a).total_cmp(&to_edge(b))).unwrap_or(first)
+                    } else {
+                        (first + last) / 2
+                    };
+                    let (a, b) = (pts[at], pts[at + 1]);
+                    let mid = IntPoint::new(((a.x as i64 + b.x as i64) / 2) as i32, ((a.y as i64 + b.y as i64) / 2) as i32);
+                    let loc = pt_mm(board, mid);
+                    let (code, rule, title, message, suggestion, measured_mm, limit_mm) = if edge_fail {
+                        let d = to_mm(board, (to_edge(at).sqrt() - half_width as f64).max(0.0));
+                        let lim = to_mm(board, board.boundary_clearance as f64);
+                        (
+                            "edge_clearance",
+                            "Copper to board edge clearance",
+                            format!("Trace on net {nname} is too close to the board edge"),
+                            format!("{what} #{id} on {lname} clears the board edge by {d:.3} mm, below the {lim:.3} mm rule."),
+                            "Reroute or pull the trace inward away from the board outline.",
+                            Some(d),
+                            Some(lim),
+                        )
+                    } else {
+                        (
+                            "clearance",
+                            "Copper clearance / keepout",
+                            format!("Clearance violation on net {nname}"),
+                            format!("{what} #{id} on {lname} violates copper clearance, drill clearance, or a keepout zone."),
+                            "Increase spacing, move the conflicting trace to the opposite copper layer, or re-run autorouting.",
+                            None,
+                            Some(to_mm(board, board.clearance.default_clearance as f64)),
+                        )
+                    };
+                    issues.push(DrcIssue {
+                        id: format!("drc-{next_id}"),
+                        severity: "error",
+                        code,
+                        rule: rule.to_string(),
+                        title,
+                        message,
+                        suggestion: suggestion.to_string(),
+                        location_mm: loc,
+                        layer: Some(lname.clone()),
+                        nets: vec![nname.clone()],
+                        items: vec![id],
+                        measured_mm,
+                        limit_mm,
+                    });
+                    next_id += 1;
+                }
+                // Half widths are rounded to 0.1 µm.
+                if half_width * 2 + 1 < board.min_track_width {
+                    let (width, least) = (to_mm(board, (half_width * 2) as f64), to_mm(board, board.min_track_width as f64));
+                    issues.push(DrcIssue {
+                        id: format!("drc-{next_id}"),
+                        severity: "error",
+                        code: "track_width",
+                        rule: "Minimum track width".to_string(),
+                        title: format!("Trace on net {nname} is too narrow"),
+                        message: format!("{what} #{id} on {lname} is {width:.3} mm wide, below the {least:.3} mm minimum in the project's rules."),
+                        suggestion: "Make the trace wider, or lower the minimum in KiCad if the manufacturer allows it.".to_string(),
+                        location_mm: pt_mm(board, pts[pts.len() / 2]),
+                        layer: Some(lname.clone()),
+                        nets: vec![nname.clone()],
+                        items: vec![id],
+                        measured_mm: Some(width),
+                        limit_mm: Some(least),
+                    });
+                    next_id += 1;
                 }
             }
             ItemKind::Via {
@@ -494,8 +514,9 @@ pub fn run_drc_report(board: &mut Board, input_format: &str) -> DrcReport {
             }
             let first_pt = pts[0];
             let last_pt = pts[pts.len() - 1];
+            // A closed circle ends where it starts, so it has no loose end.
             let endpoints = if first_pt == last_pt {
-                vec![first_pt]
+                vec![]
             } else {
                 vec![first_pt, last_pt]
             };
@@ -688,6 +709,8 @@ mod tests {
             net_by_name: HashMap::from([("A".into(), 1), ("B".into(), 2)]),
             placements: vec![],
             items: vec![],
+            curves: HashMap::new(),
+            min_track_width: 0,
             free_item_ids: vec![],
             reuse_item_ids: false,
             default_trace_half_width: 1250,

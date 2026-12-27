@@ -354,7 +354,7 @@ non-obvious facts here in the same commit as the work.
   closest to its own limit speaks for the spacing, drill and ring rows.
   Read KiCad pads, slots, cutouts, padstacks and curves from the board bytes.
   The inspection circumscribes rounded pads, simplifies custom ones, has one
-  size per slot and skips arcs, unplated holes and tracks with `layers`. It
+  size per slot and skips unplated holes. It
   also has no nets for a KiCad 10 file, which lacks the net table, and reads
   blind vias as through vias. It can join the bounding octagons of separate
   round pads. Before passing zero opens, match pin counts per net and check
@@ -426,9 +426,8 @@ non-obvious facts here in the same commit as the work.
   20 µm: drill files are identical on Zigbee, ECC83, Sonde Xilinx, PIC Programmer
   and both fixtures, as are the outlines apart from subpixel differences on
   curves. The known differences are pours (not filled), and text and drawings on
-  copper layers, which are left out without a manifest note. The router loads
-  neither curved tracks nor tracks with `layers` (an open mask), so they come from
-  the file (`tracks`), with a note that the router and DRC do not see them.
+  copper layers, which are left out without a manifest note. Curved tracks
+  come from the file (`arcs`), since the router's are made of straight pieces.
   gerbv refuses `-O` and `-W` with many decimals and takes minutes on filled pours.
   It also draws KiCad's macro apertures wrongly for custom pads, so plot with
   `--disable-aperture-macros`.
@@ -561,11 +560,39 @@ non-obvious facts here in the same commit as the work.
   blocks an area during the run only. A new path is "this" on the proposal, and
   Discard restores what was selected before. A `.dsn` cannot be rerouted in
   part, since its copper is in the `.ses` file.
-  The loader skips copper arcs and reads blind and micro vias as through vias,
-  and DRC sees no more than the loader, so `ripUp` refuses such boards. `rerouteCopper`
+  The loader reads blind and micro vias as through vias, and DRC sees no more than
+  the loader, so `ripUp` refuses such boards. `rerouteCopper`
   refuses marked nets with open connections and no pour, because the router
   would finish them too. A result that only removes copper is not offered.
   Avoid boxes go out from pad edges, and the distance is measured on the result.
+- **Curved tracks** are fixed polylines to the router, with straight pieces within
+  0.5 µm of the arc (`CURVE` in `kicad.rs`). `Board::curves` remembers which items
+  they are, and the inspection gives those traces `mid`. In JavaScript one arc is one
+  track with `from`, `mid` and `to`, never its pieces: use `trackPath`, `trackLength`
+  and `offTrack` from `geometry.js` instead of a line between the ends. On the board it also
+  carries the router's `path`, since three rounded points can give an almost closed
+  circle another shape. `bareTrack` leaves it out for agents, and a move shifts the
+  file's own numbers. Keys of moved copper must come from the numbers as written, or
+  DRC errors on it are not recognised. An edit whose copper is not found again is refused.
+  `arc_circle` in Rust and `arcPoints` in JavaScript must decide with the same formula
+  whether an arc is straight or closed, and only where a rounding error cannot matter.
+  Otherwise a move or a reversed arc can turn 0.1 mm of copper into a circle in Gerber
+  alone. Never round the points first, since footprints are turned before Gerber. The router never
+  removes or rewrites an arc, and Gerber draws the arc from the file. DRC reports the
+  pieces in a row that break a rule as one finding. A moved arc keeps its shape, so
+  its neighbours get a joining track. `track_width` in DRC applies only when the project
+  file states `min_track_width`, and a manual edit may still move a track that was too
+  narrow before. Compared on 2026-12-27 with KiCad 9.0.9 on 1,200 random arcs beside
+  another track, arc, via or pad: the same clearance errors, except within 1 µm of the
+  limit, where KiCad is more tolerant. KiCad stops at about 500 errors of a kind, so
+  split larger comparisons.
+- **Connected tracks** (`items_touch` in `board.rs`): a track joins another track or a via
+  when they overlap by at least 15% of the narrower half width, also where two tracks cross
+  without an end there. KiCad 9.0.9 joins anything that overlaps. Between two straight tracks
+  the centre lines must be within 85% of the narrower half width, so a thin track that ends
+  in the edge of a wide one reads as open. Counting all overlap there too changes the
+  reference routing of PIC Programmer, so it needs a benchmark first. Never use a via's
+  octagon for this, since it reaches up to 8% outside the copper.
 - **Manual routing (`src/doc/edit.js`)** writes tracks and vias into the
   `.kicad_pcb` text and reads the file back for DRC. Edits collect in the
   pending proposal, while `route_board` starts from the approved revision and

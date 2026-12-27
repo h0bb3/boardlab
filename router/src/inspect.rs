@@ -605,7 +605,13 @@ pub fn build_inspect_json(board: &Board, input_format: &str) -> String {
                 let (x, y) = pt_mm(board, *p);
                 push_pt(&mut out, x, y);
             }
-            out.push_str("]}");
+            out.push(']');
+            if let Some(mid) = board.curves.get(&it.id) {
+                out.push_str(",\"mid\":");
+                let (x, y) = pt_mm(board, *mid);
+                push_pt(&mut out, x, y);
+            }
+            out.push('}');
         }
     }
     out.push_str("],");

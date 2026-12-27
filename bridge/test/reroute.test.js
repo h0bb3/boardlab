@@ -41,10 +41,8 @@ test('Lifting copper removes only the marked tracks and vias, by net and place',
   // The router rounds half a unit away from zero, also below the axis.
   const half = pcb.replaceAll('5 -1', '5 1.00005');
   assert.equal(ripUp(half, copperSelection({ tracks: [track([5, -1.0001], [0, 1])], vias: [] })).removed.tracks, 1);
-  for (const form of ['(arc (start 0 0) (mid 1 1) (end 2 0) (width 0.2) (layer "F.Cu") (net 2))',
-    '(via blind (at 1 1) (size 0.6) (drill 0.3) (layers "F.Cu" "In1.Cu") (net 2))']) {
-    assert.throws(() => ripUp(pcb.replace(/\)$/, `${form})`), marked), /only be changed in KiCad/);
-  }
+  const blind = '(via blind (at 1 1) (size 0.6) (drill 0.3) (layers "F.Cu" "In1.Cu") (net 2))';
+  assert.throws(() => ripUp(pcb.replace(/\)$/, `${blind})`), marked), /only be changed in KiCad/);
 });
 
 test('A tapped track runs to the nearest pad, via or junction, and marks add up or toggle', () => {

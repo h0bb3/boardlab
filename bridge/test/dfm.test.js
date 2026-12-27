@@ -285,7 +285,7 @@ test('copper counts to cutouts, across the edge and outside the board', async ()
   assert.equal(rule(none, 'board_size').status, 'unknown');
 });
 
-test('curved tracks, which the router skips, are measured', async () => {
+test('curved tracks are measured', async () => {
   const arc = '(arc (start 112 120) (mid 115 117) (end 118 120) (width 0.08) (layer "F.Cu") (net 1))';
   const m = await measure(kicad(CALM + arc + track(2, [115, 116.8], [115, 112], 0.2)));
   near(m.width[0].v, 0.08);
@@ -302,10 +302,10 @@ test('nothing unread or doubtful passes', async () => {
   const masked = await jlc(kicad(CALM + track(1, [110, 110], [115, 110], 0.06).replace('(layer "F.Cu")', '(layers "F.Cu" "F.Mask")')));
   near(rule(masked, 'trace_width').measured_mm, 0.06);
   assert.equal(rule(masked, 'clearance').measured_mm, 0);
-  // Pads joined by an arc only, which the router skips.
+  // Pads joined by an arc only.
   const arc = '(arc (start 110 110) (mid 112.5 107.5) (end 115 110) (width 0.2) (layer "F.Cu") (net 1))';
   const joined = await jlc(kicad(part('J1', [110, 110], smd(1, '0 0', 1) + smd(2, '5 0', 1)) + arc));
-  assert.equal(rule(joined, 'unrouted_nets').status, 'unknown');
+  assert.equal(rule(joined, 'unrouted_nets').status, 'pass');
   const four = '(0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal)';
   const blind = via(4, [130, 110], 0.6, 0.3).replace('(via ', '(via blind ').replace('"B.Cu"', '"In1.Cu"');
   assert.equal(rule(await jlc(kicad(CALM + blind, undefined, four)), 'unrouted_nets').status, 'unknown');

@@ -9,7 +9,7 @@ import { bindCanvasPointers } from './canvas-pointers.js';
 import { drawLaminate, drawMaskTexture, drawSilkscreen, padFinish, silkFootprints } from './fab.js';
 import { drawRuler } from './ruler.js';
 import { copperIn, copperSelection, trackRun } from '../doc/copper.js';
-import { gap, padShape } from '../doc/geometry.js';
+import { gap, padShape, trackPath } from '../doc/geometry.js';
 
 // Reject only when every point is beyond the same edge. An entire trace
 // can cross the viewport without a single vertex inside it.
@@ -487,8 +487,7 @@ export function createBoard2D(canvas, {
         for (const t of shown) {
           g.lineWidth = Math.max(minimum, t.width_mm * useCam.scale + grow);
           g.beginPath();
-          g.moveTo(...proj(...t.from));
-          g.lineTo(...proj(...t.to));
+          trackPath(t).forEach((p, i) => (i ? g.lineTo(...proj(...p)) : g.moveTo(...proj(...p))));
           g.stroke();
         }
       }

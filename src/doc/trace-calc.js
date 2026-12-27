@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // IPC-2221 conductor chart fit. Dimensions are in mm except the cross-section in square mils.
 
+import { trackLength } from './geometry.js';
 import { summarizeNets } from './nets.js';
 
 const MM_PER_MIL = 0.0254;
@@ -65,11 +66,11 @@ function isOuter(layers, name) {
 /** Use the entire run highlighted by a 2D tap, including bends and changes of width. */
 export function traceDimensions(layers, selection) {
   let length_mm = 0, width_mm = Infinity;
-  for (const { from, to, width_mm: width } of selection.tracks) {
-    const length = Math.hypot(to[0] - from[0], to[1] - from[1]);
+  for (const track of selection.tracks) {
+    const length = trackLength(track);
     if (!length) continue;
     length_mm += length;
-    width_mm = Math.min(width_mm, width);
+    width_mm = Math.min(width_mm, track.width_mm);
   }
   if (!length_mm) return null;
   return { width_mm, length_mm, layer: isOuter(layers, selection.layer) ? 'outer' : 'inner' };

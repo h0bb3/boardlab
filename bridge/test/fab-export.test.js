@@ -304,7 +304,7 @@ test('mask openings the files leave out are named in the manifest', async () => 
     [{ board: '(solder_mask_min_width 0.25)' }, /at least 0\.25 mm wide/],
     [{ shape: 'trapezoid', more: '(rect_delta 0 0.6)', pad: '(solder_mask_margin -0.1)' }, /negative solder mask margin/],
   ]) {
-    const notes = (await opens(masked(options))).notes.filter(n => !/router and DRC do not see/.test(n));
+    const notes = (await opens(masked(options))).notes;
     assert.equal(notes.length, note ? 1 : 0, JSON.stringify([options, notes]));
     if (note) assert.match(notes[0], note);
   }
@@ -323,7 +323,7 @@ const landed = async (body, size) => {
     return code && new RegExp(`^D${code}\\*\\nX10000000Y-10000000D03`, 'm').test(text(l)) ? i + 1 : '';
   }).join('');
   const says = words => manifest.notes.some(n => words.test(n));
-  return { on, text, noted: says(/remove unused layers/), loose: says(/reach only the land/), unseen: says(/router and DRC do not see them/) };
+  return { on, text, noted: says(/remove unused layers/), loose: says(/reach only the land/) };
 };
 const [ALL, ENDS] = ['(remove_unused_layers yes) (keep_end_layers no)', '(remove_unused_layers yes) (keep_end_layers yes)'];
 
@@ -380,13 +380,14 @@ test('a track that ends on a removed land gets a warning', async () => {
   assert.equal((await landed(pad + track(12), 2)).loose, false);
 });
 
-test('tracks the router does not load are in the copper files', async () => {
+test('curved tracks and tracks that open the mask are drawn once, as in the file', async () => {
   const masked = await landed('(segment (start 5 5) (end 15 5) (width 0.3) (layers "F.Cu" "F.Mask") (net 1))', 2);
   assert.match(masked.text('F_Cu.gtl'), /X5000000Y-5000000D02\*\nX15000000Y-5000000D01\*/);
   const plain = await landed('(segment (start 5 5) (end 15 5) (width 0.3) (layer "F.Cu") (net 1))', 2);
   assert.equal(plain.text('F_Cu.gtl').match(/D01\*/g).length, 1, 'other tracks are drawn once');
-  const { text, unseen } = await landed('(arc (start 5 5) (mid 10 10) (end 15 5) (width 0.3) (layer "In1.Cu") (net 1))', 2);
+  const { text } = await landed('(arc (start 5 5) (mid 10 10) (end 15 5) (width 0.3) (layer "In1.Cu") (net 1))', 2);
   assert.match(text('In1_Cu.g2'), /C,0\.300000\*%[\s\S]*X5000000Y-5000000D02\*\nG03\*\nX15000000Y-5000000I5000000J0D01\*\nG01\*/);
   assert.doesNotMatch(text('F_Cu.gtl'), /D01\*/);
-  assert.deepEqual([masked.unseen, plain.unseen, unseen], [true, false, true]);
+  assert.equal(masked.text('F_Cu.gtl').match(/D01\*/g).length, 1);
+  assert.equal(text('In1_Cu.g2').match(/D01\*/g).length, 1);
 });

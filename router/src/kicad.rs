@@ -5,7 +5,7 @@
 // outline is the largest Edge.Cuts loop rather than the one with most points.
 // Modified 2026-12-27: reads KiCad 5 arcs, and curves, arcs in polygons and rounded rectangles on
 // Edge.Cuts, follows curves there within 0.01 mm, and gives pads and vias their own copper on each
-// layer of a KiCad 9 padstack. Shares its readers with the fabrication export (fabsrc.rs).
+// layer of a KiCad 9 padstack. Loads curved tracks and tracks that open the solder mask. Shares its readers with the fabrication export (fabsrc.rs).
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -15,7 +15,7 @@ use crate::board::{
     Board, ClearanceMatrix, FixedState, Item, ItemKind, Layer, Net, NetClass, PadConn, PadShape,
     Padstack, PourInfo, PourZone, SearchTree,
 };
-use crate::fabsrc::{arc_points, own_layer, drawing_path, flatten, Step};
+use crate::fabsrc::{arc_points, own_layer, drawing_path, flatten, track, Pt, Step};
 use crate::geom::{IntBox, IntOctagon, IntPoint};
 use crate::sexp::{parse, Sexp};
 
@@ -271,6 +271,8 @@ struct ProNetClass {
 struct ProRules {
     min_clearance_mm: f64,
     min_track_width_mm: f64,
+    /// The same, when the project file says it.
+    stated_track_width_mm: Option<f64>,
     min_via_diameter_mm: f64,
     min_through_hole_diameter_mm: f64,
     min_hole_clearance_mm: f64,
@@ -286,6 +288,7 @@ impl Default for ProRules {
         Self {
             min_clearance_mm: 0.2,
             min_track_width_mm: 0.2,
+            stated_track_width_mm: None,
             min_via_diameter_mm: 0.6,
             min_through_hole_diameter_mm: 0.0,
             min_hole_clearance_mm: 0.0,
@@ -361,6 +364,7 @@ fn load_pro_rules(pcb_path: &Path) -> ProRules {
                     }
                     if let Some(v) = r.get("min_track_width").and_then(|x| x.as_f64()) {
                         rules.min_track_width_mm = v;
+                        rules.stated_track_width_mm = Some(v);
                     }
                     if let Some(v) = r.get("min_via_diameter").and_then(|x| x.as_f64()) {
                         rules.min_via_diameter_mm = v;
@@ -437,6 +441,11 @@ fn load_pro_rules(pcb_path: &Path) -> ProRules {
         }
     }
 
+    // A project without net classes must not get tracks below its own minimum either.
+    for class in &mut rules.classes {
+        class.track_width_mm = class.track_width_mm.max(rules.min_track_width_mm);
+    }
+
     // Optional sibling `.kicad_dru` custom DRC rule tightening
     let dru_path = pcb_path.with_extension("kicad_dru");
     if dru_path.exists() {
@@ -494,6 +503,9 @@ fn parse_mm_atom(s: &str) -> Option<f64> {
 // ============================================================================
 // Geometry helpers: 3-point circular arcs & Edge.Cuts polygon chaining
 // ============================================================================
+
+/// How far the straight pieces of a curved track are from its arc at most, in mm.
+const CURVE: f64 = 0.0005;
 
 fn discretize_arc_3pt(
     sx: f64,
@@ -1732,6 +1744,8 @@ pub fn load_kicad_pcb(path: &Path) -> Result<Board, String> {
         net_by_name: HashMap::new(),
         placements: Vec::new(),
         items: Vec::new(),
+        curves: HashMap::new(),
+        min_track_width: pro.stated_track_width_mm.map_or(0, mm_i32),
         free_item_ids: Vec::new(),
         reuse_item_ids: true,
         default_trace_half_width: default_hw,
@@ -2295,12 +2309,19 @@ pub fn load_kicad_pcb(path: &Path) -> Result<Board, String> {
     }
 
     // 8. Pre-existing segments & vias (always preserved as fixed copper so we only append new routing!)
-    for snode in pcb.find_all("segment") {
-        let (Some((x0, y0)), Some((x1, y1))) = (extract_xy(snode, "start"), extract_xy(snode, "end")) else {
-            continue;
+    for snode in pcb.find_all("segment").chain(pcb.find_all("arc")) {
+        let Some((layer, stroke)) = track(snode, |l| layer_by_name.get(l).copied()) else { continue };
+        let point = |(x, y): Pt| kicad_pt(x, -y);
+        let mut pts: Vec<IntPoint> = flatten(stroke.start, &stroke.steps, CURVE).into_iter().map(point).collect();
+        pts.dedup();
+        let middle = match stroke.steps[..] {
+            [Step::Arc(mid, _)] => Some(point(mid)),
+            _ => None,
         };
-        let Some(lay) = extract_layer_atom(snode) else { continue };
-        let Some(&layer) = layer_by_name.get(lay) else { continue };
+        if pts.len() < 2 {
+            // A track without length is still a round spot of copper.
+            pts.push(IntPoint::new(pts[0].x + 1, pts[0].y));
+        }
         let w_mm = snode
             .find_first("width")
             .and_then(|n| n.as_list())
@@ -2315,12 +2336,7 @@ pub fn load_kicad_pcb(path: &Path) -> Result<Board, String> {
             .unwrap_or(0);
         let net_no = kicad_to_board_net.get(&kid).copied().unwrap_or(0);
         let cl_class = if net_no > 0 { board.clearance_class_for_net(net_no) } else { 1 };
-        let p0 = kicad_pt(x0, y0);
-        let p1 = kicad_pt(x1, y1);
-        if p0 == p1 {
-            continue;
-        }
-        board.insert_item(Item {
+        let id = board.insert_item(Item {
             id: 0,
             net_no,
             clearance_class: cl_class,
@@ -2329,10 +2345,13 @@ pub fn load_kicad_pcb(path: &Path) -> Result<Board, String> {
             kind: ItemKind::Trace {
                 layer,
                 half_width: mm_i32(w_mm * 0.5).max(1),
-                pts: vec![p0, p1],
+                pts,
             },
             leaf_ids: Vec::new(),
         });
+        if let Some(mid) = middle {
+            board.curves.insert(id, mid);
+        }
     }
 
     for vnode in pcb.find_all("via") {

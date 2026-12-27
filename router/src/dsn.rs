@@ -2,6 +2,7 @@
 // Derived from Freerouting v1.9.0 (https://github.com/freerouting/freerouting),
 // originally authored by Alfons Wirtz and Freerouting contributors (GPLv3).
 // Modified 2026-12-16: ported to standalone native Rust CLI (freerouting-rs).
+// Modified 2026-12-27: fills in the two new board fields, which a DSN file does not have.
 
 //! Specctra DSN file parser -> Board.
 
@@ -828,6 +829,8 @@ pub fn parse_dsn_str(text: &str) -> Result<Board, String> {
         net_by_name,
         placements: placements.clone(),
         items: Vec::with_capacity(2048),
+        curves: HashMap::new(),
+        min_track_width: 0,
         free_item_ids: Vec::new(),
         reuse_item_ids: true,
         default_trace_half_width,

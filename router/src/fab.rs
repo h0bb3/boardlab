@@ -141,6 +141,8 @@ impl GerberLayer {
                 (Some((c, r, sweep)), _) if r < 5000.0 && (at(last) != (x, y) || sweep.abs() > 6.0) => {
                     let (i, j) = (gerber_coord(c.0 - last.0), gerber_coord(c.1 - last.1));
                     let turn = if sweep > 0.0 { "G03" } else { "G02" };
+                    // A whole turn ends at the very coordinate where it began.
+                    let (x, y) = if sweep.abs() == std::f64::consts::TAU { at(last) } else { (x, y) };
                     let _ = writeln!(self.body, "{turn}*\nX{x}Y{y}I{i}J{j}D01*\nG01*");
                 }
                 (_, Step::Arc(..)) => {
@@ -431,7 +433,7 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
                 layer,
                 half_width,
                 pts,
-            } => {
+            } if source.is_none() || !board.curves.contains_key(&it.id) => {
                 if let Some(gl) = copper_layers.get_mut(*layer) {
                     let w_mm = to_mm(board, (*half_width * 2) as f64);
                     let wpts: Vec<(f64, f64)> = pts.iter().map(|p| pt_mm(board, *p)).collect();
@@ -463,7 +465,8 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
                 let set = if (from, to) == whole { DrillSet::Plated } else { DrillSet::Span(from, to) };
                 drills.add(set, d_mm, (x, y), None);
             }
-            ItemKind::ConductionArea { .. } | ItemKind::ObstacleArea { .. } => {}
+            // A curved track is drawn from the file below.
+            ItemKind::Trace { .. } | ItemKind::ConductionArea { .. } | ItemKind::ObstacleArea { .. } => {}
         }
     }
 
@@ -482,7 +485,7 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
                 }
             }
         }
-        for (l, track) in src.tracks.iter().filter(|(_, t)| t.width > 0.0) {
+        for (l, track) in src.arcs.iter().filter(|(_, t)| t.width > 0.0) {
             if let Some(gl) = copper_layers.get_mut(*l) {
                 gl.draw_stroke(track);
             }
@@ -622,9 +625,6 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
     }
     if source.is_some_and(|s| s.unused.loose) {
         notes.push("Some tracks reach only the land of a pad or via, not its hole, on a layer where that land is removed. They may be unconnected, and BoardLab's DRC does not see it. Extend them to the hole in KiCad, or keep the land there.");
-    }
-    if source.is_some_and(|s| !s.tracks.is_empty()) {
-        notes.push("The board has curved tracks or tracks that open the solder mask. They are in the copper files, but BoardLab's router and DRC do not see them. Run DRC in KiCad before ordering.");
     }
     if source.is_some_and(|s| s.unread_edges) {
         notes.push("Text or another object on Edge.Cuts cannot be exported and is missing from the outline Gerber. Check the outline in KiCad.");

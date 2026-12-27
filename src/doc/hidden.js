@@ -3,35 +3,12 @@
 // Edge.Cuts line beyond the one outline it keeps, such as a cutout. Read from the .kicad_pcb text.
 
 import { child, children, parse } from './kicad.js';
-import { boxShape, gap, insidePolygon, pointToSegment, shapeOf } from './geometry.js';
+import { arcPoints, boxShape, chords, gap, insidePolygon, pointToSegment, shapeOf } from './geometry.js';
 
 const point = node => [Number(node[1]), Number(node[2])];
 
 // How far the router's straight pieces are from a curve on Edge.Cuts, in mm (router/src/kicad.rs).
 const ROUTER_ERROR = 0.01;
-
-// How many straight pieces keep a curve within error mm.
-function chords(r, sweep, error) {
-  return error && r > error ? Math.min(4096, Math.ceil(sweep / (2 * Math.acos(1 - error / r)))) : 0;
-}
-
-// Points on the circle through three points, or a straight line when they do not bend.
-function arcPoints([ax, ay], [bx, by], [cx, cy], error) {
-  const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
-  if (Math.abs(d) < 1e-9) return [[ax, ay], [bx, by], [cx, cy]];
-  const [a2, b2, c2] = [ax * ax + ay * ay, bx * bx + by * by, cx * cx + cy * cy];
-  const x = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
-  const y = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
-  const r = Math.hypot(ax - x, ay - y);
-  const turn = 2 * Math.PI;
-  const start = Math.atan2(ay - y, ax - x);
-  const along = (px, py) => (((Math.atan2(py - y, px - x) - start) % turn) + turn) % turn;
-  const sweep = along(bx, by) <= along(cx, cy) ? along(cx, cy) : along(cx, cy) - turn;
-  const steps = Math.max(8, Math.ceil(Math.abs(sweep) * 16), chords(r, Math.abs(sweep), error));
-  const slack = ROUTER_ERROR + r * (1 - Math.cos(sweep / steps / 2));
-  const pts = Array.from({ length: steps + 1 }, (_, i) => [x + r * Math.cos(start + (sweep * i) / steps), y + r * Math.sin(start + (sweep * i) / steps)]);
-  return Object.assign(pts, { slack });
-}
 
 function polyPoints(node, error) {
   return child(node, 'pts').slice(1).flatMap(p => (p[0] === 'arc'
@@ -66,7 +43,7 @@ function rectShape([ax, ay], [bx, by], radius, error) {
     [[x0 + r, y1], [x0 + k, y1 - k], [x0, y1 - r]], [[x0, y0 + r], [x0 + k, y0 + k], [x0 + r, y0]],
   ].map(([a, b, c]) => arcPoints(a, b, c, error));
   const pts = arcs.flat().filter((p, i, all) => Math.hypot(p[0] - all.at(i - 1)[0], p[1] - all.at(i - 1)[1]) > 1e-6);
-  return { ...box, pts, slack: arcs[0].slack };
+  return { ...box, pts, slack: ROUTER_ERROR + arcs[0].slack };
 }
 
 /** A drawing as a shape in its own frame, KiCad's Y down. Closed drawings count as filled.
@@ -94,7 +71,7 @@ export function drawing(node, error = 0) {
   }
   if (kind === 'arc' && child(node, 'mid')) {
     const pts = arcPoints(at('start'), at('mid'), at('end'), error);
-    return { pts, r, slack: pts.slack };
+    return { pts, r, slack: ROUTER_ERROR + (pts.slack ?? 0) };
   }
   if (kind === 'curve') {
     const [a, b, c, d] = polyPoints(node);

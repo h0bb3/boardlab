@@ -135,9 +135,9 @@ test('Refuses wrong calls and shorts, and says what is in the way', async () => 
   await fails('add_via', { net: 'N1', at: [9.5, -9] }, /another via on the same net/);
   await call('discard_proposal');
 
-  // The router cannot see arcs, so a track across one would pass DRC.
+  // A curved track is in the way like any other.
   await open(pad('J1', 5, 10, 1), pad('J2', 25, 10, 1), '(arc (start 10 5) (mid 15 10) (end 10 15) (width 0.25) (layer "F.Cu") (net 2))');
-  await fails('add_track', track(), /curved tracks/);
+  await fails('add_track', track(), /would short N1 to track on \/N2/);
   assert.equal(store.state.proposal, null);
 });
 

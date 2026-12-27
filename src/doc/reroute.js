@@ -4,16 +4,15 @@
 
 import { copperIn, copperSelection, padBox, readCopper, ripUp, trackKey, viaKey } from './copper.js';
 import { computeBoardDiff, displayPcbText, fmtMm, fmtOpenConnections, fmtVias } from './explain.js';
-import { boxShape, gap, pointToSegment, shapeOf } from './geometry.js';
+import { boxShape, gap, offTrack, shapeOf, trackLength } from './geometry.js';
 import { hiddenHits, readHidden } from './hidden.js';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-const middle = t => [(t.from[0] + t.to[0]) / 2, (t.from[1] + t.to[1]) / 2];
-const span = t => Math.hypot(t.to[0] - t.from[0], t.to[1] - t.from[1]);
+const middle = t => t.mid ?? [(t.from[0] + t.to[0]) / 2, (t.from[1] + t.to[1]) / 2];
 
-const covers = (track, p) => pointToSegment(p, track.from, track.to) < 2e-3;
+const covers = (track, p) => offTrack(p, track) < 2e-3;
 
 // The router can split or join straight pieces, so compare where the copper runs.
 function samePath(before, after) {
@@ -150,7 +149,7 @@ export async function rerouteCopper({ board, approved, marked, args, router }) {
   }
   const boardBytes = enc.encode(text);
   const avoid = boxesToAvoid(base.inspect, args);
-  const longest = marked.tracks.reduce((a, b) => (a && span(a) >= span(b) ? a : b), null);
+  const longest = marked.tracks.reduce((a, b) => (a && trackLength(a) >= trackLength(b) ? a : b), null);
 
   // Runs take a fraction of a second. Without a wish to stay clear of something, block the old
   // path's middle to get another one, and try other net orders.
@@ -158,7 +157,7 @@ export async function rerouteCopper({ board, approved, marked, args, router }) {
     ? [margin, margin / 2, margin / 4].map(by => ({ margin: by, avoid: avoid.map(b => grow(b, by)) }))
     : [
       {},
-      ...(longest ? [{ detour: true, avoid: [grow([...middle(longest), ...middle(longest)], Math.min(1, span(longest) / 4))] }] : []),
+      ...(longest ? [{ detour: true, avoid: [grow([...middle(longest), ...middle(longest)], Math.min(1, trackLength(longest) / 4))] }] : []),
       { seed: 1 },
       { seed: 2 },
     ];

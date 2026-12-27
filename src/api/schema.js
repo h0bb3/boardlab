@@ -127,7 +127,7 @@ const choice = {
   tracks: list(
     {
       type: 'object',
-      properties: { net: str('Net name'), layer: str('Copper layer'), from: point('One end'), to: point('Other end') },
+      properties: { net: str('Net name'), layer: str('Copper layer'), from: point('One end'), to: point('Other end'), mid: point('Middle of a curved track, as get_copper gives it.') },
       required: ['net', 'layer', 'from', 'to'],
     },
     'Exact tracks, as listed by get_copper.'
@@ -385,7 +385,7 @@ export const TOOLS = [
   ),
   tool(
     'get_copper',
-    'Reads what you need to route by hand: pads, tracks, vias, keepouts and missing connections, with the track width, clearance and via size each net should have. Pass nets to follow them, or area_mm to see everything that is in the way there. Positions are PCB millimetres with X to the right and Y up, so Y has the opposite sign of KiCad. Shows the pending proposal if there is one, otherwise the current board.',
+    'Reads what you need to route by hand: pads, tracks, vias, keepouts and missing connections, with the track width, clearance and via size each net should have. Pass nets to follow them, or area_mm to see everything that is in the way there. A curved track also has mid, the middle of its arc. Positions are PCB millimetres with X to the right and Y up, so Y has the opposite sign of KiCad. Shows the pending proposal if there is one, otherwise the current board.',
     {
       nets: list(str('Net name'), 'Net names, e.g. ["GND"].'),
       area_mm: box('Only what touches this area:'),
@@ -447,7 +447,7 @@ export const TOOLS = [
   ),
   tool(
     'move_copper',
-    `Moves tracks and vias. Tracks connected to them stretch to follow, and a short track is added where a pad or via stays behind. ${CHOOSING} ${EDITING}`,
+    `Moves tracks and vias. Tracks connected to them stretch to follow, and a short track is added where a pad, via or curved track stays behind. ${CHOOSING} ${EDITING}`,
     {
       by: point('Distance to move in millimetres: [dx, dy], where positive dy is up.'),
       ...choice,

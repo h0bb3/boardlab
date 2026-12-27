@@ -291,7 +291,7 @@ function readKicadBoard(text, names) {
         missing.tracks = TRACKS;
         continue;
       }
-      items.push({ kind: 'track', name: 'track', net: netOf(node), layers: [layer], shapes: [shape], width, copper: true, unseen: head === 'arc' || Boolean(several) });
+      items.push({ kind: 'track', name: 'track', net: netOf(node), layers: [layer], shapes: [shape], width, copper: true });
     } else if (head === 'via') {
       const at = point(child(node, 'at'));
       // Inspection uses the net class defaults for omitted or unreadable sizes.
@@ -687,9 +687,7 @@ function openDoubt(items, inspect, open) {
     return 'BoardLab’s router could not match every pin to its net.';
   }
   if (items.some(i => i.blind)) return 'BoardLab’s router reads blind and buried vias as through vias.';
-  if (!open.length && !pinsJoined(items, pins)) return 'The measured copper does not confirm a path between every connected pair of pins.';
-  const curved = new Set(items.filter(i => i.unseen).map(i => i.net));
-  return open.some(n => curved.has(n.name)) ? 'BoardLab’s router does not follow every curved or unmasked track.' : '';
+  return !open.length && !pinsJoined(items, pins) ? 'The measured copper does not confirm a path between every connected pair of pins.' : '';
 }
 
 // A contour that crosses itself, like a bow tie, encloses no single board.
