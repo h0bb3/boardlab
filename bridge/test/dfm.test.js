@@ -31,8 +31,10 @@ async function measure(text, filename = 'test.kicad_pcb') {
   return measureDfm({ filename, boardBytes, inspect });
 }
 
-// Passes every maker unless a test adds something.
+// Two different nets and room for routing.
 const CALM = part('U1', [110, 110], smd(1, '0 0', 1) + smd(2, '5 0', 2));
+const ROOMY = CALM + track(1, [110, 110], [110, 120], 0.3) + via(4, [130, 115], 0.8, 0.4);
+const FOUR = '(0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal)';
 
 test('profiles cite the page and date behind every figure', () => {
   assert.deepEqual(DFM_PROFILES.map(p => p.id), ['jlcpcb_2l', 'pcbway_2l', 'oshpark_2l']);
@@ -49,6 +51,129 @@ test('profiles cite the page and date behind every figure', () => {
   near(osh.width.limit, 0.1524, 1e-9);
   near(osh.drill.via.limit, 0.254, 1e-9);
   near(osh.edge.limit, 0.381, 1e-9);
+});
+
+test('tight boards cross each maker’s limits, including mils, without rounding into compliance', async () => {
+  // Independent mm values from the three capability tables. Leave one nanometre too little.
+  const at = (mm, delta = 0) => +(mm + delta).toFixed(6);
+  for (const [profile, width, spacing, drill, ring, edge, slot, min, max] of [
+    ['jlcpcb_2l', 0.1, 0.1, 0.15, 0.05, 0.2, 0.5, 3, 670],
+    ['pcbway_2l', 0.1, 0.1, 0.15, 0.15, 0.25, 0.5, 3, 1200],
+    ['oshpark_2l', 0.1524, 0.1524, 0.254, 0.127, 0.381, 0.508, 6.35, 558.8],
+  ]) {
+    const tight = delta => kicad(
+      part('U1', [110, 110], smd(1, '0 0', 1) + smd(2, '5 0', 1)) + // One open connection.
+      track(1, [110, 110], [110, 120], at(width, delta)) +
+      track(2, [115, 120], [120, 120], 0.2) +
+      track(3, [115, at(120.2 + spacing, delta)], [120, at(120.2 + spacing, delta)], 0.2) +
+      track(4, [at(100.1 + edge, delta), 105], [at(100.1 + edge, delta), 108], 0.2) +
+      via(4, [130, 110], 0.9, at(drill, delta)) + via(4, [130, 115], at(0.4 + 2 * ring, 2 * delta), 0.4),
+      box(100, 100, at(100 + max, -delta), 130), FOUR);
+    const bad = checkDfm(await measure(tight(-0.000001)), profile);
+    assert.equal(bad.rules.length, 8);
+    for (const r of bad.rules) assert.equal(r.status, 'fail', `${profile} ${r.id}: ${r.measured}`);
+    const exact = checkDfm(await measure(tight(0)), profile);
+    assert.deepEqual(exact.rules.filter(r => r.status === 'fail').map(r => r.id), ['layers', 'unrouted_nets']);
+    const small = await measure(kicad(part('J1', [101, 110], thru(1, '0 0', 1, '2 2', `oval 1.2 ${at(slot, -0.000001)}`)),
+      box(100, 100, at(100 + min, -0.000001), 130)));
+    assert.equal(rule(checkDfm(small, profile), 'board_size').status, 'fail');
+    assert.equal(rule(checkDfm(small, profile), 'drill').status, 'fail');
+    assert.equal(checkDfm(await measure(kicad(ROOMY)), profile).status, 'pass');
+  }
+});
+
+test('no minimum is reported as a pass without a measurement', async () => {
+  const report = checkDfm(await measure(kicad(part('J1', [110, 110], smd(1, '0 0', 1)))));
+  for (const id of ['trace_width', 'clearance', 'drill', 'annular_ring']) {
+    assert.equal(rule(report, id).status, 'unknown', id);
+    assert.equal(rule(report, id).measured, 'Not measured');
+  }
+  assert.equal(report.status, 'unknown');
+  assert.equal(rule(report, 'unrouted_nets').status, 'pass', 'a measured zero is meaningful');
+});
+
+test('an unread item among good measurements cannot disappear or inherit router defaults', async () => {
+  const check = async (extra, ids) => {
+    const report = checkDfm(await measure(kicad(ROOMY + extra)));
+    for (const id of ids) assert.equal(rule(report, id).status, 'unknown', `${id} on ${extra}`);
+    return report;
+  };
+  const t = track(2, [115, 110], [115, 120], 0.3);
+  const v = via(4, [125, 115], 0.8, 0.4);
+  const copper = ['clearance', 'edge_clearance'];
+  const holes = ['drill', 'annular_ring'];
+  for (const bad of [t.replace('(width 0.3)', ''), t.replace('0.3', 'bad'), t.replace('F.Cu', 'Lost.Cu'),
+    '(arc (start 115 110) (end 115 115) (width 0.3) (layer "F.Cu") (net 2))']) {
+    await check(bad, ['trace_width', ...copper]);
+  }
+  await check(v.replace('(drill 0.4)', ''), holes);
+  await check(v.replace('(size 0.8)', ''), ['annular_ring', ...copper]);
+  await check(v.replace('drill 0.4', 'drill 0'), holes);
+  const p = thru(1, '0 0', 3, '2 2', 1);
+  const fp = pad => part('J1', [125, 110], pad);
+  await check(fp(p.replace('(drill 1)', '')), holes);
+  await check(fp(p.replace('drill 1', 'drill oval 1 bad')), holes);
+  await check(fp(p.replace('circle', 'trapezoid')), ['annular_ring', ...copper]);
+  await check(fp(p.replace('(size 2 2)', '')), ['annular_ring', ...copper]);
+  await check(fp(p.replace('"*.Cu"', '"F.Cu" "Lost.Cu"')), ['annular_ring', ...copper]);
+  await check(fp(p.replace(/\)$/, '(padstack (mode custom) (layer "Lost.Cu" (size 1 1))))')), ['annular_ring', ...copper]);
+  await check(fp(p).replace('(at 125 110)', ''), [...holes, ...copper, 'unrouted_nets']);
+  const known = await check(t.replace('0.3', 'bad') + v.replace('0.4', '0.12'), ['trace_width']);
+  assert.equal(rule(known, 'drill').status, 'fail', 'an unrelated defect still fails');
+  const both = checkDfm(await measure(kicad(ROOMY + t.replace('0.3', '0.09') + t.replace('0.3', 'bad'))));
+  assert.equal(rule(both, 'trace_width').status, 'fail', 'a measured violation still fails');
+});
+
+test('unread edges, extra outlines, fallback layers and missing board bytes are not evidence of compliance', async () => {
+  const edge = box(100, 100, 140, 130);
+  for (const extra of [line([130, 105], [130, 110]), box(800, 800, 810, 810),
+    '(gr_line (start 120 105) (end bad 110) (layer "Edge.Cuts"))']) {
+    const report = checkDfm(await measure(kicad(ROOMY, edge + extra)));
+    assert.equal(rule(report, 'board_size').status, 'unknown');
+    assert.equal(rule(report, 'edge_clearance').status, 'unknown');
+  }
+  const tinyBreak = await measure(kicad(ROOMY, edge.replace('start 100 100', 'start 100.005 100')));
+  assert.equal(rule(checkDfm(tinyBreak), 'board_size').status, 'unknown');
+  const missing = await measure(kicad(ROOMY, edge, ''));
+  assert.equal(missing.inspect.layers.length, 2, 'the router supplies two layers');
+  assert.equal(rule(checkDfm(missing), 'layers').status, 'unknown');
+  const { inspect } = await measure(kicad(ROOMY));
+  for (const boardBytes of [undefined, null, Buffer.alloc(0), Buffer.from(kicad(ROOMY).slice(0, -3))]) {
+    const report = checkDfm(measureDfm({ inspect, boardBytes }));
+    for (const r of report.rules) assert.equal(r.status, 'unknown', r.id);
+  }
+});
+
+test('a known net can still be missing a pin or an open connection', async () => {
+  const extra = part('J2', [120, 110], smd(1, '0 0', 1));
+  const open = await measure(kicad(ROOMY + extra));
+  assert.equal(rule(checkDfm(open), 'unrouted_nets').status, 'fail');
+  const lost = await measure(kicad(ROOMY + extra.replace('(layers "F.Cu")', '(layers "F&B.Cu")')));
+  assert.equal(lost.inspect.stats.open_connections, 0);
+  assert.equal(rule(checkDfm(lost), 'unrouted_nets').status, 'unknown');
+  const { inspect } = open;
+  const boardBytes = Buffer.from(kicad(ROOMY + extra));
+  for (const partial of [{ nets: [] }, { nets: inspect.nets.map(n => ({ ...n, open_connections: undefined })) },
+    { stats: { ...inspect.stats, open_connections: 0 } }]) {
+    const report = checkDfm(measureDfm({ inspect: { ...inspect, ...partial }, boardBytes }));
+    assert.equal(rule(report, 'unrouted_nets').status, 'unknown');
+  }
+});
+
+test('a zero open count needs a path through the actual copper, including the back of a padstack', async () => {
+  const partial = async pads => {
+    const m = await measure(kicad(ROOMY + part('J1', [120, 114], pads)));
+    assert.equal(m.inspect.stats.open_connections, 0);
+    return rule(checkDfm(m), 'unrouted_nets');
+  };
+  const circles = x => smd(1, '0 0', 3, '1 1', 'circle') + smd(2, `${x} 0.39`, 3, '1 1', 'circle');
+  assert.equal((await partial(circles(0.95))).status, 'unknown', 'bounding octagons touch but circles do not');
+  assert.equal((await partial(circles(0.9))).status, 'pass');
+  const stack = thru(1, '0 0', 3, '2 2', 0.5).replace(/\)$/,
+    '(padstack (mode front_inner_back) (layer "B.Cu" (shape circle) (size 1.2 1.2))))');
+  const back = x => smd(2, `${x} 0`, 3, '1 1', 'circle').replace('F.Cu', 'B.Cu');
+  assert.equal((await partial(stack + back(1.3))).status, 'unknown');
+  assert.equal((await partial(stack + back(1))).status, 'pass', 'the barrel joins the two faces');
 });
 
 test('a tight board fails with the exact value, place and nets of each rule', async () => {
@@ -202,6 +327,9 @@ test('pads and vias with another size on the back', async () => {
   const pad = await measure(kicad(part('J1', [110, 110], thru(1, '0 0', 1, '2 2', 1).replace(/\)$/, '(padstack (mode front_inner_back) (layer "Inner" (shape circle) (size 1.1 1.1)) (layer "B.Cu" (shape rect) (size 1.4 1.4))))'))));
   near(pad.rings.pth[0].v, 0.2);
   assert.equal(pad.drills.pth.length, 1);
+  const alias = thru(1, '0 0', 1, '2 2', 1).replace(/\)$/, '(padstack (mode custom) (layer "Back" (size 1.1 1.1))))');
+  const named = await measure(kicad(part('J1', [110, 110], alias), undefined, '(0 "F.Cu" signal) (31 "B.Cu" signal "Back")'));
+  near(named.rings.pth[0].v, 0.05);
 });
 
 test('curves are followed to a micrometre, KiCad 5 arcs in pads included', async () => {
@@ -216,6 +344,13 @@ test('curves are followed to a micrometre, KiCad 5 arcs in pads included', async
   const finger = `(pad "1" smd custom (at 0 0) (size 1 1) (layers "F.Cu") ${net(1)} (options (clearance outline) (anchor rect))
     (primitives (gr_arc (start 2 0) (end 0 0) (angle 180) (width 0.5))))`;
   assert.equal((await measure(kicad(part('U1', [110, 110], finger + smd(2, '4 0', 2))))).clearance.any[0].v, 0);
+  const modern = finger.replace('(start 2 0) (end 0 0) (angle 180)', '(start 0 0) (mid 2 -2) (end 4 0)');
+  for (const pad of [finger, modern]) {
+    const board = await measure(kicad(part('U1', [110, 110], pad + smd(2, '4.8 0', 2))));
+    const spacing = rule(checkDfm(board), 'clearance');
+    assert.equal(spacing.status, 'fail');
+    near(spacing.measured_mm, 0.05, 1e-6);
+  }
 });
 
 test('a slot is followed along its whole length', async () => {
@@ -241,6 +376,31 @@ test('SMD pads, short slots, small component holes and large holes have publishe
   assert.equal(rule(checkDfm(large, 'oshpark_2l'), 'drill').status, 'pass');
 });
 
+test('check recommendations and surcharges against every hole, including thermal vias', async () => {
+  const check = async (extra, profile, id = 'drill') => rule(checkDfm(await measure(kicad(ROOMY + extra)), profile), id);
+  const at = pads => part('J1', [120, 110], pads);
+  const thermal = size => at(thru(1, '0 0', 3, `${size} ${size}`, 0.2, 'circle', '(property pad_prop_heatsink)'));
+  assert.equal((await check(thermal(0.449999), 'jlcpcb_2l')).status, 'warn');
+  assert.equal((await check(thermal(0.45), 'jlcpcb_2l')).status, 'pass');
+  const stack = thermal(0.5).replace('(property pad_prop_heatsink)',
+    '(property pad_prop_heatsink) (padstack (mode front_inner_back) (layer "B.Cu" (size 0.4 0.4)))');
+  assert.equal((await check(stack, 'jlcpcb_2l')).status, 'warn');
+  const noSize = via(4, [120, 110], 0.6, 0.2).replace('(size 0.6)', '');
+  assert.equal((await check(noSize, 'jlcpcb_2l')).status, 'unknown');
+  assert.equal((await check(noSize, 'pcbway_2l')).status, 'pass', 'only JLCPCB needs the diameter for its drill surcharge');
+  const large = await check(via(4, [120, 110], 7, 6.000001), 'pcbway_2l');
+  assert.equal(large.status, 'warn');
+  assert.equal(large.measured_mm, 6.000001);
+  const thin = at('(pad "" np_thru_hole circle (at 0 0) (size 1.005 1.005) (drill 1) (layers "*.Cu"))');
+  assert.equal((await check(thin, 'jlcpcb_2l', 'annular_ring')).status, 'warn');
+  for (const [maker, min, recommended] of [['pcbway_2l', 0.2032, 0.254], ['jlcpcb_2l', 0.18, 0.25]]) {
+    for (const [ring, expect] of [[min - 0.000001, 'fail'], [min, 'warn'], [recommended - 0.000001, 'warn'], [recommended, 'pass']]) {
+      const size = +(1 + 2 * ring).toFixed(6);
+      assert.equal((await check(at(thru(1, '0 0', 3, `${size} ${size}`, 1)), maker, 'annular_ring')).status, expect);
+    }
+  }
+});
+
 test('two large grids far apart stay quick', async () => {
   const grid = (i, x) => part(`J${i}`, [x, 110], Array.from({ length: 900 }, (_, k) => smd(k + 1, `${(k % 30) * 1.27} ${Math.floor(k / 30) * 1.27}`, i)).join(''));
   const m = await measure(kicad(grid(1, 110) + grid(2, 210), box(100, 100, 260, 160)));
@@ -256,6 +416,10 @@ test('touching nets, same-net copper and net ties', async () => {
   near(own.clearance.any[0].v, 2.4, 0.01); // The track belongs to pad 1, so pad 2 is the nearest.
   const tie = more => part('NT1', [130, 110], '(net_tie_pad_groups "1, 2" "3, 4")' + smd(1, '0 0', 1) + smd(2, '0.9 0', 2) + more);
   assert.ok((await measure(kicad(CALM + tie('')))).clearance.any[0].v > 1);
+  // An unrelated track on net B that almost touches pad 1 is outside the tie.
+  const outside = checkDfm(await measure(kicad(CALM + tie('') + track(2, [129.35, 108], [129.35, 112], 0.2))));
+  assert.equal(rule(outside, 'clearance').status, 'fail');
+  near(rule(outside, 'clearance').measured_mm, 0.05);
   // Only within a group: pads 2 and 3 are not tied.
   near((await measure(kicad(CALM + tie(smd(3, '1.95 0', 3) + smd(4, '2.9 0', 4))))).clearance.any[0].v, 0.05);
 });
@@ -263,6 +427,7 @@ test('touching nets, same-net copper and net ties', async () => {
 test('size and layers', async () => {
   const size = async (w, h, id = 'jlcpcb_2l') => rule(checkDfm(await measure(kicad(CALM, box(100, 100, 100 + w, 100 + h))), id), 'board_size');
   assert.equal((await size(100, 100)).status, 'pass');
+  assert.equal((await size(100.000001, 100)).status, 'warn');
   assert.equal((await size(100.5, 40)).status, 'warn');
   assert.equal((await size(40, 660)).status, 'warn', 'turned to fit');
   assert.equal((await size(680, 610)).status, 'fail');
@@ -294,6 +459,42 @@ test('a Specctra DSN reports holes as not measured instead of passing', async ()
   assert.equal(rule(report, 'drill').status, 'unknown');
   assert.equal(rule(report, 'annular_ring').status, 'unknown');
   assert.equal(rule(report, 'clearance').status, 'pass');
+  const noNames = measureDfm({ ...files, inspect: { ...inspect, nets: [] } });
+  assert.equal(rule(checkDfm(noNames), 'clearance').status, 'unknown');
+  assert.equal(rule(report, 'board_size').status, 'pass');
+  const without = Buffer.from(new TextDecoder().decode(files.boardBytes).replace(/\(boundary\s*\(path [^)]*\)\s*\)/, ''));
+  const fallback = await measure(without, files.filename);
+  assert.equal(fallback.inspect.outline_mm.length, 4, 'the router supplies a bounding box');
+  for (const id of ['board_size', 'edge_clearance']) assert.equal(rule(checkDfm(fallback), id).status, 'unknown');
+  const partial = { ...inspect, pads: inspect.pads.slice(1), traces: [
+    { layer: 0, net_id: 1, pts: [[120, -90], [120, -91]], width_mm: 0.4 },
+    { layer: 0, net_id: 1, pts: [[120, -91], [120, -92]], width_mm: NaN },
+  ] };
+  const bad = checkDfm(measureDfm({ ...files, inspect: partial }));
+  for (const id of ['trace_width', 'clearance', 'edge_clearance', 'unrouted_nets']) assert.equal(rule(bad, id).status, 'unknown');
+});
+
+test('Specctra defaults and dropped objects are not measurements', async () => {
+  const files = loadDemoFiles('sonde_xilinx-dsn');
+  const text = new TextDecoder().decode(files.boardBytes);
+  const wire = '(wire (path top_copper 430 140000 -100000 141000 -100000) (net GND))';
+  const board = extra => text.replace('(wiring', '(wiring ' + wire + extra);
+  const read = source => measure(source, files.filename);
+  const check = async source => checkDfm(await read(source));
+  assert.equal(rule(await check(board('')), 'trace_width').status, 'pass');
+  const fallback = await read(board(wire.replace('430', 'bad')));
+  assert.equal(fallback.inspect.traces[1].width_mm, 0.635, 'the router uses the default width');
+  for (const extra of [wire.replace('430', 'bad'), wire.replace('top_copper', 'missing'), wire.replace('141000', 'bad')]) {
+    const report = await check(board(extra));
+    for (const id of ['trace_width', 'clearance', 'edge_clearance']) assert.equal(rule(report, id).status, 'unknown', id);
+    assert.equal(rule(report, 'layers').status, 'pass');
+  }
+  const via = await check(board('(via missing 140000 -100000 (net GND))'));
+  assert.equal(rule(via, 'edge_clearance').status, 'unknown');
+  const pad = await check(text.replace('circle bottom_copper 1600', 'circle bottom_copper 900'));
+  assert.equal(rule(pad, 'clearance').status, 'unknown', 'one inspected shape cannot represent both faces');
+  const unit = await check(text.replace('(unit um)', '(unit invalid)'));
+  for (const id of ['board_size', 'clearance', 'edge_clearance']) assert.equal(rule(unit, id).status, 'unknown');
 });
 
 test('check_dfm over MCP follows the proposal, the profile and a stale PCB, and changes nothing', async () => {

@@ -2146,7 +2146,23 @@ async function checkDfm(cdp, sessionId, shotDir, mobile) {
   await cdp.shot(sessionId, shotDir, `${device}-dfm-tight-dark.png`);
   await press(id('theme-btn'));
 
-  // 4) Demo boards: size over the price step, and pours that KiCad refills.
+  // 4) The router can supply a default drill. UI and MCP must both flag the
+  // incomplete measurement even with another, fully measured via on the PCB.
+  const partial = TIGHT_PCB.replace('(drill 0.12)', '').replace('(size 0.38)', '(size 0.8)');
+  await run('load_board', { filename: 'partial.kicad_pcb', content: partial });
+  await openChecks();
+  const report = await run('check_dfm', { profile: 'oshpark_2l' });
+  for (const name of ['drill', 'annular_ring']) {
+    assert.equal(report.rules.find(r => r.id === name).status, 'unknown');
+    assert.match(await text(row(name)), /Unknown/);
+    assert.match(await text(row(name)), /missing or invalid/);
+  }
+  assert.match(await text(row('trace_width')), /Fail/);
+  await js(`${row('drill')}.scrollIntoView({ block: 'center' })`);
+  await noOverflow();
+  await cdp.shot(sessionId, shotDir, `${device}-dfm-partial.png`);
+
+  // 5) Demo boards: size over the price step, and pours that KiCad refills.
   await run('load_board', { demo: 'pic_programmer' });
   await openChecks();
   await choose('jlcpcb_2l');
@@ -2987,8 +3003,26 @@ async function checkViewPngs(cdp, sessionId, shotDir, mobile, profileDir, only3d
     await revealDownload(js, button);
     const canvas = "document.querySelector('canvas:not([hidden])')";
     const before = await js(`${canvas}.toDataURL()`);
+    // The PNG encoder runs asynchronously. Wait for this click's toast before
+    // timing the download. CAD, Fab and 3D can all announce the same filename.
+    const announced = js(`new Promise(resolve => {
+      const timer = setTimeout(() => resolve('No click on Download view PNG'), 5000);
+      ${button}.addEventListener('click', event => {
+        if (!event.isTrusted) return;
+        clearTimeout(timer);
+        const toast = document.getElementById('toast');
+        const limit = setTimeout(() => resolve('No PNG result after click'), 20000);
+        const observer = new MutationObserver(() => {
+          observer.disconnect();
+          clearTimeout(limit);
+          resolve(toast.textContent);
+        });
+        observer.observe(toast, { childList: true });
+      }, { once: true });
+    })`);
     if (mobile) await cdp.tap(sessionId, button);
     else await cdp.click(sessionId, button);
+    assert.equal(await announced, `Downloaded ${filename}`);
     // Chromium can reserve the filename with an empty file before the PNG arrives.
     for (let i = 0; i < 50 && !fs.statSync(file, { throwIfNoEntry: false })?.size; i++) await sleep(100);
     assert.equal(await js("document.getElementById('toast').innerText"), `Downloaded ${filename}`);

@@ -151,8 +151,11 @@ and RS-274X Gerber + Excellon drill export.
   limits of [JLCPCB](https://jlcpcb.com/capabilities/pcb-capabilities),
   [PCBWay](https://www.pcbway.com/capabilities.html) or
   [OSH Park](https://docs.oshpark.com/services/two-layer/). Select a row to zoom
-  to the tightest place in 2D, Fab or 3D. Agents use `check_dfm`. The limits are
-  typical and some are approximate: always confirm the manufacturer's current
+  to the tightest place in 2D, Fab or 3D. Agents use `check_dfm`. **Unknown**
+  means the measurement is missing or incomplete. For example, a board without
+  tracks has no minimum trace width. A confirmed violation still shows **Fail**
+  even if other items were unreadable. The limits are typical and some are
+  approximate. Always confirm the manufacturer's current
   specification. Copper pours are not measured, and BoardLab never places orders.
 - **Gerber ZIP:** After **Generate Gerbers & Excellon drill** in Export,
   **Download Gerber ZIP** packs the Gerber and drill files in one archive to

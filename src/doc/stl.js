@@ -30,7 +30,9 @@ function withMiddle(node) {
     const a = degrees * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
     return [cx + (x - cx) * c - (y - cy) * s, cy + (x - cx) * s + (y - cy) * c];
   };
-  return [node[0], ['start', x, y], ['mid', ...at(angle / 2)], ['end', ...at(angle)]];
+  // DFM uses these arcs in custom pads too. Keep the copper stroke width.
+  return [node[0], ['start', x, y], ['mid', ...at(angle / 2)], ['end', ...at(angle)],
+    ...node.slice(1).filter(n => Array.isArray(n) && !['start', 'end', 'angle'].includes(n[0]))];
 }
 
 export function edgeShape(node, error = 0) {

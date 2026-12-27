@@ -345,10 +345,12 @@ non-obvious facts here in the same commit as the work.
 - **DFM preflight in Checks (`src/doc/dfm.js`)** measures the inspected PCB
   once and compares it with three profiles. Every limit comes from the
   maker's own page, read on the date in `checked`. Change a figure only after
-  reading that page again, and update the date. `approx` marks figures the
-  page is ambiguous about: JLCPCB's via ring is derived from its smallest
-  via, PCBWay's edge distance and slots are only in its advanced table, and
-  neither maker states the 100 × 100 mm price step in text. A `warn` is a
+  reading that page again, and update the date. JLCPCB gives the difference
+  between via and drill diameters. Halve it for the radial ring. PCBWay's
+  0.15 mm ring is for vias. For component holes at 35 µm, its advanced
+  table gives 10 mil for the normal process and 8 mil before special review.
+  Keep that estimate, PCBWay's edge distance and slots marked `approx`.
+  Neither maker states the 100 × 100 mm price step in text. A `warn` is a
   published recommendation or surcharge. Without one it is within 10% of the
   limit. JLCPCB has a stricter limit between SMD pads than elsewhere. The kind
   closest to its own limit speaks for the spacing, drill and ring rows.
@@ -356,9 +358,22 @@ non-obvious facts here in the same commit as the work.
   The inspection circumscribes rounded pads, simplifies custom ones, has one
   size per slot and skips arcs, unplated holes and tracks with `layers`. It
   also has no nets for a KiCad 10 file, which lacks the net table, and reads
-  blind vias as through vias. So 0 open connections can be wrong. Whatever
-  could not be read makes its rule `unknown`, never `pass`: also DSN holes and
-  loose Edge.Cuts lines. Curves are split to within 0.5 µm here but coarsely
+  blind vias as through vias. It can join the bounding octagons of separate
+  round pads. Before passing zero opens, match pin counts per net and check
+  for a copper path on shared layers, including plated barrels.
+  Missing minima (even on a board without tracks or holes) and partial
+  measurements give `unknown`. Keep any measured failure. Router defaults
+  can supply two layers, via dimensions or a DSN bounding box. None proves
+  compliance. Resolve KiCad layer aliases inside padstacks too. Otherwise
+  the front diameter can stand in for a smaller land on the back. A DSN
+  inspection shows only the first pad shape. It can skip a wire, replace
+  its width with a routing rule or use a default via. Cross-check the
+  original DSN, keeping the active inspection for traces added in a session.
+  Loose Edge.Cuts lines also invalidate board size, even across
+  a gap under the STL joiner's 0.01 mm tolerance. Compare before rounding.
+  Keep the stroke width when converting a KiCad 5 arc to three points
+  in `stl.js`. A 0.5 mm stroke takes 0.25 mm off the gap to a custom pad.
+  Curves are split to within 0.5 µm here but coarsely
   in STL and rerouting, where the vertex count matters. Pours are not measured,
   and open nets that all have one give `warn`, as KiCad may join them on refill.
   The mark is live-camera view state that shares the drill overlay with
@@ -644,6 +659,12 @@ This checks:
 Chrome reports caught listener failures logged with `console.error` through
 `Runtime.consoleAPICalled`. The E2E probe uses its own tab and CDP connection
 so the normal suite can reject every error without filtering expected text.
+
+Chrome took 6.7 seconds from the tap to starting a Fab PNG download under
+load. Wait for a trusted click and its asynchronous PNG
+result before timing the file download. CAD, Fab and 3D can all announce
+the same filename in the toast. Check for a fresh announcement and the
+file in each view's own directory.
 
 The caption check at 861 px depends on the system font. It passes with
 Liberation Sans (homarchy) and fails with only DejaVu Sans, which is wider
