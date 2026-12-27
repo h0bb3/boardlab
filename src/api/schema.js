@@ -3,6 +3,7 @@
 // Shared identically by the browser tab (src/api/commands.js) and the headless MCP server (bridge/mcp-headless.js).
 
 import { DFM_PROFILES } from '../doc/dfm.js';
+import { SOLDER_MASKS, SURFACE_FINISHES } from '../view/fab-drawing.js';
 
 export const DEMO_BOARDS = Object.freeze([
   {
@@ -67,7 +68,7 @@ export const INSTRUCTIONS =
   'Use load_project to start a guided project (e.g. "zigbee_dongle"), set_requirement to confirm or change requirements (such as swapping USB-C <-> USB-A, which propagates impacts across blocks, parts, schematic, PCB staleness, and BOM cost), and add_block to edit the block diagram. ' +
   'Use search_parts (read-only LCSC/JLCPCB catalog — never places orders) and bind_part to bind real part numbers, footprints, stock snapshots, and price breaks, and estimate_cost to compute BOM + bare PCB estimates. ' +
   'Edit the schematic with add_symbol, connect_pins, and set_no_connect, then run check_schematic (ERC) to verify zero output conflicts (TX<->TX), undriven inputs (RX<->RX), missing power, voltage mismatches, or symbol-to-footprint pin-map errors. ' +
-  'Once ERC passes, call compile_to_pcb to generate a real KiCad 9 .kicad_pcb + .kicad_pro (including RF antenna keepout zones), then route_board, inspect_diff, run_drc, apply_proposal, check_dfm (manufacturer limits), and export_files. ' +
+  'Once ERC passes, call compile_to_pcb to generate a real KiCad 9 .kicad_pcb + .kicad_pro (including RF antenna keepout zones), then route_board, inspect_diff, run_drc, apply_proposal, check_dfm (manufacturer limits), fab_drawing (dimensioned drawing for the manufacturer), and export_files. ' +
   'To save the schematic and continue in another session, use export_files with kind "project" and later pass its text to load_project as content. ' +
   'The user can mark tracks, vias, or an area on the PCB. For "reroute this", "make this shorter", or "move this away from the antenna" use reroute_selection, which replaces only the marked copper and leaves the rest of the board as it is. Never answer such a request with route_board. ' +
   'To route by hand, read positions and rules with get_copper, then use add_track, add_via, move_copper and remove_copper. Edits collect in one pending proposal. Apply it before route_board, which starts from the current revision and replaces the proposal. ' +
@@ -89,6 +90,7 @@ export const READS = new Set([
   'inspect_diff',
   'run_drc',
   'check_dfm',
+  'fab_drawing',
   'explain_issue',
   'set_view',
   'preview_board',
@@ -500,6 +502,16 @@ export const TOOLS = [
     }
   ),
   tool(
+    'fab_drawing',
+    'Dimensioned fabrication drawing of the PCB for a manufacturer: outer size and datum in mm, drill table with letter symbols (same holes as the Drills table), layer stackup, solder mask, surface finish, notes and warnings, plus the drawing as a standalone SVG. thickness_mm, solder_mask, surface_finish and stackup say whether they come from the board file, were chosen in this call, or are BoardLab defaults (marked * on the drawing): confirm defaults with the user. Always pass on warnings, such as holes missing from the Excellon file. The SVG is left out above 64 KiB. Nothing is changed. If the PCB is stale, recompile first.',
+    {
+      target: str('Which board state to draw: "current" (default, approved revision) or "proposal".', { enum: ['current', 'proposal'] }),
+      solder_mask: str('Solder mask colour. Leave out to use the board file, or Green if it has none.', { enum: [...SOLDER_MASKS] }),
+      surface_finish: str('Surface finish. Leave out to use the board file, or ENIG if it has none.', { enum: [...SURFACE_FINISHES] }),
+      include_svg: bool('Include the SVG text (default true). Use false for the figures only.'),
+    }
+  ),
+  tool(
     'explain_issue',
     'Explains an ERC issue (e.g. "erc-1"), a DRC issue (e.g. "drc-1"), a net, or overall ERC/DRC status in plain English with rule name, location, and recommended next action. Optionally focuses the active 2D viewer on the issue.',
     {
@@ -546,14 +558,16 @@ export const TOOLS = [
   ),
   tool(
     'export_files',
-    'Exports the editable schematic project (.boardlab.json, reopened with load_project), a board snapshot (.kicad_pcb or .ses), a fabrication package (RS-274X Gerbers for copper, solder mask, board outline + Excellon .drl drill file + manifest), a drill table summary and CSV ("drills", grouping vias, PTH pads, NPTH mounting holes, and slots), or a 3D model of the assembled board for enclosures and CAD (.stl). Reports open_connections for an exported board or fabrication target. Warn the user if nonzero. Copper zones may need refilling in KiCad. If pcb_stale is true, recompile before requesting fab, manifest, drills, or stl. Inline text stops at 64 KiB. Pass download: true for larger exports.',
+    'Exports the editable schematic project (.boardlab.json, reopened with load_project), a board snapshot (.kicad_pcb or .ses), a fabrication package (RS-274X Gerbers for copper, solder mask, board outline + Excellon .drl drill file + manifest), a drill table summary and CSV ("drills", grouping vias, PTH pads, NPTH mounting holes, and slots), a dimensioned fabrication drawing ("fab_drawing", SVG), or a 3D model of the assembled board for enclosures and CAD (.stl). Reports open_connections for an exported board or fabrication target. Warn the user if nonzero. Copper zones may need refilling in KiCad. If pcb_stale is true, recompile before requesting fab, manifest, drills, fab_drawing, or stl. Inline text stops at 64 KiB. Pass download: true for larger exports.',
     {
-      kind: str('What to export: "project" (requirements, blocks, parts and schematic of the current revision, without the PCB), "board" (routed .kicad_pcb or .ses), "fab" (RS-274X Gerbers + Excellon drill + manifest), "manifest" (fab summary only), "drills" (drill table summary with hole coordinates in mm plus RFC 4180 Drill CSV with tool, diameter_mm, slot_mm, type, plated, count; table tool IDs T1..Tn group by size, type, and plating and may differ from Excellon .drl tool numbers; per-hole coordinates are omitted when needed to stay within 64 KiB), or "stl" (closed solids in millimetres, resting on Z = 0 and centred on the board in X and Y; component bodies are estimates). An STL is binary with download: true and ASCII text inline, and reports size_mm, board_mm, triangles and skipped_openings (cutouts, holes or blind vias that could not be included). Parts marked DNP are left out.', {
-        enum: ['project', 'board', 'fab', 'manifest', 'drills', 'stl'],
+      kind: str('What to export: "project" (requirements, blocks, parts and schematic of the current revision, without the PCB), "board" (routed .kicad_pcb or .ses), "fab" (RS-274X Gerbers + Excellon drill + manifest), "manifest" (fab summary only), "drills" (drill table summary with hole coordinates in mm plus RFC 4180 Drill CSV with tool, diameter_mm, slot_mm, type, plated, count; table tool IDs T1..Tn group by size, type, and plating and may differ from Excellon .drl tool numbers; per-hole coordinates are omitted when needed to stay within 64 KiB), "fab_drawing" (the SVG of the fab_drawing tool), or "stl" (closed solids in millimetres, resting on Z = 0 and centred on the board in X and Y; component bodies are estimates). An STL is binary with download: true and ASCII text inline, and reports size_mm, board_mm, triangles and skipped_openings (cutouts, holes or blind vias that could not be included). Parts marked DNP are left out.', {
+        enum: ['project', 'board', 'fab', 'manifest', 'drills', 'fab_drawing', 'stl'],
       }),
       target: str('Which board state to export: "current" (default, approved revision) or "proposal".', {
         enum: ['current', 'proposal'],
       }),
+      solder_mask: str('Only for "fab_drawing": solder mask colour. Leave out to use the board file.', { enum: [...SOLDER_MASKS] }),
+      surface_finish: str('Only for "fab_drawing": surface finish. Leave out to use the board file.', { enum: [...SURFACE_FINISHES] }),
       include_components: bool('Only for kind "stl": true (default) for the board with its components, false for the bare board.'),
       download: bool('If true, triggers a local browser download or stores a private downloadable fileId with SHA-256 on the relay (required over 64 KiB).'),
     },

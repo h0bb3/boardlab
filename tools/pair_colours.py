@@ -15,7 +15,7 @@ for lineno, line in enumerate(stripped.splitlines(), 1):
     # Allow white/black inside explicit primary button text or SVG data URLs
     if "url(" in line:
         continue
-    for m in re.finditer(r"#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)", line):
+    for m in re.finditer(r"#[0-9a-fA-F]{3,8}(?![\w-])|rgba?\([^)]*\)", line):
         bad.append((lineno, m.group(0), line.strip()))
 if bad:
     for lineno, col, line in bad:

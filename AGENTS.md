@@ -383,6 +383,33 @@ non-obvious facts here in the same commit as the work.
   bottom of the DRC card. As a card of its own it pushed the first DRC row
   under the sticky footer at 390 × 844. Focused Chromium checks accept
   `--dfm`, `--dfm-live` and `--dfm-mirror`.
+- **Fab drawing in Export (`src/view/fab-drawing.js`)** goes to a manufacturer,
+  so nothing on it may look more certain than it is. The outline comes from
+  `readBoard` in `dfm.js`, as in the DFM board size, and an outline it cannot
+  verify gets `(?)` and a note. Holes come from `summarizeDrills`. Every value
+  has a source: board file, chosen, or default with a `*`. The file's
+  `copper_finish "None"` means nobody has chosen one (ECC83, PIC Programmer).
+  Ignore a stackup whose copper layers differ from the board's, and leave the
+  dielectrics without a thickness on a board with four or more layers. The mask
+  choice is separate from the Fab preview's, which is only a visual estimate.
+  The router's Excellon file omits unplated holes and everything under 0.1 mm,
+  drills a plated slot as a round hole of the slot's full length and takes blind
+  vias all the way through. Its outline Gerber omits cutouts, and with KiCad 5
+  arcs it can trace a cutout or a 2 × 2 m box instead of the board. The drawing
+  says so with counts and sizes. If the router's export changes, change those
+  notes too. The router also merges via drills that differ by 1 µm, so read
+  them from the board bytes. A proposal's drawing says it is not approved, on
+  the sheet and in its filename. A contour that crosses itself counts as
+  unverified in DFM too. Symbols shrink one by one where holes are close, since
+  they are opaque, and a slot needs its direction line for the same reason.
+  One SVG unit is a paper millimetre and `width`/`height` are in mm, so a print
+  at 100% is to scale. A larger ISO sheet is chosen when the table does not fit
+  or tight holes would make the letters too small (PIC Programmer gets A3).
+  The card shows the approved PCB in an `<img>`, which keeps the IDs in the SVG
+  apart from the page. The date is part of the file, so pass it in tests.
+  `fab_drawing` and `export_files({ kind: "fab_drawing" })` return the same SVG
+  and require an up-to-date PCB. Focused Chromium checks accept
+  `--fab-drawing`, `--fab-drawing-live` and `--fab-drawing-mirror`.
 - **PCB ruler** measures in board mm with positive Y up. Compare all visible
   pad and via centres within 12 CSS pixels together. The normal hit test
   prioritises DRC and vias, so it can choose a more distant point. Keep taps
@@ -665,6 +692,12 @@ load. Wait for a trusted click and its asynchronous PNG
 result before timing the file download. CAD, Fab and 3D can all announce
 the same filename in the toast. Check for a fresh announcement and the
 file in each view's own directory.
+
+Showing the Fab drawing preview changes how Chromium hints canvas text at a high
+pixel ratio (0.5% of a preview's pixels). Compare PNGs taken before and after
+it with a tolerance, not byte for byte. Always set `E2E_SCREENSHOTS`, as
+`ci.sh` does. Without the pauses of the screenshots the 3D DFM check can fail.
+Do not run several browser suites at once, since they are sensitive to load.
 
 The caption check at 861 px depends on the system font. It passes with
 Liberation Sans (homarchy) and fails with only DejaVu Sans, which is wider

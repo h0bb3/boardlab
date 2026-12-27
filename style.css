@@ -1285,6 +1285,87 @@ code {
   min-height: 34px;
 }
 
+/* The drawing is ink on white paper in both themes. */
+#fab-drawing-open {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  overflow: hidden;
+  background: light-dark(#ffffff, #ffffff);
+}
+
+#fab-drawing-preview,
+#fab-drawing-large {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+#fab-drawing-open span {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.fab-drawing-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-block: 8px;
+}
+
+.fab-drawing-options label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.fab-drawing-options select {
+  display: block;
+  width: 100%;
+  margin-top: 3px;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+#fab-drawing-hint {
+  margin-bottom: 0;
+}
+
+/* Wide enough for the drawing, but never so wide that a whole ISO sheet needs scrolling. */
+.modal-dialog[data-mode='fab-drawing'] {
+  width: clamp(min(340px, 100%), (88dvh - 150px) * 1.414, 100%);
+}
+
+.modal-dialog[data-mode='fab-drawing'] .modal-body {
+  min-height: 0;
+  overflow: hidden;
+}
+
+#fab-drawing-zoom {
+  flex: none;
+  grid-template-columns: repeat(3, 1fr);
+  width: min(300px, 100%);
+  margin: 0;
+}
+
+#fab-drawing-pane {
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  background: light-dark(#ffffff, #ffffff);
+}
+
+#fab-drawing-large {
+  max-width: none;
+}
+
 #stl-size {
   font-variant-numeric: tabular-nums;
 }
@@ -2778,8 +2859,18 @@ button.dfm-rule[aria-pressed='true'] {
 }
 
 .modal-head h2 {
+  min-width: 0;
   margin: 0;
   font-size: 16px;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.modal-head .icon-btn {
+  flex: none;
 }
 
 .modal-body {

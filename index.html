@@ -718,6 +718,24 @@
             </div>
             <p id="drills-hint" class="hint"></p>
           </div>
+          <div id="fab-drawing-card" class="section-card">
+            <div class="card-head">
+              <h3>Fab drawing</h3>
+              <button type="button" id="dl-fab-drawing-btn" class="btn-secondary" aria-describedby="fab-drawing-hint" disabled>Download Fab drawing SVG</button>
+            </div>
+            <div id="fab-drawing-sheet" hidden>
+              <button type="button" id="fab-drawing-open" aria-label="Enlarge the fabrication drawing">
+                <img id="fab-drawing-preview" alt="" />
+                <span aria-hidden="true">Enlarge</span>
+              </button>
+              <div class="fab-drawing-options">
+                <label>Solder mask<select id="fab-drawing-mask"></select></label>
+                <label>Surface finish<select id="fab-drawing-finish"></select></label>
+              </div>
+              <ul id="fab-drawing-warnings" class="bullet-list" hidden></ul>
+            </div>
+            <p id="fab-drawing-hint" class="hint"></p>
+          </div>
           <div class="section-card card-head">
             <h3 id="view-png-label">No active view</h3>
             <button type="button" id="dl-view-png-btn" class="btn-secondary" aria-describedby="view-png-label" disabled>Download view PNG</button>

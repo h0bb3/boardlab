@@ -45,6 +45,7 @@ import { createBoard3D } from './view/board3d.js';
 import { fabFlipHint } from './view/fab.js';
 import { createSchematic2D, symbolSelection } from './view/schematic2d.js';
 import { createTraceCurrent } from './view/trace-current.js';
+import { createFabDrawingCard } from './view/fab-drawing-card.js';
 import { createPinout } from './view/pinout.js';
 import { createImpedance } from './view/impedance.js';
 
@@ -976,6 +977,7 @@ function locatePart(ref) {
   }
 }
 
+const updateFabDrawing = createFabDrawingCard({ store, run: (...args) => commands.run(...args), toast: showToast, openModal, closeModal });
 const updatePinout = createPinout({
   download(filename, data, mime) {
     triggerDownload(filename, data, mime);
@@ -2034,6 +2036,7 @@ function renderAll() {
 
   renderStl();
   renderDrills(act, cur, pcbStale, prop, rev, s);
+  updateFabDrawing(activeTab === 'export');
 
   // A PNG follows the visible canvas, including a pending proposal or a previous PCB.
   let pngLabel = '';

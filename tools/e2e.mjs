@@ -2793,7 +2793,24 @@ async function check3D(cdp, sessionId, shotDir, mobile, download, design) {
   const back = await sample();
   assert.ok(back.red > 1200 && !back.error && back.hash !== red.hash, JSON.stringify(back));
   await shot('bottom');
-  assert.ok(mcp === await preview(), 'MCP previews must stay in top-down CAD');
+  // Chromium can hint canvas text differently once an SVG image with text has been drawn, so
+  // compare pixels. The labels are 0.5% of them. A flipped or Fab view changes far more.
+  const changed = await js(`(async () => {
+    const [a, b] = await Promise.all(${JSON.stringify([mcp, await preview()])}.map(async src => {
+      const image = new Image();
+      image.src = src;
+      await image.decode();
+      const canvas = Object.assign(document.createElement('canvas'), { width: image.width, height: image.height });
+      const g = canvas.getContext('2d');
+      g.drawImage(image, 0, 0);
+      return g.getImageData(0, 0, image.width, image.height).data;
+    }));
+    if (a.length !== b.length) return 1;
+    let count = 0;
+    for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) count++;
+    return count * 4 / a.length;
+  })()`);
+  assert.ok(changed < 0.01, `MCP previews must stay in top-down CAD (${changed})`);
   await download('pcb', design === 'zigbee-dongle' ? 'PCB preview · 3D' : 'PCB · 3D', design, '3d');
   assert.deepEqual(await state(), before);
   if (design === 'zigbee-dongle' && !mobile) {
@@ -3476,6 +3493,151 @@ async function checkAssemble(cdp, sessionId, shotDir, mobile, { shared = false, 
     await press("document.getElementById('flip-btn')");
   }
   console.log(`  ${device} Assemble: Zigbee (2D/Fab/3D/persist/reset), ECC83 and Sonde Xilinx Bottom auto-flip passed`);
+}
+
+/** Export → Fab drawing: preview, choices, enlarged view, SVG download, MCP, proposals and a stale PCB. */
+async function checkFabDrawing(cdp, sessionId, shotDir, mobile, { profileDir }) {
+  const device = mobile ? 'mobile' : 'desktop';
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (name, args) => cdp.run(sessionId, name, args);
+  const id = name => `document.getElementById('fab-drawing-${name}')`;
+  const download = "document.getElementById('dl-fab-drawing-btn')";
+  const press = async selector => {
+    await js(`${selector}.scrollIntoView({ block: 'center' })`);
+    await (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, selector);
+    await sleep(80);
+  };
+  const open = async () => {
+    await js(`document.querySelector('[data-tab="export"]').click(); ${id('card')}.scrollIntoView({ block: 'start' })`);
+    await sleep(60);
+  };
+  const choose = (name, value) => js(`(() => { const s = ${id(name)}; s.value = '${value}'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  // The preview is an image, so read its source. A parser error would show in the root element.
+  const drawing = async () => {
+    await js(`${id('preview')}.decode()`);
+    return js(`(() => {
+      const img = ${id('preview')};
+      const doc = new DOMParser().parseFromString(decodeURIComponent(img.src.slice(img.src.indexOf(',') + 1)), 'image/svg+xml');
+      return { root: doc.documentElement.nodeName, errors: doc.querySelectorAll('parsererror').length, holes: doc.querySelectorAll('use').length,
+        texts: [...doc.querySelectorAll('text')].map(t => t.textContent), alt: img.alt, width: img.naturalWidth, shown: img.clientWidth, height: img.clientHeight };
+    })()`);
+  };
+  const noOverflow = async () => assert.deepEqual(await js(`[...document.querySelectorAll('html, #tab-export, #fab-drawing-card, #fab-drawing-card *')]
+    .filter(el => el.checkVisibility() && el.tagName !== 'SELECT' && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline')
+    .map(el => el.id || el.className || el.tagName)`), [], `${device} Fab drawing overflow`);
+  const shot = name => cdp.shot(sessionId, shotDir, `${device}-fab-drawing-${name}.png`);
+  const downloadPath = path.join(profileDir, `fab-drawing-${device}`);
+  fs.mkdirSync(downloadPath, { recursive: true });
+  await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+  const save = async name => {
+    const file = path.join(downloadPath, name);
+    fs.rmSync(file, { force: true });
+    await press(download);
+    for (let i = 0; i < 100 && !fs.existsSync(file); i++) await sleep(100);
+    await sleep(100);
+    return fs.readFileSync(file, 'utf8');
+  };
+
+  try {
+    // 1) Before a PCB exists the card says what to do.
+    await run('load_project');
+    await open();
+    assert.equal(await js(`${id('sheet')}.hidden && ${download}.disabled`), true);
+    assert.match(await js(`${id('hint')}.innerText`), /Compile or open a PCB/);
+
+    // 2) The routed dongle, its choices and its file.
+    await run('compile_to_pcb');
+    await run('route_board', { engine: 'wasm', max_passes: 40 });
+    await open();
+    assert.equal((await drawing()).holes, 4, 'the drawing follows the approved PCB, not the proposal');
+    await run('apply_proposal', { base_revision: 2 });
+    await open();
+    let seen = await drawing();
+    assert.deepEqual([seen.root, seen.errors, seen.holes], ['svg', 0, 6]);
+    assert.ok(seen.width > 1000 && Math.abs(seen.shown / seen.height - 297 / 210) < 0.02, JSON.stringify(seen));
+    for (const word of ['Zigbee 3.0 USB Dongle', '52.00 mm', '24.00 mm', 'DRILL TABLE', 'LAYER STACKUP', '0.40', '0.95', 'Green*', 'ENIG*']) {
+      assert.ok(seen.texts.includes(word), `${device}: ${word} in ${seen.texts.join(' | ')}`);
+    }
+    assert.match(seen.alt, /52 × 24 mm, 6 holes, 2 copper layers/);
+    assert.equal(await js(`${id('mask')}.selectedOptions[0].text`), 'Green (default)');
+    await noOverflow();
+    await shot('zigbee');
+    await press("document.getElementById('theme-btn')");
+    await open();
+    await shot('zigbee-dark');
+    await press("document.getElementById('theme-btn')");
+    await open();
+    const history = await js('boardlab.state().history.length');
+    await choose('mask', 'Blue');
+    await choose('finish', 'HASL lead-free');
+    seen = await drawing();
+    assert.ok(seen.texts.includes('Blue') && seen.texts.includes('HASL lead-free') && !seen.texts.includes('ENIG*'));
+    const svg = await save('zigbee-dongle-fab-drawing.svg');
+    assert.equal(svg, await js(`decodeURIComponent(${id('preview')}.src.replace(/^[^,]*,/, ''))`));
+    const reply = await run('fab_drawing', { solder_mask: 'Blue', surface_finish: 'HASL lead-free' });
+    assert.equal(reply.svg, svg);
+    assert.deepEqual([reply.width_mm, reply.height_mm, reply.drill_table.map(g => [g.symbol, g.diameter_mm, g.count])], [52, 24, [['A', 0.4, 2], ['B', 0.95, 4]]]);
+    assert.equal(await js('boardlab.state().history.length'), history);
+
+    // 3) Enlarged: zoom keeps the middle, and Esc closes.
+    await press(id('open'));
+    await js(`${id('large')}.decode()`);
+    const pane = () => js(`(() => { const p = ${id('pane')}, i = ${id('large')}; return {
+      page: document.documentElement.scrollWidth <= innerWidth, width: i.clientWidth, view: p.clientWidth, height: p.clientHeight, full: i.clientHeight,
+      x: (p.scrollLeft + p.clientWidth / 2) / i.clientWidth, y: (p.scrollTop + p.clientHeight / 2) / i.clientHeight }; })()`);
+    let zoomed = await pane();
+    assert.ok(zoomed.page && zoomed.width === zoomed.view && zoomed.height > 150 && zoomed.full <= zoomed.height + 1, JSON.stringify(zoomed));
+    await shot('enlarged');
+    await press("document.querySelector('#fab-drawing-zoom [data-zoom=\"4\"]')");
+    zoomed = await pane();
+    assert.ok(zoomed.page && Math.abs(zoomed.width - 4 * zoomed.view) <= 4 && Math.abs(zoomed.x - 0.5) < 0.02, JSON.stringify(zoomed));
+    await shot('zoomed');
+    // An agent changes the board behind the dialog. The view follows, and a long title leaves room for Close.
+    await run('load_board', { demo: 'ecc83' });
+    assert.equal(await js(`${id('large')}.src === ${id('preview')}.src`), true);
+    assert.equal(await js("document.getElementById('modal-title').textContent"), 'Fab drawing · ecc83');
+    await js("document.getElementById('modal-title').textContent = 'Fab drawing · ' + 'MainBoard_Industrial_Controller_RevC_'.repeat(6)");
+    assert.ok(await js(`(() => {
+      const box = id => document.getElementById(id).getBoundingClientRect();
+      return box('modal-close').right <= box('modal-dialog').right - 8 && box('fab-drawing-pane').height > 120;
+    })()`), 'a long title must not push Close or the drawing away');
+    await cdp.press(sessionId, 'Escape', 'Escape', 27);
+    assert.equal(await js("document.getElementById('modal-backdrop').hidden"), true);
+    await run('load_project');
+    await run('compile_to_pcb');
+
+    // 4) A schematic change blocks the drawing until the PCB is compiled again.
+    await run('set_requirement', { key: 'usb_connector', value: 'USB-A' });
+    await open();
+    assert.equal(await js(`${id('sheet')}.hidden && ${download}.disabled`), true);
+    assert.match(await js(`${id('hint')}.innerText`), /Recompile/);
+    await run('undo');
+
+    // 5) KiCad demos. A new board starts from its own mask and finish.
+    for (const [demo, holes, words, finish] of [
+      ['ecc83', 33, ['52.07 mm', '46.355 mm', '1.51 mm'], 'ENIG (default)'],
+      ['sonde_xilinx', 74, ['80.40 mm', '43.18 mm', 'Immersion tin'], 'Immersion tin (board file)'],
+      ['pic_programmer', 245, ['160.02 mm', '99.06 mm', 'SERIAL PIC PROGRAMMER'], 'ENIG (default)'],
+    ]) {
+      await run('load_board', { demo });
+      await open();
+      seen = await drawing();
+      assert.deepEqual([seen.errors, seen.holes], [0, holes], demo);
+      for (const word of words) assert.ok(seen.texts.includes(word), `${demo}: ${word}`);
+      assert.deepEqual(await js(`[${id('mask')}.value, ${id('finish')}.value, ${id('finish')}.selectedOptions[0].text]`), ['', '', finish]);
+      await noOverflow();
+      await shot(demo);
+      if (demo !== 'sonde_xilinx') assert.match(await save(`${demo}-fab-drawing.svg`), /^<svg /);
+    }
+    assert.match(await js(`${id('warnings')}.innerText`), /leaves out the 7 unplated round holes/);
+    await run('load_board', { demo: 'sonde_xilinx-dsn' });
+    await open();
+    assert.match(await js(`${id('warnings')}.innerText`), /DSN lacks reliable hole sizes/);
+    await run('load_project');
+    console.log(`  ${device} Fab drawing: Zigbee, ECC83, Sonde Xilinx, PIC Programmer, choices, zoom, SVG download and MCP passed`);
+  } finally {
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'default' });
+  }
 }
 
 /** Exercise Drills table & hole map: grouping, 2D/Fab/3D highlight, Esc/Clear, Drill CSV download, and NPTH on PIC Programmer. */
@@ -4523,11 +4685,11 @@ async function main() {
       console.log('3D checks passed without console or page errors');
       return;
     }
-    if (/^--(assemble|trace-current|impedance|pinout|dfm)(-live|-mirror)?$/.test(site)) {
+    if (/^--(assemble|trace-current|impedance|pinout|dfm|fab-drawing)(-live|-mirror)?$/.test(site)) {
       const shared = site.endsWith('-mirror');
       const url = site.endsWith('-live') ? 'https://boardlab.vibedit.app/' :
         shared ? 'https://h0bb3.github.io/boardlab/' : baseUrl + '/';
-      const check = site.startsWith('--dfm') ? checkDfm : site.startsWith('--pinout') ? checkPinout : site.startsWith('--assemble') ? checkAssemble : site.startsWith('--impedance') ? checkImpedance : checkTraceCurrent;
+      const check = site.startsWith('--fab-drawing') ? checkFabDrawing : site.startsWith('--dfm') ? checkDfm : site.startsWith('--pinout') ? checkPinout : site.startsWith('--assemble') ? checkAssemble : site.startsWith('--impedance') ? checkImpedance : checkTraceCurrent;
       console.log('Running', check.name, 'on', url);
       for (const mobile of [false, true]) {
         await cdp.send('Emulation.setDeviceMetricsOverride', {
@@ -4854,6 +5016,7 @@ async function main() {
     await checkPinout(cdp, sessionId, shotDir, false, { profileDir });
     await checkDrills(cdp, sessionId, shotDir, false, profileDir);
     await checkDfm(cdp, sessionId, shotDir, false);
+    await checkFabDrawing(cdp, sessionId, shotDir, false, { profileDir });
     await checkProjectFile(cdp, shotDir, false, profileDir);
     await checkDragDrop(cdp, sessionId, shotDir, false);
 
@@ -4969,6 +5132,7 @@ async function main() {
     await checkPinout(cdp, mobSession, shotDir, true, { profileDir });
     await checkDrills(cdp, mobSession, shotDir, true, profileDir);
     await checkDfm(cdp, mobSession, shotDir, true);
+    await checkFabDrawing(cdp, mobSession, shotDir, true, { profileDir });
     await checkProjectFile(cdp, shotDir, true, profileDir);
     await checkReroute(cdp, mobSession, shotDir, true);
     await checkManualRouting(cdp, mobSession, shotDir, true);

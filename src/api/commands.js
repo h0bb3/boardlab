@@ -22,6 +22,7 @@ import { openedLabel, openProjectFile, projectFile } from '../doc/project-file.j
 import { dfmForBoard } from '../doc/dfm.js';
 import { buildDrillsResponse, exportDrills } from '../doc/drills.js';
 import { exportStl } from '../doc/stl.js';
+import { exportFabDrawing, fabDrawingForBoard } from '../view/fab-drawing.js';
 import { requirementLabel } from '../doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../eda/erc.js';
 import { estimateProjectCost, searchParts } from '../eda/library.js';
@@ -727,6 +728,15 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       return dfmForBoard(a, store.current(), store.state.proposal, store.currentProject()?.stale?.pcb);
     }
 
+    if (name === 'fab_drawing') {
+      requireKnownArgs(name, a);
+      const project = store.currentProject();
+      requireCurrentPcb(project);
+      return fabDrawingForBoard(a, store.current(), store.state.proposal, {
+        revision: store.currentRev()?.revision, title: project?.meta.name,
+      }, INLINE_LIMIT_BYTES);
+    }
+
     if (name === 'explain_issue') {
       const proj = store.currentProject();
       const entry = store.active('active');
@@ -911,8 +921,8 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
     }
 
     if (name === 'export_files') {
-      if (!['project', 'board', 'fab', 'manifest', 'drills', 'stl'].includes(a.kind)) {
-        throw new Error('export_files kind must be "project", "board", "fab", "manifest", "drills", or "stl".');
+      if (!['project', 'board', 'fab', 'manifest', 'drills', 'fab_drawing', 'stl'].includes(a.kind)) {
+        throw new Error('export_files kind must be "project", "board", "fab", "manifest", "drills", "fab_drawing", or "stl".');
       }
       const target = a.target ?? 'current';
       if (target !== 'current' && target !== 'proposal') {
@@ -979,6 +989,26 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
           return buildDrillsResponse(exported, { ...meta, downloaded: true }, { inlineText: false, limitBytes: INLINE_LIMIT_BYTES });
         }
         return buildDrillsResponse(exported, meta, { inlineText: true, limitBytes: INLINE_LIMIT_BYTES });
+      }
+      if (a.kind === 'fab_drawing') {
+        const { filename, text, info } = exportFabDrawing(entry, {
+          solder_mask: a.solder_mask, surface_finish: a.surface_finish,
+          revision: store.currentRev().revision, title: store.currentProject()?.meta.name, proposal: target === 'proposal',
+        });
+        const bytes = enc.encode(text);
+        const { sheet, scale, width_mm, height_mm, total_holes, warnings } = info;
+        const saved = {
+          kind: 'fab_drawing', target, open_connections, filename, bytes: bytes.length, sha256: await sha256Hex(bytes),
+          sheet, scale, width_mm, height_mm, total_holes, warnings,
+        };
+        if (a.download === true) {
+          triggerDownload(filename, bytes, 'image/svg+xml');
+          return { ...saved, downloaded: true };
+        }
+        if (bytes.length > INLINE_LIMIT_BYTES) {
+          throw new Error(`The inline export limit is 64 KiB (${filename} is ${bytes.length} bytes). Pass download: true.`);
+        }
+        return { ...saved, text };
       }
       if (a.kind === 'stl') {
         const { filename, data, info } = exportStl(entry, store.currentProject()?.schematic.symbols, {

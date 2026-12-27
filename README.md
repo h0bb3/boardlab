@@ -172,6 +172,15 @@ and RS-274X Gerber + Excellon drill export.
   Check pickup centres and orientations against the assembly preview,
   especially for asymmetric parts. Recompile after schematic edits.
   For a DSN, open the original KiCad board to export placements.
+- **Fab drawing** — **Export → Fab drawing** shows a dimensioned drawing of the
+  approved board for the manufacturer or your documentation: outline with outer
+  size and datum in mm, every hole marked by letter, drill table, layer stackup,
+  notes and title block. Select it to enlarge. **Download Fab drawing SVG** saves
+  a vector file that prints to scale at 100% on the sheet size it states.
+  Thickness, stackup, solder mask and finish come from the KiCad file when it has
+  them. Values marked * are BoardLab defaults, so confirm them before ordering.
+  The drawing also says what the generated Gerber and Excellon files leave out,
+  such as unplated holes, slots and cutouts. Agents use `fab_drawing`.
 - **3D model for an enclosure** — Choose **Export → Download 3D STL** for the
   approved board in millimetres, ready for a slicer or CAD. The model rests on
   Z = 0 and is centred on the board in X and Y. Clear **Include components**
@@ -216,13 +225,13 @@ and RS-274X Gerber + Excellon drill export.
   - Standalone local server (`bridge/server.js`): adds headless native MCP
     (`POST /BoardLab/mcp`), read-only `GET /BoardLab/api/parts`, and
     UI-consented multi-threaded routing (`POST /BoardLab/api/route`).
-  - 36 canonical MCP tools: `project_status`, `load_project`,
+  - 37 canonical MCP tools: `project_status`, `load_project`,
     `set_requirement`, `add_block`, `search_parts`, `bind_part`, `add_symbol`,
     `connect_pins`, `set_no_connect`, `check_schematic`, `compile_to_pcb`,
     `estimate_cost`, `get_board_state`, `inspect_pinout`, `get_selection`, `load_board`,
     `route_board`, `reroute_selection`, `get_copper`, `calculate_trace_current`, `trace_impedance`, `add_track`, `add_via`,
     `move_copper`, `remove_copper`, `inspect_diff`, `apply_proposal`, `discard_proposal`,
-    `run_drc`, `check_dfm`, `explain_issue`, `set_view`, `preview_board`, `export_files`,
+    `run_drc`, `check_dfm`, `fab_drawing`, `explain_issue`, `set_view`, `preview_board`, `export_files`,
     `undo`, `redo`, plus `boardlab_status`.
 
 ## Run Locally

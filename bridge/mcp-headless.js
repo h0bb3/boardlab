@@ -25,6 +25,7 @@ import { openedLabel, openProjectFile, projectFile } from '../src/doc/project-fi
 import { dfmForBoard } from '../src/doc/dfm.js';
 import { buildDrillsResponse, exportDrills } from '../src/doc/drills.js';
 import { exportStl } from '../src/doc/stl.js';
+import { exportFabDrawing, fabDrawingForBoard } from '../src/view/fab-drawing.js';
 import { appendRevision, requirementLabel, routingLabel } from '../src/doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../src/eda/erc.js';
 import { estimateProjectCost, searchParts } from '../src/eda/library.js';
@@ -665,6 +666,14 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         requireKnownArgs(name, a);
         return okJson(dfmForBoard(a, current(), proposal, currentProject()?.stale?.pcb));
       }
+      if (name === 'fab_drawing') {
+        requireKnownArgs(name, a);
+        const project = currentProject();
+        requireCurrentPcb(project);
+        return okJson(fabDrawingForBoard(a, current(), proposal, {
+          revision: currentRev()?.revision, title: project?.meta.name,
+        }, INLINE_LIMIT_BYTES));
+      }
       if (name === 'explain_issue') {
         const proj = currentProject();
         const curBoard = current() || proposal;
@@ -850,8 +859,8 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         };
       }
       if (name === 'export_files') {
-        if (!['project', 'board', 'fab', 'manifest', 'drills', 'stl'].includes(a.kind)) {
-          return errText('export_files kind must be "project", "board", "fab", "manifest", "drills", or "stl".');
+        if (!['project', 'board', 'fab', 'manifest', 'drills', 'fab_drawing', 'stl'].includes(a.kind)) {
+          return errText('export_files kind must be "project", "board", "fab", "manifest", "drills", "fab_drawing", or "stl".');
         }
         const target = a.target ?? 'current';
         if (target !== 'current' && target !== 'proposal') {
@@ -946,6 +955,27 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           } catch (err) {
             return errText(err.message);
           }
+        }
+        if (kind === 'fab_drawing') {
+          const { filename, text, info } = exportFabDrawing(entry, {
+            solder_mask: a.solder_mask, surface_finish: a.surface_finish,
+            revision: currentRev().revision, title: currentProject()?.meta.name, proposal: target === 'proposal',
+          });
+          const bytes = Buffer.from(text, 'utf8');
+          const { sheet, scale, width_mm, height_mm, total_holes, warnings } = info;
+          const saved = {
+            kind, target, open_connections, filename, bytes: bytes.length,
+            sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+            sheet, scale, width_mm, height_mm, total_holes, warnings,
+          };
+          if (a.download) {
+            const { fileId } = downloads.put(filename, bytes, 'image/svg+xml');
+            return okJson({ ...saved, downloaded: true, fileId, header: 'X-BoardLab-File' });
+          }
+          if (bytes.length > INLINE_LIMIT_BYTES) {
+            return errText(`The inline export limit is 64 KiB (${filename} is ${bytes.length} bytes). Call export_files with download: true.`);
+          }
+          return okJson({ ...saved, text });
         }
         if (kind === 'stl') {
           const { filename, data, info } = exportStl(entry, currentProject()?.schematic.symbols, {

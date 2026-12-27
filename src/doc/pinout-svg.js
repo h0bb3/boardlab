@@ -4,7 +4,7 @@ import { displayPcbText } from './explain.js';
 
 const colours = { Power: '#b8452c', Ground: '#335db2', Signal: '#0b7569', NC: '#627379' };
 
-function xml(value) {
+export function xml(value) {
   return displayPcbText(value).toWellFormed().replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '')
     .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 }

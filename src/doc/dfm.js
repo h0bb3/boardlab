@@ -688,14 +688,38 @@ function openDoubt(items, inspect, open) {
   return open.some(n => curved.has(n.name)) ? 'BoardLab’s router does not follow every curved or unmasked track.' : '';
 }
 
-/** Everything the profiles need, measured once. It does not depend on the manufacturer. */
-export function measureDfm({ inspect, boardBytes }) {
+// A contour that crosses itself, like a bow tie, encloses no single board.
+function crossesItself(ring) {
+  const edges = ring.map((b, i) => [ring.at(i - 1), b]).sort((p, q) => Math.min(p[0][0], p[1][0]) - Math.min(q[0][0], q[1][0]));
+  // The distance of p from the line through a and b, signed by side.
+  const off = ([a, b], p) => ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / (Math.hypot(b[0] - a[0], b[1] - a[1]) || 1);
+  const apart = (e, f) => { const [s, t] = f.map(p => off(e, p)); return (s > 1e-3 && t < -1e-3) || (s < -1e-3 && t > 1e-3); };
+  return edges.some((e, i) => {
+    const end = Math.max(e[0][0], e[1][0]);
+    for (let j = i + 1; j < edges.length && Math.min(edges[j][0][0], edges[j][1][0]) <= end; j++) {
+      if (apart(e, edges[j]) && apart(edges[j], e)) return true;
+    }
+    return false;
+  });
+}
+
+/** The copper, holes and Edge.Cuts of a board, the outermost loop and its box, and what could not be read. */
+export function readBoard({ inspect, boardBytes }) {
   const names = (inspect.layers ?? []).map(l => l?.name);
   const text = boardBytes ? new TextDecoder().decode(boardBytes) : '';
-  const dsn = inspect.format === 'dsn';
-  const read = dsn ? readInspection(inspect, text, names) : readKicadBoard(text, names);
-  const { items, missing } = read;
+  const read = inspect.format === 'dsn' ? readInspection(inspect, text, names) : readKicadBoard(text, names);
+  const { missing } = read;
   if (!names.length || names.some(n => !n) || new Set(names).size !== names.length) missing.layers = LAYER_TABLE;
+  const area = ring => Math.abs(ring.reduce((sum, [x, y], i) => sum + x * ring.at(i - 1)[1] - y * ring.at(i - 1)[0], 0));
+  const contour = read.loops.reduce((best, ring) => (!best || area(ring) > area(best) ? ring : best), null);
+  if (contour && (crossesItself(contour) || read.loops.some(loop => loop !== contour && !loop.every(p => insidePolygon(p, contour))))) missing.outline = OUTLINE;
+  return { ...read, contour, outline: contour ? boxOf([{ pts: contour, r: 0 }]) : null };
+}
+
+/** Everything the profiles need, measured once. It does not depend on the manufacturer. */
+export function measureDfm({ inspect, boardBytes }) {
+  const read = readBoard({ inspect, boardBytes });
+  const { items, missing, outline } = read;
   for (const item of items) {
     item.box = boxOf(item.shapes);
     item.mask = item.layers.reduce((m, l) => m | (1 << l), 0);
@@ -711,9 +735,6 @@ export function measureDfm({ inspect, boardBytes }) {
   }
   for (const list of [...Object.values(drills), ...Object.values(rings)]) list.sort((p, q) => p.v - q.v);
   const gaps = clearances(items);
-  const area = ring => Math.abs(ring.reduce((sum, [x, y], i) => sum + x * ring.at(i - 1)[1] - y * ring.at(i - 1)[0], 0));
-  const outline = read.loops.reduce((best, ring) => (!best || area(ring) > area(best) ? ring : best), null);
-  if (outline && read.loops.some(loop => loop !== outline && !loop.every(p => insidePolygon(p, outline)))) missing.outline = OUTLINE;
   const open = (inspect.nets ?? []).filter(n => n.open_connections > 0);
   return {
     inspect,
@@ -724,7 +745,7 @@ export function measureDfm({ inspect, boardBytes }) {
     drills,
     rings,
     edge: outline ? edgeDistances(items, read.edges, read.loops) : null,
-    outline: outline ? boxOf([{ pts: outline, r: 0 }]) : null,
+    outline,
     open,
     doubt: missing.layers || missing.tracks || missing.copper || missing.spacing || openDoubt(items, inspect, open),
   };
