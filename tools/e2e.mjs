@@ -3886,6 +3886,162 @@ async function checkFabDrawing(cdp, sessionId, shotDir, mobile, { profileDir }) 
   }
 }
 
+/** Export → Panelization: fit, presets, layout, warnings, enlarged view, SVG download, MCP and a stale PCB. */
+async function checkPanel(cdp, sessionId, shotDir, mobile, { profileDir }) {
+  const device = mobile ? 'mobile' : 'desktop';
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (name, args) => cdp.run(sessionId, name, args);
+  const id = name => `document.getElementById('panel-${name}')`;
+  const download = "document.getElementById('dl-panel-btn')";
+  const press = async selector => {
+    await js(`${selector}.scrollIntoView({ block: 'center' })`);
+    await (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, selector);
+    await sleep(80);
+  };
+  const open = async () => {
+    await js(`document.querySelector('[data-tab="export"]').click(); ${id('card')}.scrollIntoView({ block: 'start' })`);
+    await sleep(60);
+  };
+  const type = (name, value) => js(`(() => { const s = ${id(name)}; s.value = '${value}'; s.dispatchEvent(new Event('input', { bubbles: true })); s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  const preset = text => `[...${id('presets')}.children].find(b => b.textContent === '${text}')`;
+  const separation = value => `document.querySelector('#panel-separation [data-separation="${value}"]')`;
+  const figures = () => js(`['boards', 'size', 'use'].map(k => document.getElementById('panel-' + k).textContent)`);
+  const warnings = () => js(`${id('warnings')}.hidden ? '' : ${id('warnings')}.innerText`);
+  const pressed = () => js(`[...document.querySelectorAll('#panel-card [aria-pressed="true"]')].map(b => b.textContent)`);
+  // The plan is an image, so read its source.
+  const plan = async () => {
+    await js(`${id('preview')}.decode()`);
+    return js(`(() => {
+      const img = ${id('preview')};
+      const doc = new DOMParser().parseFromString(decodeURIComponent(img.src.slice(img.src.indexOf(',') + 1)), 'image/svg+xml');
+      return { root: doc.documentElement.nodeName, errors: doc.querySelectorAll('parsererror').length, cut: Boolean(doc.getElementById('v-score')),
+        texts: [...doc.querySelectorAll('text')].map(t => t.textContent), alt: img.alt, width: img.naturalWidth, ratio: img.clientWidth / img.clientHeight };
+    })()`);
+  };
+  const noOverflow = async () => assert.deepEqual(await js(`[...document.querySelectorAll('html, #tab-export, #panel-card, #panel-card *')]
+    .filter(el => el.checkVisibility() && !['SELECT', 'INPUT'].includes(el.tagName) && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline')
+    .map(el => el.id || el.className || el.tagName)`), [], `${device} Panelization overflow`);
+  const shot = name => cdp.shot(sessionId, shotDir, `${device}-panel-${name}.png`);
+  const downloadPath = path.join(profileDir, `panel-${device}`);
+  fs.mkdirSync(downloadPath, { recursive: true });
+  await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+
+  try {
+    // 1) Folded below the Fab drawing, and disabled before a PCB exists.
+    await run('load_project');
+    await open();
+    assert.deepEqual(await js(`[${id('card')}.open, ${id('card')}.previousElementSibling.id]`), [false, 'fab-drawing-card']);
+    await press("document.querySelector('#panel-card > summary')");
+    assert.deepEqual(await js(`[${id('card')}.open, ${id('form')}.disabled, ${download}.disabled, ${id('sheet')}.hidden]`), [true, true, true, true]);
+    assert.match(await js(`${id('hint')}.innerText`), /Compile or open a PCB/);
+    await shot('empty');
+
+    // 2) The dongle in the 100 × 100 mm panel.
+    await run('compile_to_pcb');
+    await open();
+    assert.deepEqual(await figures(), ['4 (1 × 4)', '52 × 96', '100%']);
+    assert.deepEqual(await pressed(), ['Fit 100×100', 'V-score']);
+    assert.match(await warnings(), /at least 70 × 70 mm/);
+    let seen = await plan();
+    assert.deepEqual([seen.root, seen.errors, seen.cut], ['svg', 0, true]);
+    assert.ok(seen.width > 1000 && Math.abs(seen.ratio - 297 / 210) < 0.02, JSON.stringify(seen));
+    for (const word of ['Zigbee 3.0 USB Dongle', '52.00 mm', '96.00 mm', '24.00', 'V-score, no gap']) assert.ok(seen.texts.includes(word), word);
+    await noOverflow();
+    await shot('zigbee');
+    const history = await js('boardlab.state().history.length');
+
+    // 3) Presets and choices.
+    await press(preset('2×3'));
+    assert.deepEqual(await figures(), ['6 (2 × 3)', '104 × 72', '100%']);
+    assert.match(await warnings(), /over 100 × 100 mm/);
+    assert.match(await warnings(), /J1 extends/);
+    await press(separation('mouse-bites'));
+    await js(`(() => { const s = ${id('rails')}; s.value = 'sides'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    assert.deepEqual(await figures(), ['6 (2 × 3)', '120 × 76', '82.1%']);
+    assert.deepEqual(await pressed(), ['2×3', 'Mouse-bites']);
+    assert.doesNotMatch(await warnings(), /J1/);
+    seen = await plan();
+    assert.ok(!seen.cut && seen.texts.some(t => t.startsWith('Tab with mouse-bites')));
+    await shot('mouse-bites');
+    await press("document.getElementById('theme-btn')");
+    await open();
+    await shot('dark');
+    await press("document.getElementById('theme-btn')");
+    await open();
+    await press(id('rotate'));
+    assert.deepEqual(await figures(), ['6 (2 × 3)', '64 × 160', '73.1%']);
+    await type('cols', '');
+    assert.deepEqual(await js(`[${id('sheet')}.hidden, ${download}.disabled, ${id('error')}.innerText]`), [true, true, 'Enter whole numbers from 1 to 50 for Cols and Rows.']);
+    await type('cols', '3');
+    await type('rows', '1');
+    assert.deepEqual((await figures())[0], '3 (3 × 1)');
+    assert.equal(await js(`${id('error')}.hidden`), true);
+    await press(preset('Fit 100×100'));
+    assert.deepEqual(await figures(), ['3 (3 × 1)', '90 × 52', '80%']);
+
+    // 4) The file is the plan on screen, and an agent gets the same.
+    const file = path.join(downloadPath, 'zigbee-dongle-panel-3x1.svg');
+    fs.rmSync(file, { force: true });
+    await press(download);
+    for (let i = 0; i < 100 && !fs.existsSync(file); i++) await sleep(100);
+    await sleep(100);
+    const svg = fs.readFileSync(file, 'utf8');
+    assert.equal(svg, await js(`decodeURIComponent(${id('preview')}.src.replace(/^[^,]*,/, ''))`));
+    const reply = await run('plan_panel', { fit_mm: 100, separation: 'mouse-bites', rail_mm: 5 });
+    assert.equal(reply.svg, svg);
+    assert.deepEqual([reply.boards, reply.width_mm, reply.height_mm, reply.tooling_holes_mm.length], [3, 90, 52, 4]);
+    assert.equal(await js('boardlab.state().history.length'), history);
+
+    // 5) Enlarged. The view follows a board an agent opens, and the choices start over with it.
+    await press(id('open'));
+    await js(`${id('large')}.decode()`);
+    await shot('enlarged');
+    await press("document.querySelector('#panel-zoom [data-zoom=\"4\"]')");
+    assert.ok(await js(`Math.abs(${id('large')}.clientWidth - 4 * ${id('pane')}.clientWidth) <= 4 && document.documentElement.scrollWidth <= innerWidth`));
+    await run('load_board', { demo: 'ecc83' });
+    assert.equal(await js(`${id('large')}.src === ${id('preview')}.src && document.getElementById('modal-title').textContent`), 'Panel plan · ecc83');
+    await cdp.press(sessionId, 'Escape', 'Escape', 27);
+    assert.equal(await js("document.getElementById('modal-backdrop').hidden"), true);
+
+    // 6) KiCad demos, one of them too large, and a DSN.
+    for (const [demo, wanted, words] of [
+      ['ecc83', ['2 (1 × 2)', '52.07 × 92.71', '100%'], /70 × 70 mm/],
+      ['sonde_xilinx', ['2 (1 × 2)', '80.4 × 86.36', '100%'], /^(|The board has text or drawings on copper.*)$/],
+      ['pic_programmer', ['1 (1 × 1)', '160.02 × 99.06', '100%'], /Not even one board fits/],
+      ['sonde_xilinx-dsn', ['2 (1 × 2)', '80.4 × 86.36', '100%'], /^$/],
+    ]) {
+      await run('load_board', { demo });
+      await open();
+      assert.deepEqual(await figures(), wanted, demo);
+      assert.match(await warnings(), words, demo);
+      assert.deepEqual(await pressed(), ['Fit 100×100', 'V-score']);
+      await noOverflow();
+      await shot(demo);
+    }
+
+    // 7) A schematic change blocks the plan until the PCB is compiled again.
+    await run('load_project');
+    await run('compile_to_pcb');
+    await run('set_requirement', { key: 'usb_connector', value: 'USB-A' });
+    await open();
+    assert.deepEqual(await js(`[${id('form')}.disabled, ${id('sheet')}.hidden, ${download}.disabled]`), [true, true, true]);
+    assert.match(await js(`${id('hint')}.innerText`), /Recompile/);
+    if (mobile) {
+      await run('undo');
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 2, mobile: true }, sessionId);
+      await open();
+      await noOverflow();
+      await shot('landscape');
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, sessionId);
+    }
+    await js(`${id('card')}.open = false`);
+    await run('load_project');
+    console.log(`  ${device} Panelization: Zigbee, ECC83, Sonde Xilinx, PIC Programmer, fit, presets, zoom, SVG download and MCP passed`);
+  } finally {
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'default' });
+  }
+}
+
 /** Exercise Drills table & hole map: grouping, 2D/Fab/3D highlight, Esc/Clear, Drill CSV download, and NPTH on PIC Programmer. */
 async function checkDrills(cdp, sessionId, shotDir, mobile, profileDir) {
   const device = mobile ? 'mobile' : 'desktop';
@@ -4231,6 +4387,8 @@ async function checkRevisionHistory(cdp, sessionId, shotDir, mobile) {
   assert.equal(await js("document.getElementById('revision-history').open"), false);
   if (!mobile) {
     await js(`document.querySelector('[data-tab="export"]').focus()`);
+    await cdp.press(sessionId, 'Tab', 'Tab', 9);
+    assert.equal(await js("document.activeElement.matches('#panel-card > summary')"), true);
     await cdp.press(sessionId, 'Tab', 'Tab', 9);
     assert.equal(await js('document.activeElement.id'), 'dl-view-png-btn');
     await cdp.press(sessionId, 'Tab', 'Tab', 9);
@@ -4931,11 +5089,11 @@ async function main() {
       console.log('3D checks passed without console or page errors');
       return;
     }
-    if (/^--(assemble|trace-current|impedance|length-match|pinout|dfm|fab-drawing)(-live|-mirror)?$/.test(site)) {
+    if (/^--(assemble|trace-current|impedance|length-match|pinout|dfm|fab-drawing|panel)(-live|-mirror)?$/.test(site)) {
       const shared = site.endsWith('-mirror');
       const url = site.endsWith('-live') ? 'https://boardlab.vibedit.app/' :
         shared ? 'https://h0bb3.github.io/boardlab/' : baseUrl + '/';
-      const check = site.startsWith('--fab-drawing') ? checkFabDrawing : site.startsWith('--dfm') ? checkDfm : site.startsWith('--pinout') ? checkPinout : site.startsWith('--assemble') ? checkAssemble : site.startsWith('--length-match') ? checkLengthMatch : site.startsWith('--impedance') ? checkImpedance : checkTraceCurrent;
+      const check = site.startsWith('--panel') ? checkPanel : site.startsWith('--fab-drawing') ? checkFabDrawing : site.startsWith('--dfm') ? checkDfm : site.startsWith('--pinout') ? checkPinout : site.startsWith('--assemble') ? checkAssemble : site.startsWith('--length-match') ? checkLengthMatch : site.startsWith('--impedance') ? checkImpedance : checkTraceCurrent;
       console.log('Running', check.name, 'on', url);
       for (const mobile of [false, true]) {
         await cdp.send('Emulation.setDeviceMetricsOverride', {
@@ -5264,6 +5422,7 @@ async function main() {
     await checkDrills(cdp, sessionId, shotDir, false, profileDir);
     await checkDfm(cdp, sessionId, shotDir, false);
     await checkFabDrawing(cdp, sessionId, shotDir, false, { profileDir });
+    await checkPanel(cdp, sessionId, shotDir, false, { profileDir });
     await checkProjectFile(cdp, shotDir, false, profileDir);
     await checkDragDrop(cdp, sessionId, shotDir, false);
 
@@ -5381,6 +5540,7 @@ async function main() {
     await checkDrills(cdp, mobSession, shotDir, true, profileDir);
     await checkDfm(cdp, mobSession, shotDir, true);
     await checkFabDrawing(cdp, mobSession, shotDir, true, { profileDir });
+    await checkPanel(cdp, mobSession, shotDir, true, { profileDir });
     await checkProjectFile(cdp, shotDir, true, profileDir);
     await checkReroute(cdp, mobSession, shotDir, true);
     await checkManualRouting(cdp, mobSession, shotDir, true);

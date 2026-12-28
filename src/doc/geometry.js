@@ -72,7 +72,16 @@ export function arcPoints([ox, oy], [mx, my], [ex, ey], error) {
   const steps = Math.max(8, Math.ceil(Math.abs(sweep) * 16), chords(r, Math.abs(sweep), error));
   const slack = r * (1 - Math.cos(sweep / steps / 2));
   const pts = Array.from({ length: steps + 1 }, (_, i) => [ox + x + r * Math.cos(start + (sweep * i) / steps), oy + y + r * Math.sin(start + (sweep * i) / steps)]);
-  return Object.assign(pts, { slack });
+  return Object.assign(pts, { slack, circle: { at: [ox + x, oy + y], r, start, sweep } });
+}
+
+/** The points where an arc reaches farthest: its ends, and where it crosses its circle's axes. */
+export function arcExtremes(a, mid, b) {
+  const { circle } = arcPoints(a, mid, b);
+  if (!circle) return [a, mid, b];
+  const { at: [x, y], r, start, sweep } = circle, turn = 2 * Math.PI;
+  const past = angle => { const d = (((angle - start) * Math.sign(sweep)) % turn + turn) % turn; return d < Math.abs(sweep); };
+  return [a, b, ...[[1, 0], [0, 1], [-1, 0], [0, -1]].filter(([u, v]) => past(Math.atan2(v, u))).map(([u, v]) => [x + u * r, y + v * r])];
 }
 
 /** A track's centre line. A curved track has a point in the middle of its arc, mid, and on the board

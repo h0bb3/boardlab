@@ -25,6 +25,7 @@ import { markedCopper, requireSeenProposal, rerouteCopper } from '../src/doc/rer
 import { openedLabel, openProjectFile, projectFile } from '../src/doc/project-file.js';
 import { dfmForBoard } from '../src/doc/dfm.js';
 import { buildDrillsResponse, exportDrills } from '../src/doc/drills.js';
+import { panelForBoard } from '../src/doc/panel.js';
 import { exportStl } from '../src/doc/stl.js';
 import { exportFabDrawing, fabDrawingForBoard } from '../src/view/fab-drawing.js';
 import { appendRevision, requirementLabel, routingLabel } from '../src/doc/revisions.js';
@@ -676,6 +677,14 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         const project = currentProject();
         requireCurrentPcb(project);
         return okJson(fabDrawingForBoard(a, current(), proposal, {
+          revision: currentRev()?.revision, title: project?.meta.name,
+        }, INLINE_LIMIT_BYTES));
+      }
+      if (name === 'plan_panel') {
+        requireKnownArgs(name, a);
+        const project = currentProject();
+        requireCurrentPcb(project);
+        return okJson(panelForBoard(a, current(), project?.schematic.symbols, {
           revision: currentRev()?.revision, title: project?.meta.name,
         }, INLINE_LIMIT_BYTES));
       }

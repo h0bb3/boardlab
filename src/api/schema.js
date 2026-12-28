@@ -3,6 +3,7 @@
 // Shared identically by the browser tab (src/api/commands.js) and the headless MCP server (bridge/mcp-headless.js).
 
 import { DFM_PROFILES } from '../doc/dfm.js';
+import { MAX_GRID, PANEL_RULES, RAILS, SEPARATIONS } from '../doc/panel.js';
 import { SOLDER_MASKS, SURFACE_FINISHES } from '../view/fab-drawing.js';
 
 export const DEMO_BOARDS = Object.freeze([
@@ -68,7 +69,7 @@ export const INSTRUCTIONS =
   'Use load_project to start a guided project (e.g. "zigbee_dongle"), set_requirement to confirm or change requirements (such as swapping USB-C <-> USB-A, which propagates impacts across blocks, parts, schematic, PCB staleness, and BOM cost), and add_block to edit the block diagram. ' +
   'Use search_parts (read-only LCSC/JLCPCB catalog — never places orders) and bind_part to bind real part numbers, footprints, stock snapshots, and price breaks, and estimate_cost to compute BOM + bare PCB estimates. ' +
   'Edit the schematic with add_symbol, connect_pins, and set_no_connect, then run check_schematic (ERC) to verify zero output conflicts (TX<->TX), undriven inputs (RX<->RX), missing power, voltage mismatches, or symbol-to-footprint pin-map errors. ' +
-  'Once ERC passes, call compile_to_pcb to generate a real KiCad 9 .kicad_pcb + .kicad_pro (including RF antenna keepout zones), then route_board, inspect_diff, run_drc, apply_proposal, check_dfm (manufacturer limits), fab_drawing (dimensioned drawing for the manufacturer), and export_files. ' +
+  'Once ERC passes, call compile_to_pcb to generate a real KiCad 9 .kicad_pcb + .kicad_pro (including RF antenna keepout zones), then route_board, inspect_diff, run_drc, apply_proposal, check_dfm (manufacturer limits), fab_drawing (dimensioned drawing for the manufacturer), plan_panel (how many copies fit a panel), and export_files. ' +
   'To save the schematic and continue in another session, use export_files with kind "project" and later pass its text to load_project as content. ' +
   'The user can mark tracks, vias, or an area on the PCB. For "reroute this", "make this shorter", or "move this away from the antenna" use reroute_selection, which replaces only the marked copper and leaves the rest of the board as it is. Never answer such a request with route_board. ' +
   'To route by hand, read positions and rules with get_copper, then use add_track, add_via, move_copper and remove_copper. Edits collect in one pending proposal. Apply it before route_board, which starts from the current revision and replaces the proposal. ' +
@@ -92,6 +93,7 @@ export const READS = new Set([
   'run_drc',
   'check_dfm',
   'fab_drawing',
+  'plan_panel',
   'explain_issue',
   'set_view',
   'preview_board',
@@ -518,6 +520,20 @@ export const TOOLS = [
       target: str('Which board state to draw: "current" (default, approved revision) or "proposal".', { enum: ['current', 'proposal'] }),
       solder_mask: str('Solder mask colour. Leave out to use the board file, or Green if it has none.', { enum: [...SOLDER_MASKS] }),
       surface_finish: str('Surface finish. Leave out to use the board file, or ENIG if it has none.', { enum: [...SURFACE_FINISHES] }),
+      include_svg: bool('Include the SVG text (default true). Use false for the figures only.'),
+    }
+  ),
+  tool(
+    'plan_panel',
+    'Plans a production panel with several copies of the approved PCB: panel size in mm, number of boards, utilisation, V-score lines or mouse-bite tabs, optional rails with tooling holes and fiducials, warnings, and a dimensioned SVG. Give cols and rows, or fit_mm for the most boards in a square of that size. With none of them it fits 100 × 100 mm, the usual price step at JLCPCB and PCBWay. A planning sketch only: the board, its Gerber files and the revision history are unchanged, and nothing is ordered. Always pass on warnings, such as an outline that V-score cannot follow or a connector that runs into the next board. The SVG is left out above 64 KiB. If the PCB is stale, recompile first.',
+    {
+      cols: int('Boards side by side. Not together with fit_mm.', { minimum: 1, maximum: MAX_GRID }),
+      rows: int('Boards on top of each other. Not together with fit_mm.', { minimum: 1, maximum: MAX_GRID }),
+      fit_mm: num('Side of the square panel to fill with as many boards as possible, rails included, e.g. 100.', { minimum: 10, maximum: 1200 }),
+      rotate: bool('Turn every board 90° counterclockwise. Default false. Left out with fit_mm, the rotation with the most boards is used.'),
+      separation: str('"v-score" (default, no gap, straight cuts across the whole panel) or "mouse-bites" (2 mm gap, tabs with holes).', { enum: [...SEPARATIONS] }),
+      rail_mm: num(`Rail width: 0 for no rails (default), or ${PANEL_RULES.rail_min} to ${PANEL_RULES.rail_max}. 5 is usual for assembly and needed for tooling holes and fiducials.`, { minimum: 0, maximum: PANEL_RULES.rail_max }),
+      rails: str('Where the rails go when rail_mm is above 0: "sides" (default, left and right) or "frame" (all round).', { enum: [...RAILS] }),
       include_svg: bool('Include the SVG text (default true). Use false for the figures only.'),
     }
   ),

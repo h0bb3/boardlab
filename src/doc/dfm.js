@@ -4,7 +4,7 @@
 import { viaDrills } from './drills.js';
 import { displayPcbText } from './explain.js';
 import { gap, insidePolygon, padShape, pointToSegment, trackShape, boxShape } from './geometry.js';
-import { drawing, DRAWN, isEdge, place, shapeEdges } from './hidden.js';
+import { drawing, DRAWN, extremes, isEdge, place, shapeEdges } from './hidden.js';
 import { child, children, parse, topLevelForms } from './kicad.js';
 import { edgeShape, joinLoops } from './stl.js';
 
@@ -123,7 +123,7 @@ const OUTLINE = 'Edge.Cuts does not give one complete board outline with closed 
 const LAYER_TABLE = 'The copper layer list is missing or incomplete.';
 const CONNECTIONS = 'The connection counts are missing or inconsistent.';
 
-function boxOf(shapes) {
+export function boxOf(shapes) {
   const box = [Infinity, Infinity, -Infinity, -Infinity];
   for (const { pts, r } of shapes) {
     for (const [x, y] of pts) {
@@ -229,15 +229,18 @@ function padLayers(pad, names, stack) {
 
 function readKicadBoard(text, names) {
   const nets = new Map([['0', '']]);
-  const items = [], edges = [], forms = [];
+  const items = [], edges = [], forms = [], reaches = [];
   let viaSizes = null, viaCount = 0;
   const missing = {};
   let unread = 0;
   const addEdge = (node, origin, turn) => {
     try {
       const shape = place(edgeShape(node, CURVE), origin, turn);
-      if (validShape(shape) && shape.pts.length > 1) edges.push(...shapeEdges(shape));
-      else unread++;
+      if (validShape(shape) && shape.pts.length > 1) {
+        edges.push(...shapeEdges(shape));
+        // The panel plan needs the true size, not that of a curve's straight pieces.
+        reaches.push(...extremes(node, origin, turn));
+      } else unread++;
     } catch {
       unread++; // A drawing BoardLab cannot measure.
     }
@@ -380,7 +383,7 @@ function readKicadBoard(text, names) {
   if (!/^\s*\(\s*kicad_pcb\b/.test(text) || text.slice(last).trim() !== ')') {
     missing.layers = missing.outline = missing.tracks = missing.drill = 'The KiCad board file is missing or incomplete.';
   }
-  return { items, edges, loops, open: open + unread, missing };
+  return { items, edges, loops, reaches, open: open + unread, missing };
 }
 
 const dsnNumber = v => typeof v === 'string' && v !== '' && Number.isFinite(Number(v));

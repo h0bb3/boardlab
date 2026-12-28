@@ -22,6 +22,7 @@ import { markedCopper, requireSeenProposal, rerouteCopper } from '../doc/reroute
 import { openedLabel, openProjectFile, projectFile } from '../doc/project-file.js';
 import { dfmForBoard } from '../doc/dfm.js';
 import { buildDrillsResponse, exportDrills } from '../doc/drills.js';
+import { panelForBoard } from '../doc/panel.js';
 import { exportStl } from '../doc/stl.js';
 import { exportFabDrawing, fabDrawingForBoard } from '../view/fab-drawing.js';
 import { requirementLabel } from '../doc/revisions.js';
@@ -739,6 +740,15 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       const project = store.currentProject();
       requireCurrentPcb(project);
       return fabDrawingForBoard(a, store.current(), store.state.proposal, {
+        revision: store.currentRev()?.revision, title: project?.meta.name,
+      }, INLINE_LIMIT_BYTES);
+    }
+
+    if (name === 'plan_panel') {
+      requireKnownArgs(name, a);
+      const project = store.currentProject();
+      requireCurrentPcb(project);
+      return panelForBoard(a, store.current(), project?.schematic.symbols, {
         revision: store.currentRev()?.revision, title: project?.meta.name,
       }, INLINE_LIMIT_BYTES);
     }

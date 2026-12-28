@@ -7,6 +7,7 @@ import { insidePolygon, pointToSegment } from '../doc/geometry.js';
 import { child, children, parse, topLevelForms } from '../doc/kicad.js';
 import { xml } from '../doc/pinout-svg.js';
 import { fileSlug } from '../doc/project-file.js';
+import { dimension, INK, LINE, line, mm, n, plural, rect, scaleLabel, SOFT, text, wrap } from '../doc/sheet-svg.js';
 
 export const SOLDER_MASKS = Object.freeze(['Green', 'Black', 'Blue', 'Red', 'White', 'Yellow', 'Purple']);
 export const SURFACE_FINISHES = Object.freeze(['ENIG', 'HASL lead-free', 'HASL (SnPb)', 'OSP', 'Immersion silver', 'Immersion tin']);
@@ -16,14 +17,7 @@ const SHEETS = [['A4', 297, 210], ['A3', 420, 297], ['A2', 594, 420], ['A1', 841
 const SCALES = [20, 10, 5, 4, 3, 2.5, 2, 1.5, 1, 1 / 1.5, 1 / 2, 1 / 2.5, 1 / 3, 1 / 4, 1 / 5, 1 / 10, 1 / 20];
 // Without I, O and Q, which are easily read as digits.
 const LETTERS = 'ABCDEFGHJKLMNPRSTUVWXYZ';
-const INK = '#16282b', SOFT = '#4c6165', LINE = '#8a9b9e';
 const FRAME = 7, COLUMN = 90, ROW = 4.6, CORE = 7, TITLE = 50;
-
-const n = v => String(Number(v.toFixed(3)) + 0);
-// Two decimals unless the third matters. Flattened curves are up to 1 µm too wide.
-const mm = v => (Math.abs(v * 100 - Math.round(v * 100)) < 0.15 ? v.toFixed(2) : v.toFixed(3));
-const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
-const scaleLabel = s => (s >= 1 ? `${n(s)}:1` : `1:${n(1 / s)}`);
 
 export function holeSymbol(index) {
   const letter = LETTERS[index % LETTERS.length];
@@ -164,61 +158,6 @@ export function fabDrawingData(board, options = {}) {
     box, verified, contour, cutouts, edges: read.contour && verified ? [] : read.edges,
     holes, summary, spec, notes, warnings,
   };
-}
-
-const WIDE = /[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7ff\uf900-\ufaff\uff00-\uff60]|\p{Extended_Pictographic}/u;
-// Close to Arial, with some room for the wider fonts of other systems.
-function textWidth(text, size) {
-  let width = 0;
-  for (const c of text) width += WIDE.test(c) ? 1 : /[MW@%mw—…]/.test(c) ? 0.9 : /[A-Z]/.test(c) ? 0.7 : /[ .,:;'’|!()ijlft/·-]/.test(c) ? 0.33 : 0.57;
-  return width * size * 1.06;
-}
-
-const clean = value => String(value ?? '').replaceAll('{slash}', '/').replace(/\s+/g, ' ').trim();
-
-function wrap(value, size, width) {
-  const lines = [''];
-  for (const word of clean(value).split(' ')) {
-    const longer = lines.at(-1) ? `${lines.at(-1)} ${word}` : word;
-    if (!lines.at(-1) || textWidth(longer, size) <= width) lines[lines.length - 1] = longer;
-    else lines.push(word);
-  }
-  return lines;
-}
-
-function text(x, y, value, { size = 2.6, width = 0, anchor = '', bold = false, fill = '', more = '' } = {}) {
-  let shown = clean(value);
-  if (width) {
-    // Smaller letters first, then an ellipsis.
-    size = Math.max(Math.min(size, 2.4), Math.min(size, size * width / textWidth(shown, size) || size));
-    if (textWidth(shown, size) > width) {
-      const chars = [...shown];
-      while (chars.length > 1 && textWidth(`${chars.join('')}…`, size) > width) chars.pop();
-      shown = `${chars.join('')}…`;
-    }
-  }
-  return `<text x="${n(x)}" y="${n(y)}" font-size="${n(size)}"${anchor ? ` text-anchor="${anchor}"` : ''}${bold ? ' font-weight="bold"' : ''}${fill ? ` fill="${fill}"` : ''}${more}>${xml(shown)}</text>`;
-}
-
-const line = (x1, y1, x2, y2, stroke = INK, width = 0.18) => `<path d="M${n(x1)} ${n(y1)}L${n(x2)} ${n(y2)}" stroke="${stroke}" stroke-width="${width}"/>`;
-const rect = (x, y, w, h, attrs) => `<rect x="${n(x)}" y="${n(y)}" width="${n(w)}" height="${n(h)}" ${attrs}/>`;
-
-function arrow(x, y, dx, dy) { // The tip, and where it points.
-  const [bx, by] = [x - dx * 2.6, y - dy * 2.6];
-  return `<path d="M${n(x)} ${n(y)}L${n(bx + dy * 0.45)} ${n(by - dx * 0.45)}L${n(bx - dy * 0.45)} ${n(by + dx * 0.45)}Z" fill="${INK}"/>`;
-}
-
-// From a to b along one axis, at a fixed place on the other.
-function dimension(a, b, at, label, vertical) {
-  const p = (along, across) => (vertical ? [across, along] : [along, across]);
-  const tight = b - a < 12; // Too short for the arrows, so they point in from outside.
-  const parts = [line(...p(a - (tight ? 6 : 0), at), ...p(b + (tight ? 6 : 0), at))];
-  for (const [end, way] of [[a, tight ? 1 : -1], [b, tight ? -1 : 1]]) parts.push(arrow(...p(end, at), ...p(way, 0)));
-  const middle = (a + b) / 2;
-  parts.push(vertical
-    ? text(0, 0, label, { size: 3.4, anchor: 'middle', bold: true, more: ` transform="translate(${n(at - 1.3)} ${n(middle)}) rotate(-90)"` })
-    : text(middle, at - 1.3, label, { size: 3.4, anchor: 'middle', bold: true }));
-  return parts.join('');
 }
 
 // The distance from each hole to its nearest neighbour.

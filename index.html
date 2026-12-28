@@ -771,6 +771,51 @@
             </div>
             <p id="fab-drawing-hint" class="hint"></p>
           </div>
+          <details id="panel-card" class="section-card">
+            <summary>Panelization <span id="panel-status" class="pill-ro" hidden></span></summary>
+            <div class="trace-body">
+              <fieldset id="panel-form" aria-label="Panel layout" disabled>
+                <div id="panel-presets" class="segmented" role="group" aria-label="Panel presets">
+                  <button type="button" data-fit="100" aria-pressed="true">Fit 100×100</button>
+                  <button type="button" data-cols="2" data-rows="2" aria-pressed="false">2×2</button>
+                  <button type="button" data-cols="2" data-rows="3" aria-pressed="false">2×3</button>
+                </div>
+                <div class="field-grid">
+                  <label>Cols <input id="panel-cols" type="number" min="1" max="50" step="1" inputmode="numeric" value="1" required /></label>
+                  <label>Rows <input id="panel-rows" type="number" min="1" max="50" step="1" inputmode="numeric" value="1" required /></label>
+                  <label>Rails (5 mm)
+                    <select id="panel-rails">
+                      <option value="none">None</option>
+                      <option value="sides">Left and right</option>
+                      <option value="frame">All sides</option>
+                    </select>
+                  </label>
+                </div>
+                <div id="panel-separation" class="segmented" role="group" aria-label="Separation">
+                  <button type="button" data-separation="v-score" aria-pressed="true">V-score</button>
+                  <button type="button" data-separation="mouse-bites" aria-pressed="false">Mouse-bites</button>
+                </div>
+                <label class="length-check"><input id="panel-rotate" type="checkbox" /> <span>Rotate 90°</span></label>
+              </fieldset>
+              <p id="panel-error" class="hint" role="status" hidden></p>
+              <div id="panel-sheet" hidden>
+                <div class="trace-results" aria-live="polite" aria-atomic="true">
+                  <dl>
+                    <div><dt>Boards</dt><dd id="panel-boards"></dd></div>
+                    <div><dt>Panel (mm)</dt><dd id="panel-size"></dd></div>
+                    <div><dt>Utilisation</dt><dd id="panel-use"></dd></div>
+                  </dl>
+                </div>
+                <ul id="panel-warnings" class="bullet-list" hidden></ul>
+                <button type="button" id="panel-open" aria-label="Enlarge the panel plan">
+                  <img id="panel-preview" alt="" />
+                  <span aria-hidden="true">Enlarge</span>
+                </button>
+              </div>
+              <button type="button" id="dl-panel-btn" class="btn-secondary full-btn" aria-describedby="panel-hint" disabled>Download Panel SVG</button>
+              <p id="panel-hint" class="hint"></p>
+            </div>
+          </details>
           <div class="section-card card-head">
             <h3 id="view-png-label">No active view</h3>
             <button type="button" id="dl-view-png-btn" class="btn-secondary" aria-describedby="view-png-label" disabled>Download view PNG</button>

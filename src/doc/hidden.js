@@ -3,7 +3,7 @@
 // Edge.Cuts line beyond the one outline it keeps, such as a cutout. Read from the .kicad_pcb text.
 
 import { child, children, parse } from './kicad.js';
-import { arcPoints, boxShape, chords, gap, insidePolygon, pointToSegment, shapeOf } from './geometry.js';
+import { arcExtremes, arcPoints, boxShape, chords, gap, insidePolygon, pointToSegment, shapeOf } from './geometry.js';
 
 const point = node => [Number(node[1]), Number(node[2])];
 
@@ -87,6 +87,44 @@ export function place(shape, [x, y], degrees) {
   const a = (degrees * Math.PI) / 180;
   const [cos, sin] = [Math.cos(a), Math.sin(a)];
   return { ...shape, pts: shape.pts.map(([px, py]) => [x + px * cos + py * sin, -(y - px * sin + py * cos)]) };
+}
+
+/** The points of a drawing on Edge.Cuts that can lie farthest out, as exact as the file and with Y up.
+ * drawing() cuts curves into straight pieces, which can be 1 µm off. */
+export function extremes(node, origin, degrees) {
+  node = withMiddle(node);
+  const kind = node[0].replace(/^[fg][pr]_/, '');
+  const to = pts => place({ pts }, origin, degrees).pts;
+  const at = (...names) => to(names.map(name => point(child(node, name))));
+  if (kind === 'circle') {
+    const [[x, y], [u, v]] = at('center', 'end'), r = Math.hypot(u - x, v - y);
+    return [[x - r, y], [x + r, y], [x, y - r], [x, y + r]];
+  }
+  if (kind === 'arc' && child(node, 'mid')) return arcExtremes(...at('start', 'mid', 'end'));
+  if (kind === 'poly') {
+    return child(node, 'pts').slice(1).flatMap(p => (p[0] === 'arc'
+      ? arcExtremes(...to(['start', 'mid', 'end'].map(name => point(child(p, name))))) : to([point(p)])));
+  }
+  if (kind === 'curve') {
+    const p = to(polyPoints(node));
+    const on = t => [0, 1].map(k => (1 - t) ** 3 * p[0][k] + 3 * (1 - t) ** 2 * t * p[1][k] + 3 * (1 - t) * t * t * p[2][k] + t ** 3 * p[3][k]);
+    // Where the curve turns back along an axis its derivative is zero.
+    const turns = [0, 1].flatMap(k => {
+      const [d0, d1, d2] = [p[1][k] - p[0][k], p[2][k] - p[1][k], p[3][k] - p[2][k]];
+      const [a, b] = [d0 - 2 * d1 + d2, 2 * (d1 - d0)], root = Math.sqrt(b * b - 4 * a * d0);
+      return Math.abs(a) < 1e-12 ? [-d0 / b] : [(-b + root) / (2 * a), (-b - root) / (2 * a)];
+    });
+    return [p[0], p[3], ...turns.filter(t => t > 0 && t < 1).map(on)];
+  }
+  if (kind === 'rect') {
+    const [[ax, ay], [bx, by]] = ['start', 'end'].map(name => point(child(node, name)));
+    const [x0, x1, y0, y1] = [Math.min(ax, bx), Math.max(ax, bx), Math.min(ay, by), Math.max(ay, by)];
+    // Rounded as in rectShape: a circle in each corner, however the rectangle is turned.
+    const r = Math.max(0, Math.min(Number(child(node, 'radius')?.[1] ?? 0), (x1 - x0) / 2, (y1 - y0) / 2));
+    return to([[x0 + r, y0 + r], [x1 - r, y0 + r], [x1 - r, y1 - r], [x0 + r, y1 - r]])
+      .flatMap(([x, y]) => [[x - r, y], [x + r, y], [x, y - r], [x, y + r]]);
+  }
+  return at('start', 'end');
 }
 
 const outlineEdges = pts => pts.map((p, i) => [p, pts[(i + 1) % pts.length]]);

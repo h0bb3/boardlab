@@ -402,6 +402,25 @@ non-obvious facts here in the same commit as the work.
   `fab_drawing` and `export_files({ kind: "fab_drawing" })` return the same SVG
   and require an up-to-date PCB. Focused Chromium checks accept
   `--fab-drawing`, `--fab-drawing-live` and `--fab-drawing-mirror`.
+- **Panelization in Export (`src/doc/panel.js`)** is a planning sketch and never
+  changes the fabrication files. Limits come from the makers' own pages on the date
+  in `PANEL_RULES.checked`. Change one only after reading the page again. The
+  outline comes from `readBoard`, and a board without a closed one is refused.
+  A routed rail has a 2 mm gap of its own, a V-scored rail none. Fit tries 0° and
+  90° until the user turns the board, and takes the smaller panel on a tie. For
+  the Zigbee board it gives 1 × 4 (52 × 96 mm), which is too narrow for V-score
+  at JLCPCB (70 × 70 mm), so the warning is correct. Copper and overhanging parts
+  count only on sides that face another board or a rail. J1 sticks out 0.75 mm
+  (USB-C) or 6.5 mm (USB-A) by the estimated 3D bodies, so tabs avoid it too.
+  Tabs need a straight edge on both boards, and holes follow a curved outline.
+  The board size is exact and unrounded until shown, since an error repeats
+  across the panel and changes what fits. Take it from `extremes`
+  in `hidden.js`, never from the straight pieces of a curve. Text,
+  fields and drawings on copper only give a warning, since DFM does not measure them.
+  Rows, seams and boards are nested `<use>` elements, which keeps 50 × 50 boards
+  under 64 KiB. The choices are local to the card and start over with a new
+  project. `sheet-svg.js` and `view/enlarge.js` are shared with the Fab drawing.
+  Focused Chromium checks accept `--panel`, `--panel-live` and `--panel-mirror`.
 - **Holes and outline in the fabrication files (`router/src/fabsrc.rs`)** come from
   the `.kicad_pcb` bytes, since the router's own board has round drills, one
   outline polygon, through vias only and shared padstacks for via drills that

@@ -1,5 +1,5 @@
 // Written by tools/stamp.py: do not edit.
-export const BUILD = 'e15dbe5e78';
+export const BUILD = '42becda26e';
 export const FILES = [
   "index.html",
   "style.css",
@@ -33,11 +33,13 @@ export const FILES = [
   "src/doc/kicad.js",
   "src/doc/length-match.js",
   "src/doc/nets.js",
+  "src/doc/panel.js",
   "src/doc/pinout-svg.js",
   "src/doc/pinout.js",
   "src/doc/project-file.js",
   "src/doc/reroute.js",
   "src/doc/revisions.js",
+  "src/doc/sheet-svg.js",
   "src/doc/state.js",
   "src/doc/stl.js",
   "src/doc/trace-calc.js",
@@ -58,12 +60,14 @@ export const FILES = [
   "src/view/board2d.js",
   "src/view/board3d.js",
   "src/view/canvas-pointers.js",
+  "src/view/enlarge.js",
   "src/view/fab-drawing-card.js",
   "src/view/fab-drawing.js",
   "src/view/fab.js",
   "src/view/impedance.js",
   "src/view/issues.js",
   "src/view/length-match.js",
+  "src/view/panel-card.js",
   "src/view/pinout.js",
   "src/view/ruler.js",
   "src/view/schematic2d.js",

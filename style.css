@@ -1286,7 +1286,8 @@ code {
 }
 
 /* The drawing is ink on white paper in both themes. */
-#fab-drawing-open {
+#fab-drawing-open,
+#panel-open {
   position: relative;
   display: block;
   width: 100%;
@@ -1296,13 +1297,15 @@ code {
 }
 
 #fab-drawing-preview,
-#fab-drawing-large {
+#panel-preview,
+.drawing-pane img {
   display: block;
   width: 100%;
   height: auto;
 }
 
-#fab-drawing-open span {
+#fab-drawing-open span,
+#panel-open span {
   position: absolute;
   left: 6px;
   top: 6px;
@@ -1339,31 +1342,79 @@ code {
 }
 
 /* Wide enough for the drawing, but never so wide that a whole ISO sheet needs scrolling. */
-.modal-dialog[data-mode='fab-drawing'] {
+.modal-dialog:is([data-mode='fab-drawing'], [data-mode='panel']) {
   width: clamp(min(340px, 100%), (88dvh - 150px) * 1.414, 100%);
 }
 
-.modal-dialog[data-mode='fab-drawing'] .modal-body {
+.modal-dialog:is([data-mode='fab-drawing'], [data-mode='panel']) .modal-body {
   min-height: 0;
   overflow: hidden;
 }
 
-#fab-drawing-zoom {
+.segmented.drawing-zoom {
   flex: none;
   grid-template-columns: repeat(3, 1fr);
   width: min(300px, 100%);
   margin: 0;
 }
 
-#fab-drawing-pane {
+.drawing-pane {
   min-height: 0;
   overflow: auto;
   border: 1px solid var(--border);
   background: light-dark(#ffffff, #ffffff);
 }
 
-#fab-drawing-large {
+.drawing-pane img {
   max-width: none;
+}
+
+#panel-form {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+#panel-presets {
+  grid-template-columns: 1.6fr 1fr 1fr;
+  margin-top: 0;
+}
+
+#panel-card .segmented button {
+  min-height: 34px;
+  padding: 4px;
+  font-size: 13px;
+}
+
+#panel-card :is(.segmented, .field-grid) {
+  margin-block: 0 8px;
+}
+
+#panel-card .field-grid {
+  grid-template-columns: 1fr 1fr 1.7fr;
+}
+
+#panel-card .length-check {
+  margin-bottom: 4px;
+}
+
+#panel-warnings {
+  margin-bottom: 8px;
+  color: var(--warn-ink);
+}
+
+#panel-error {
+  color: var(--err-ink);
+}
+
+#panel-open,
+#panel-card .trace-results {
+  margin-bottom: 8px;
+}
+
+#panel-hint {
+  margin-top: 8px;
 }
 
 #stl-size {
@@ -1640,9 +1691,15 @@ button.dfm-rule[aria-pressed='true'] {
 
 #trace-current-card,
 #length-card,
+#panel-card,
 #impedance-card {
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+}
+
+#panel-status {
+  float: right;
+  font-size: 12px;
 }
 
 #trace-status {
@@ -2180,6 +2237,7 @@ button.dfm-rule[aria-pressed='true'] {
 
 #trace-current-card,
 #length-card,
+#panel-card,
 #impedance-card,
 #revision-history {
   padding: 0;
@@ -2187,6 +2245,7 @@ button.dfm-rule[aria-pressed='true'] {
 
 #trace-current-card > summary,
 #length-card > summary,
+#panel-card > summary,
 #impedance-card > summary,
 #revision-history summary {
   padding: 12px;
