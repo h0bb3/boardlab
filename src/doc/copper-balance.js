@@ -6,14 +6,16 @@
 // is joined before it is measured, so nothing counts twice.
 import { readBoard, boxOf } from './dfm.js';
 import { gap } from './geometry.js';
+import { DRAWN, drawing, inked, place } from './hidden.js';
 import { child, children, parse, topLevelForms } from './kicad.js';
-import { drawsCopper } from './panel.js';
 
 export const BALANCE_LIMITS = { balanced: 15, moderate: 20 };
-export const COPPER_KINDS = ['pads', 'vias', 'tracks', 'zones'];
+export const COPPER_KINDS = ['pads', 'vias', 'tracks', 'drawings', 'zones'];
 const ROW = 0.05; // Height of a row without corners, in mm. It decides how well curves are followed.
-const EVEN_ROWS = 1000;
-const MAX_ROWS = 5000;
+const EVEN_ROWS = 600;
+const MAX_WORK = 1e6; // Spans to measure on one board, or a large one would hold up the page for seconds.
+const CURVE = 0.0005; // How far a straight piece may be from its curve.
+const REFILL = 5; // Points of the board area that KiCad's fill and the estimate can differ when both are right.
 const SHORT = 0.5; // Edges shorter than this, as in a rounded pour, need no cut of their own.
 const MAP_CELLS = 12; // Along the longer side of the board.
 const KICAD_EDGE = 0.5; // KiCad's own default distance from copper to the board edge.
@@ -62,27 +64,52 @@ function without(p, q) {
 
 const length = spans => spans.reduce((sum, [a, b]) => sum + b - a, 0);
 
-/** Rows from y0 to y1, cut at the given heights as well. */
-function makeRows(y0, y1, corners) {
+/** Rows from y0 to y1, cut at the given heights as well. spans has the lowest and highest point of every
+ * shape, and how many times it is measured. */
+function makeRows(y0, y1, corners, spans) {
   const count = Math.max(1, Math.min(EVEN_ROWS, Math.ceil((y1 - y0) / ROW)));
   const wanted = Float64Array.from([...Array.from({ length: count + 1 }, (_, i) => y0 + ((y1 - y0) * i) / count), ...corners.filter(y => y > y0 && y < y1)]).sort();
-  // Cuts closer together than this become one.
+  const below = (cuts, y) => {
+    let [lo, hi] = [0, cuts.length];
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cuts[mid] < y) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  // Cuts closer together than this become one. A row across a cut that was left out is measured at a
+  // random height, or a regular grid of tracks could be missed or hit in every row.
   for (let least = 0.0005; ; least *= 2) {
-    const cuts = [y0];
-    for (const y of wanted) if (y - cuts.at(-1) > least) cuts.push(y);
-    if (cuts.length > MAX_ROWS) continue;
-    cuts[Math.max(1, cuts.length - (y1 - cuts.at(-1) > least ? 0 : 1))] = y1;
-    return rowSet(cuts);
+    const cuts = [y0], at = [];
+    let left = false;
+    const end = y => {
+      const from = cuts.at(-1), n = at.length;
+      at.push(from + (y - from) * (left ? (((Math.imul(n + 1, 2654435761) ^ (n << 7)) >>> 0) % 9973 + 0.5) / 9973 : 0.5));
+      cuts.push(y);
+      left = false;
+    };
+    for (const y of wanted) {
+      if (y >= y1) break;
+      if (y - cuts.at(-1) > least) end(y);
+      else if (y > y0 && least > 0.0005) left = true;
+    }
+    end(y1);
+    if (least < (y1 - y0) / count && spans.reduce((sum, [lo, hi, times]) => sum + (below(cuts, hi) - below(cuts, lo)) * times, cuts.length) > MAX_WORK) continue;
+    return rowSet(cuts, at);
   }
 }
 
 /** The heights of a shape's corners. */
 function cornersOf({ pts, r, filled }, grow = 0) {
-  const out = [], reach = r + grow;
-  if (pts.length === 1) return [pts[0][1] - reach, pts[0][1], pts[0][1] + reach];
-  for (let k = filled ? 0 : 1; k < pts.length; k++) {
+  const out = [], reach = r + grow, n = pts.length;
+  if (n === 1) return [pts[0][1] - reach, pts[0][1], pts[0][1] + reach];
+  // A curve has many small pieces. Where it turns back is enough, and a few places in between.
+  const some = Math.max(1, Math.floor(n / 24));
+  for (let k = filled ? 0 : 1; k < n; k++) {
     const [[ax, ay], [bx, by]] = [pts.at(k - 1), pts[k]], long = Math.hypot(bx - ax, by - ay);
-    if (long < SHORT && pts.length > 8) continue;
+    const next = pts[(k + 1) % n][1];
+    if (n > 8 && long < SHORT && k % some && (by - ay) * (next - by) > 0) continue;
     const up = long ? (Math.abs(bx - ax) / long) * reach : reach;
     out.push(ay, by, ay - up, ay + up, by - up, by + up);
     if (reach) out.push(Math.min(ay, by) - reach, Math.max(ay, by) + reach);
@@ -90,9 +117,8 @@ function cornersOf({ pts, r, filled }, grow = 0) {
   return out;
 }
 
-function rowSet(cuts) {
-  const count = cuts.length - 1;
-  const at = Array.from({ length: count }, (_, i) => (cuts[i] + cuts[i + 1]) / 2);
+function rowSet(cuts, at) {
+  const count = at.length;
   const h = Array.from({ length: count }, (_, i) => cuts[i + 1] - cuts[i]);
   // The first row measured at y or above it.
   const from = y => {
@@ -109,9 +135,18 @@ function rowSet(cuts) {
   const each = (lo, hi, visit) => {
     for (let i = from(lo); i < count && at[i] <= hi; i++) visit(i, at[i]);
   };
+  // A disc has its mean width in each row, which gives the exact area however high the rows are.
+  function disc(rows, [x, y], r) {
+    const sum = v => { const t = Math.max(-1, Math.min(1, v / r)); return (r * r * (t * Math.sqrt(1 - t * t) + Math.asin(t))) / 2; };
+    for (let i = Math.max(0, from(y - r) - 1); i < count && cuts[i] < y + r; i++) {
+      const half = (sum(cuts[i + 1] - y) - sum(cuts[i] - y)) / h[i];
+      if (half > 1e-9) rows[i].push([x - half, x + half]);
+    }
+  }
   // A line with round ends.
   function capsule(rows, [ax, ay], [bx, by], r) {
     if (!(r > 0)) return;
+    if (ax === bx && ay === by) return disc(rows, [ax, ay], r);
     const [dx, dy] = [bx - ax, by - ay], long = Math.hypot(dx, dy);
     const [nx, ny] = long ? [(-dy / long) * r, (dx / long) * r] : [0, 0];
     const corners = [[ax + nx, ay + ny], [bx + nx, by + ny], [bx - nx, by - ny], [ax - nx, ay - ny]];
@@ -155,7 +190,7 @@ function rowSet(cuts) {
   // Only the rows a zone reaches.
   const part = (lo, hi) => {
     const first = Math.min(from(lo), count - 1), last = Math.max(first + 1, from(hi));
-    return { ...rowSet(cuts.slice(first, last + 1)), first };
+    return { ...rowSet(cuts.slice(first, last + 1), at.slice(first, last)), first };
   };
   return { count, h, at, empty, add, rings, part };
 }
@@ -216,7 +251,15 @@ function unusedLands(items, layerCount) {
   return gone;
 }
 
-const points = node => (child(node, 'pts') ?? []).slice(1).filter(p => p[0] === 'xy').map(p => [Number(p[1]), -Number(p[2])]);
+/** The corners of a polygon in the file, null when they cannot be read. */
+function points(node) {
+  try {
+    const { pts } = drawing(['gr_poly', child(node, 'pts')], CURVE);
+    return pts.length > 2 && pts.flat().every(Number.isFinite) ? pts.map(([x, y]) => [x, -y]) : null;
+  } catch {
+    return null;
+  }
+}
 const amount = (node, name, otherwise) => {
   const v = Number(child(node ?? [], name)?.[1] ?? NaN);
   return Number.isFinite(v) ? v : otherwise;
@@ -233,32 +276,47 @@ function dsnPlanes(text) {
     if (head) forms[head.toLowerCase()] = parse(text.slice(start, end));
   }
   const mm = DSN_MM[String((forms.unit ?? forms.resolution)?.[1]).toLowerCase()];
-  const ring = node => {
-    const v = node.slice(node[0] === 'rect' ? 2 : 3).filter(n => !Array.isArray(n)).map(n => Number(n) * mm);
-    if (node[0] === 'rect') return [[v[0], v[1]], [v[2], v[1]], [v[2], v[3]], [v[0], v[3]]];
-    return Array.from({ length: v.length >> 1 }, (_, i) => [v[2 * i], v[2 * i + 1]]);
+  const ring = ([kind, , ...rest]) => {
+    const v = rest.filter(n => !Array.isArray(n)).map(n => Number(n) * mm);
+    if (!v.every(Number.isFinite)) return null;
+    if (kind === 'rect' && v.length === 4) return [[v[0], v[1]], [v[2], v[1]], [v[2], v[3]], [v[0], v[3]]];
+    if (kind === 'polygon' && v.length > 6 && v.length % 2 && !v[0]) return Array.from({ length: v.length >> 1 }, (_, i) => [v[2 * i + 1], v[2 * i + 2]]);
+    if ((kind === 'circle' || kind === 'circ') && (v.length === 1 || v.length === 3) && v[0] > 0) {
+      const [d, x = 0, y = 0] = v;
+      return Array.from({ length: 256 }, (_, i) => [x + (d / 2) * Math.cos((i * Math.PI) / 128), y + (d / 2) * Math.sin((i * Math.PI) / 128)]);
+    }
+    return null;
   };
-  const shape = n => Array.isArray(n) && (n[0] === 'polygon' || n[0] === 'rect');
+  const holes = node => children(node, 'window').flatMap(w => w.slice(1));
+  // null stands for a plane that could not be read.
   return children(forms.structure ?? [], 'plane').flatMap(plane => {
-    const body = plane.find(shape);
-    if (!body || !mm) return [];
-    const holes = [...children(plane, 'window'), ...children(body, 'window')].flatMap(w => w.filter(shape));
-    const outline = [body, ...holes].map(ring);
-    return outline.every(r => r.length > 2 && r.flat().every(Number.isFinite)) ? [{ net: plane[1], layer: body[1], outline }] : [];
+    const bodies = plane.slice(2).filter(n => Array.isArray(n) && n[0] !== 'window');
+    if (!bodies.length) return [null];
+    return bodies.map(body => {
+      const outline = [body, ...holes(plane), ...holes(body)].map(n => (Array.isArray(n) ? ring(n) : null));
+      return outline.every(Boolean) ? { net: plane[1], layer: body[1], outline } : null;
+    });
   });
 }
+
+const POUR = 'A copper pour could not be read.';
 
 /** Copper zones with KiCad's saved fill, and areas where pours are not allowed. */
 function readZones({ inspect }, text, names, read) {
   const zones = [], keepouts = [];
   if (inspect.format === 'dsn') {
     const nets = new Map((inspect.nets ?? []).map(n => [n.name, n]));
-    for (const { net, layer, outline } of dsnPlanes(text)) {
-      if (!names.includes(layer)) continue;
-      zones.push({ net, layer: names.indexOf(layer), outline, fill: null, clearance: nets.get(net)?.clearance_mm ?? inspect.rules_mm?.default_clearance ?? 0.5, priority: 0, thin: 0 });
+    const lost = () => { read.missing.pour = POUR; };
+    for (const plane of dsnPlanes(text)) {
+      if (!plane || !names.includes(plane.layer)) {
+        lost();
+        continue;
+      }
+      const { net, layer, outline } = plane;
+      zones.push({ net, layer: names.indexOf(layer), outline, fill: null, clearance: nets.get(net)?.clearance_mm ?? inspect.rules_mm?.default_clearance ?? 0.5, priority: 0, thin: 0, islands: 0, least: 0, connect: 'yes' });
     }
     // The inspection only says which nets have a pour.
-    if ((inspect.nets ?? []).some(n => n.has_pour && !zones.some(z => z.net === n.name))) read.missing.pour = 'A copper pour could not be read.';
+    if ((inspect.nets ?? []).some(n => n.has_pour && !zones.some(z => z.net === n.name))) lost();
     for (const k of inspect.keepouts ?? []) if (k.pour_keepout) keepouts.push({ layer: k.layer, outline: [k.pts] });
     return { zones, keepouts };
   }
@@ -269,42 +327,92 @@ function readZones({ inspect }, text, names, read) {
   };
   const take = node => {
     const layers = layersOf(node);
-    const outline = children(node, 'polygon').map(points).filter(p => p.length > 2);
+    const named = [child(node, 'layer'), child(node, 'layers')].flatMap(n => n?.slice(1) ?? []).map(read.canonical);
+    const all = children(node, 'polygon').map(points), outline = all.filter(Boolean);
     const keepout = child(node, 'keepout');
+    if (named.some(l => /\.Cu$/.test(l) && !['*.Cu', 'F&B.Cu', ...names].includes(l)) || (layers.length && (!all.length || all.includes(null)))) read.missing.pour = POUR;
+    if (!outline.length) return;
     if (keepout) {
       if (child(keepout, 'copperpour')?.[1] === 'not_allowed') for (const layer of layers) keepouts.push({ layer, outline });
       return;
     }
     const fill = child(node, 'fill'), pads = child(node, 'connect_pads');
-    const pour = children(node, 'filled_polygon').map(p => ({ on: layersOf(p), pts: points(p) })).filter(p => p.pts.length > 2);
+    const pour = children(node, 'filled_polygon').map(p => ({ on: layersOf(p), pts: points(p) }));
+    if (layers.length && pour.some(p => !p.pts)) read.missing.pour = POUR;
     // KiCad 5 drew the outline of each filled polygon with a pen as wide as the narrowest copper.
     const thick = child(node, 'filled_areas_thickness');
     const pen = (thick ? thick[1] !== 'no' : old) ? amount(node, 'min_thickness', 0.25) / 2 : 0;
     for (const layer of layers) {
-      const mine = pour.filter(p => !p.on.length || p.on.includes(layer)).map(p => ({ pts: p.pts, r: pen, filled: true }));
+      const mine = pour.filter(p => p.pts && (!p.on.length || p.on.includes(layer))).map(p => ({ pts: p.pts, r: pen, filled: true }));
       zones.push({
         net: child(node, 'net_name')?.[1] ?? read.netOf(node), layer, outline, fill: mine.length ? mine : null,
         clearance: amount(pads, 'clearance', 0.5), priority: amount(node, 'priority', 0), thin: amount(node, 'min_thickness', 0.25),
-        islands: amount(fill, 'island_removal_mode', 0) === 1, hatched: child(fill ?? [], 'mode')?.[1] === 'hatch',
+        connect: typeof pads?.[1] === 'string' ? pads[1] : 'thermal',
+        // Pieces without a connection are removed (0), kept (1), or kept from an area in mm² (2).
+        islands: amount(fill, 'island_removal_mode', 0), least: amount(fill, 'island_area_min', 0),
+        hatched: child(fill ?? [], 'mode')?.[1] === 'hatch',
       });
     }
   };
-  for (const [start, end] of topLevelForms(text)) {
-    const head = /^\(\s*(\w+)/.exec(text.slice(start, start + 32))?.[1];
-    if (head === 'zone') take(parse(text.slice(start, end)));
-    // A zone in a footprint is saved in board coordinates as well.
-    else if (/^(footprint|module)$/.test(head) && /\(\s*zone\b/.test(text.slice(start, end))) children(parse(text.slice(start, end)), 'zone').forEach(take);
-  }
+  for (const [start, end] of topLevelForms(text)) if (/^\(\s*zone\b/.test(text.slice(start, start + 32))) take(parse(text.slice(start, end)));
+  // A zone in a footprint is saved in board coordinates as well.
+  for (const { node } of read.footprints) children(node, 'zone').forEach(take);
   return { zones, keepouts };
+}
+
+/** Drawings on copper as items, and the most copper there can be on each layer in what is not measured. */
+function readDrawings(text, names, read) {
+  const items = [], unmeasured = names.map(() => 0);
+  let texts = false;
+  const hides = n => n?.slice(n[0] === 'effects' ? 1 : 3).includes('hide') || (child(n ?? [], 'hide') ?? [0, 'no'])[1] !== 'no';
+  const take = (node, origin, turn) => {
+    const on = [child(node, 'layer'), child(node, 'layers')].flatMap(n => n?.slice(1) ?? []).map(read.canonical);
+    const layers = names.flatMap((name, i) => (on.includes(name) ? [i] : []));
+    if (!layers.length) return;
+    const skip = area => {
+      texts = true;
+      for (const l of layers) unmeasured[l] += area;
+    };
+    if (DRAWN.test(node[0])) {
+      try {
+        const shape = place(inked(node, CURVE), origin, turn);
+        if (!shape.pts.flat().every(Number.isFinite) || !(shape.r >= 0)) return skip(Infinity);
+        // Of a dashed line, only the length is known here.
+        if (!['solid', 'default', undefined].includes(child(child(node, 'stroke') ?? [], 'type')?.[1])) {
+          return skip(shape.pts.slice(1).reduce((sum, p, i) => sum + Math.hypot(p[0] - shape.pts[i][0], p[1] - shape.pts[i][1]), 0) * 2 * shape.r + Math.PI * shape.r ** 2);
+        }
+        items.push({ kind: 'drawing', net: read.netOf(node), layers, shapes: [shape], copper: true });
+      } catch {
+        skip(Infinity);
+      }
+      return;
+    }
+    if (/^(gr_text|fp_text|property)$/.test(node[0])) {
+      const words = String(node[node[0] === 'gr_text' ? 1 : 2] ?? ''), effects = child(node, 'effects');
+      if (!words || hides(node) || hides(effects)) return;
+      const [high, wide] = (child(child(effects ?? [], 'font') ?? [], 'size') ?? [0, 1.5, 1.5]).slice(1).map(Number);
+      const lines = words.split(/\n|\\n/), most = Math.max(...lines.map(l => (l.includes('${') ? Math.max(60, l.length) : l.length)));
+      return skip((most + 1) * wide * 1.2 * (lines.length + 0.5) * high * 1.7);
+    }
+    if (/^(gr|fp)_|^(dimension|table|barcode|image)$/.test(node[0])) skip(Infinity);
+  };
+  const none = [0, 0];
+  for (const [start, end] of topLevelForms(text)) {
+    if (!/^\(\s*(gr_|dimension|table|barcode|image)/.test(text.slice(start, start + 32))) continue;
+    const form = text.slice(start, end), tokens = [...form.matchAll(/\(\s*layers?\s+([^()]*)\)/g)].flatMap(m => m[1].match(/"[^"]*"|\S+/g) ?? []);
+    if (tokens.some(t => names.includes(read.canonical(t.replace(/"/g, ''))))) take(parse(form), none, 0);
+  }
+  for (const { node, origin, turn } of read.footprints) for (const n of node) if (Array.isArray(n)) take(n, origin, turn);
+  return { items, unmeasured, texts };
 }
 
 const meets = (a, b) => a[0] < b[1] && b[0] < a[1];
 
-/** What KiCad keeps of a pour: pieces that hang together by its minimum width and reach copper of
+/** What KiCad keeps of a pour: pieces that hang together by its minimum width and reach a pad of
  * their own net. core is the pour made narrower by half that width all round, so a neck that is too
- * thin is already cut there. reach is the same half width, and at the height of each row. */
-function keepJoined(pour, core, own, reach, at) {
-  const parent = [], anchored = [];
+ * thin is already cut there. reach is the same half width. */
+function keepJoined(pour, core, own, reach, rows, { islands, least }) {
+  const { at, h } = rows, parent = [], anchored = [], areas = [];
   const root = i => {
     while (parent[i] !== i) i = parent[i] = parent[parent[i]];
     return i;
@@ -313,7 +421,8 @@ function keepJoined(pour, core, own, reach, at) {
   const pieces = core.map((spans, row) => {
     const now = spans.map(span => {
       const id = parent.push(parent.length) - 1;
-      anchored.push(!own || own[row].some(o => meets(span, o)));
+      anchored.push(own[row].some(o => meets(span, o)));
+      areas.push(0);
       for (const [other, before] of above) {
         if (!meets(span, other)) continue;
         const [a, b] = [root(id), root(before)];
@@ -324,21 +433,25 @@ function keepJoined(pour, core, own, reach, at) {
     above = now;
     return now;
   });
-  const kept = id => anchored[root(id)];
-  return pour.map((spans, row) => spans.flatMap(span => {
+  // Every part of the pour goes to the piece it hangs on.
+  const shared = pour.map((spans, row) => spans.flatMap(span => {
     const here = pieces[row].filter(([s]) => meets(s, span));
     // Half way between two pieces the neck between them ends.
     if (here.length) {
-      return here.flatMap(([s, id], k) => (kept(id) ? [[k ? (here[k - 1][0][1] + s[0]) / 2 : span[0], k < here.length - 1 ? (s[1] + here[k + 1][0][0]) / 2 : span[1]]] : []));
+      return here.map(([s, id], k) => [k ? (here[k - 1][0][1] + s[0]) / 2 : span[0], k < here.length - 1 ? (s[1] + here[k + 1][0][0]) / 2 : span[1], root(id)]);
     }
     // The upper or lower rim of a piece.
     for (let d = 1; ; d++) {
       const rows = [row - d, row + d].filter(r => Math.abs(at[r] - at[row]) <= reach);
       if (!rows.length) return [];
-      const near = rows.flatMap(r => pieces[r]).filter(([s]) => meets(s, span));
-      if (near.length) return near.some(([, id]) => kept(id)) ? [span] : [];
+      const near = rows.flatMap(r => pieces[r]).find(([s]) => meets(s, span));
+      if (near) return [[span[0], span[1], root(near[1])]];
     }
   }));
+  shared.forEach((spans, row) => { for (const [a, b, id] of spans) areas[id] += (b - a) * h[row]; });
+  // A pour that reaches no pad at all is left as it is.
+  const all = islands === 1 || !anchored.some((yes, i) => yes && root(i) === i);
+  return shared.map(spans => spans.filter(([, , id]) => all || anchored[id] || (islands === 2 && areas[id] >= least)).map(([a, b]) => [a, b]));
 }
 
 /** Everything the card and the tool show, measured once per PCB. */
@@ -348,12 +461,13 @@ export function measureCopper({ inspect, boardBytes }) {
   const names = (inspect.layers ?? []).map(l => l.name);
   const text = boardBytes ? new TextDecoder().decode(boardBytes) : '', dsn = inspect.format === 'dsn';
   const { zones, keepouts } = readZones({ inspect }, text, names, read);
+  const drawn = dsn ? { items: [], unmeasured: names.map(() => 0), texts: false } : readDrawings(text, names, read);
   for (const item of items) {
     const on = item.node && child(item.node, 'zone_layer_connections')?.slice(1).map(read.canonical);
     if (on?.length) item.poured = on.map(l => names.indexOf(l));
   }
   const gone = unusedLands(items, names.length);
-  const copper = items.filter(i => i.copper);
+  const copper = [...items.filter(i => i.copper), ...drawn.items];
   const onLayer = names.map((_, l) => copper.filter(i => i.layers.includes(l) && !gone.get(i)?.has(l)));
 
   // Without a reliable outline there is no board area to compare with.
@@ -367,24 +481,33 @@ export function measureCopper({ inspect, boardBytes }) {
   if (!area) warnings.push(`${missing.outline ?? 'No closed board outline in Edge.Cuts.'} Coverage in % needs the board area.`);
   for (const why of new Set([missing.layers, missing.tracks, missing.copper, missing.pour].filter(Boolean))) warnings.push(`${why} Their copper is missing here.`);
   if (missing.drill) warnings.push(dsn ? 'A Specctra DSN lacks reliable hole sizes, so drilled holes count as copper inside pads.' : `${missing.drill} Those holes count as copper inside pads.`);
-  if (!dsn && drawsCopper(text)) warnings.push('Text and drawings on copper are not counted.');
+  if (drawn.texts) warnings.push('Text, dimensions and dashed lines on copper are not counted.');
   if (!Number.isFinite(box[0]) || !(box[3] > box[1]) || !(box[2] > box[0])) {
-    return finish({ names, layers: names.map((_, l) => blank(l)), grid: null, board: null, area, missing, warnings, totals });
+    return finish({ names, layers: names.map((_, l) => blank(l)), grid: null, board: null, area, missing, warnings, totals, unmeasured: drawn.unmeasured });
   }
 
   const [w, height] = [box[2] - box[0], box[3] - box[1]];
   const cell = Math.max(w, height) / MAP_CELLS;
   const grid = { cols: Math.max(1, Math.round(w / cell)), rows: Math.max(1, Math.round(height / cell)) };
   const corners = Array.from({ length: grid.rows }, (_, i) => box[3] - (height * i) / grid.rows);
-  const cut = (shape, grow) => { for (const y of cornersOf(shape, grow)) corners.push(y); };
+  const spans = [];
+  const cut = (shape, times = 1, grow = 0) => {
+    for (const y of cornersOf(shape, grow)) corners.push(y);
+    let [lo, hi] = [Infinity, -Infinity];
+    for (const [, y] of shape.pts) [lo, hi] = [Math.min(lo, y), Math.max(hi, y)];
+    spans.push([lo - shape.r - grow, hi + shape.r + grow, times]);
+  };
   for (const pts of loops) cut({ pts, r: 0, filled: true });
-  for (const { shapes } of copper) for (const shape of shapes) cut(shape);
-  for (const { drill } of items) if (drill) cut({ pts: drill.axis, r: drill.d / 2 });
-  for (const zone of zones) {
-    for (const shape of zone.fill ?? zone.outline.map(pts => ({ pts, r: 0, filled: true }))) cut(shape);
-    if (!zone.fill) for (const item of onLayer[zone.layer]) if (item.net !== zone.net) for (const shape of item.shapes) cut(shape, zone.clearance);
+  for (const { shapes, layers } of copper) for (const shape of shapes) cut(shape, layers.length);
+  for (const { drill, layers } of items) if (drill) cut({ pts: drill.axis, r: drill.d / 2 }, layers.length);
+  for (const zone of zones) for (const shape of [...(zone.fill ?? []), ...zone.outline.map(pts => ({ pts, r: 0, filled: true }))]) cut(shape, 3);
+  // A pour ends at its clearance around other nets.
+  const poured = names.map((_, l) => Math.max(0, ...zones.filter(z => z.layer === l).map(z => z.clearance)));
+  for (const { shapes, layers } of copper) {
+    const grow = Math.max(...layers.map(l => poured[l]));
+    if (grow) for (const shape of shapes) cut(shape, 3, grow);
   }
-  const whole = makeRows(box[1], box[3], corners), rows = whole;
+  const rows = makeRows(box[1], box[3], corners, spans);
   const inside = rows.empty();
   if (area) rows.rings(inside, loops);
   else for (const row of inside) row.push([box[0], box[2]]);
@@ -405,53 +528,107 @@ export function measureCopper({ inspect, boardBytes }) {
   const edgeGap = inspect.rules_mm?.edge_clearance ?? KICAD_EDGE;
 
   for (const item of copper) item.box = boxOf(item.shapes);
+  for (const zone of zones) zone.box = boxOf(zone.outline.map(pts => ({ pts, r: 0 })));
 
-  /** Adds what a zone fills to the rows of its layer. */
-  function pour(zone, target) {
-    const { layer } = zone;
-    const box = boxOf((zone.fill ?? []).concat(zone.outline.map(pts => ({ pts, r: 0 }))));
-    const rows = whole.part(box[1], box[3]);
-    const give = list => list.forEach((spans, i) => target[rows.first + i].push(...spans));
-    const near = onLayer[layer].filter(({ box: b }) => b[0] < box[2] + zone.clearance && b[2] > box[0] - zone.clearance &&
-      b[1] < box[3] + zone.clearance && b[3] > box[1] - zone.clearance);
-    const others = near.filter(item => !(item.net && item.net === zone.net) && !item.tie);
-    if (zone.fill) {
-      const out = rows.empty(), newer = rows.empty();
-      for (const shape of zone.fill) rows.add(out, shape);
-      // A fill never covers another net, unless that copper is newer. KiCad then fills the
-      // zone anew, and so does the estimate below.
-      for (const item of others) for (const shape of item.shapes) rows.add(newer, shape);
-      const hit = out.reduce((sum, spans, i) => (newer[i].length ? sum + length(overlap(join(spans), join(newer[i]))) * rows.h[i] : sum), 0);
-      if (hit < 0.01) return give(out);
-      zone.outdated = true;
-    }
-    zone.estimated = true;
-    // What is left of the outline, made narrower by less all round.
-    const carve = less => {
-      const out = rows.empty(), cuts = rows.empty();
-      const area = pts => rows.add(cuts, { pts, r: less, filled: true });
-      rows.rings(out, zone.outline);
-      if (less) for (const pts of zone.outline) rows.add(cuts, { pts: [...pts, pts[0]], r: less });
-      for (const item of others) {
-        // A pad's own clearance goes before that of the zone.
-        const own = item.kind === 'pad' && item.node ? amount(item.node, 'clearance', 0) : 0;
-        for (const shape of item.shapes) rows.add(cuts, shape, (own || zone.clearance) + less);
-      }
-      for (const pts of read.edges) rows.add(cuts, { pts, r: 0 }, edgeGap + less);
-      for (const k of keepouts) if (k.layer === layer) k.outline.forEach(area);
-      for (const { drill } of items) if (drill && !drill.plated) rows.add(cuts, { pts: drill.axis, r: drill.d / 2 }, zone.clearance + less);
-      for (const other of zones) {
-        if (other.layer !== layer || other.net === zone.net || other.priority <= zone.priority) continue;
-        for (const pts of other.outline) rows.add(cuts, { pts, r: less, filled: true }, zone.clearance);
-      }
-      return out.map((spans, i) => overlap(without(join(spans), join(cuts[i])), inside[rows.first + i]));
+  const version = Number(/\(version\s+(\d+)/.exec(text.slice(0, 400))?.[1]);
+  const stated = (item, name) => [item.node, item.footprint].map(n => amount(n, name, NaN)).find(v => !Number.isNaN(v));
+  /** The distance a pour keeps to an item. Null for copper it joins. */
+  function distance(item, zone) {
+    if (item.tie) return null;
+    if (item.net && item.net === zone.net && !(item.kind === 'pad' && (stated(item, 'zone_connect') ?? (zone.connect === 'no' ? 0 : 1)) === 0)) return null;
+    // A pad's own clearance goes before that of the zone. Before KiCad 9, 0 stood for none.
+    const own = item.kind === 'pad' ? stated(item, 'clearance') : undefined;
+    return own > 0 || (own === 0 && version > 20240201) ? own : zone.clearance;
+  }
+
+  /** What is left of a zone's outline, made narrower by less all round. */
+  function carve(zone, less, rows, near) {
+    const out = rows.empty(), cuts = rows.empty();
+    // An area with holes, and a margin on both sides of its edges.
+    const area = (outline, margin) => {
+      const own = rows.empty();
+      rows.rings(own, outline);
+      own.forEach((spans, i) => cuts[i].push(...spans));
+      if (margin) for (const pts of outline) rows.add(cuts, { pts: [...pts, pts[0]], r: margin });
     };
-    let own = null;
-    if (zone.net && !zone.islands) {
-      own = rows.empty();
-      for (const item of near) if (item.net === zone.net) for (const shape of item.shapes) rows.add(own, shape);
+    rows.rings(out, zone.outline);
+    if (less) for (const pts of zone.outline) rows.add(cuts, { pts: [...pts, pts[0]], r: less });
+    for (const item of near) {
+      const free = distance(item, zone);
+      if (free !== null) for (const shape of item.shapes) rows.add(cuts, shape, free + less);
     }
-    return give(keepJoined(carve(0), carve(zone.thin / 2), own, zone.thin / 2 + 2 * ROW, rows.at));
+    for (const pts of read.edges) rows.add(cuts, { pts, r: 0 }, edgeGap + less);
+    for (const k of keepouts) if (k.layer === zone.layer) area(k.outline, less);
+    for (const { drill } of items) if (drill && !drill.plated) rows.add(cuts, { pts: drill.axis, r: drill.d / 2 }, zone.clearance + less);
+    for (const other of zones) {
+      if (other.layer === zone.layer && other.net !== zone.net && other.priority > zone.priority) area(other.outline, Math.max(zone.clearance, other.clearance) + less);
+    }
+    return out.map((spans, i) => overlap(without(join(spans), join(cuts[i])), inside[rows.first + i]));
+  }
+
+  // The items of a net that a pour can hang on: those joined to a pad, or to a pour on another layer. As in
+  // KiCad, a loose via or track holds nothing.
+  const holds = new Map();
+  function holding(net) {
+    if (holds.has(net)) return holds.get(net);
+    const mine = copper.filter(i => i.net === net), found = new Set(), seen = new Set();
+    const over = (a, b) => a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
+    for (const first of mine) {
+      if (seen.has(first)) continue;
+      const cluster = [first];
+      seen.add(first);
+      for (const item of cluster) {
+        for (const other of mine) {
+          if (seen.has(other) || !over(item.box, other.box) || !other.layers.some(l => item.layers.includes(l))) continue;
+          if (!item.shapes.some(a => other.shapes.some(b => gap(a, b) <= 0))) continue;
+          seen.add(other);
+          cluster.push(other);
+        }
+      }
+      const layers = new Set(zones.filter(z => z.net === net && cluster.some(i => i.layers.includes(z.layer) && over(i.box, z.box))).map(z => z.layer));
+      if (layers.size > 1 || cluster.some(i => i.kind === 'pad')) for (const item of cluster) found.add(item);
+    }
+    holds.set(net, found);
+    return found;
+  }
+
+  /** Adds what touching zones of one net fill to the rows of their layer. */
+  function pour(group, target) {
+    const [{ layer, net }] = group;
+    const box = boxOf(group.flatMap(z => (z.fill ?? []).concat(z.outline.map(pts => ({ pts, r: 0 })))));
+    const part = rows.part(box[1], box[3]);
+    const give = list => list.forEach((spans, i) => target[part.first + i].push(...spans));
+    const size = list => list.reduce((sum, spans, i) => sum + length(spans) * part.h[i], 0);
+    const saved = part.empty(), full = part.empty(), core = part.empty(), own = part.empty();
+    let outdated = false;
+    for (const zone of group) {
+      const reach = boxOf(zone.outline.map(pts => ({ pts, r: zone.clearance + zone.thin })));
+      const near = onLayer[layer].filter(({ box: b }) => b[0] < reach[2] && b[2] > reach[0] && b[1] < reach[3] && b[3] > reach[1]);
+      const mine = rows.part(reach[1], reach[3]);
+      const move = (list, to) => list.forEach((spans, i) => to[mine.first - part.first + i]?.push(...spans));
+      move(carve(zone, 0, mine, near), full);
+      move(carve(zone, zone.thin / 2, mine, near), core);
+      for (const item of near) if (net && item.net === net && distance(item, zone) === null && holding(net).has(item)) for (const shape of item.shapes) part.add(own, shape);
+      if (!zone.fill) continue;
+      const fill = part.empty(), newer = part.empty();
+      for (const shape of zone.fill) part.add(fill, shape);
+      for (const item of near) if (item.net !== net && !item.tie) for (const shape of item.shapes) part.add(newer, shape);
+      outdated ||= size(fill.map((spans, i) => (newer[i].length ? overlap(join(spans), join(newer[i])) : []))) > 0.01;
+      fill.forEach((spans, i) => saved[i].push(...spans));
+    }
+    const thin = Math.max(...group.map(z => z.thin));
+    const rule = { islands: net ? Math.max(...group.map(z => (z.islands === 1 ? 3 : z.islands))) : 1, least: Math.min(...group.map(z => z.least)) };
+    if (rule.islands === 3) rule.islands = 1;
+    const estimate = keepJoined(full.map(join), core.map(join), own, thin / 2 + 2 * Math.max(...part.h), part, rule);
+    if (group.every(z => z.fill)) {
+      const fill = saved.map((spans, i) => overlap(join(spans), inside[part.first + i]));
+      // Copper of another net in the fill is newer. So is a change that would give much more or less.
+      const off = group.some(z => z.hatched) || !(board > 0) ? 0 : (Math.abs(size(fill) - size(estimate)) / board) * 100;
+      if (!outdated && off <= REFILL) return give(fill);
+      for (const zone of group) zone.outdated = true;
+    }
+    for (const zone of group) zone.estimated = true;
+    return give(estimate);
   }
 
   const layers = names.map((_, l) => {
@@ -459,7 +636,20 @@ export function measureCopper({ inspect, boardBytes }) {
     const by = Object.fromEntries(COPPER_KINDS.map(k => [k, rows.empty()]));
     for (const item of items) if (item.drill && (item.kind === 'pad' || item.layers.includes(l))) rows.add(holes, { pts: item.drill.axis, r: item.drill.d / 2 });
     for (const item of onLayer[l]) for (const shape of item.shapes) rows.add(by[`${item.kind}s`], shape);
-    for (const zone of zones) if (zone.layer === l) pour(zone, by.zones);
+    // Zones of one net that touch become one pour. KiCad judges its loose pieces apart from those of others.
+    const left = new Set(zones.filter(z => z.layer === l));
+    for (const first of left) {
+      const group = [first];
+      left.delete(first);
+      if (first.net) for (const zone of group) for (const other of left) {
+        if (other.net !== zone.net || zone.box[0] > other.box[2] || other.box[0] > zone.box[2] || zone.box[1] > other.box[3] || other.box[1] > zone.box[3]) continue;
+        const [a, b] = [zone, other].map(z => ({ pts: z.outline[0], r: 0, filled: true }));
+        if (gap(a, b) > 0) continue;
+        left.delete(other);
+        group.push(other);
+      }
+      pour(group, by.zones);
+    }
     const out = blank(l);
     for (let i = 0; i < rows.count; i++) {
       const free = without(inside[i], join(holes[i]));
@@ -489,13 +679,15 @@ export function measureCopper({ inspect, boardBytes }) {
     };
   }
   if (zones.some(z => !z.estimated)) warnings.push('Copper pours use the fill saved in the board file. Refill zones in KiCad if the board has changed since.');
-  if (zones.some(z => z.outdated)) warnings.push('Tracks, vias or pads have been added since a copper pour was last filled, so its new area is estimated. Refill zones in KiCad for the exact shape.');
+  if (zones.some(z => z.outdated)) warnings.push('The saved fill of a copper pour does not match the copper on the board now, so its area after a refill is estimated. Refill zones in KiCad for the exact shape.');
   if (zones.some(z => !z.fill)) warnings.push('A copper pour has no saved fill, so its area is estimated from the zone outline. Refill zones in KiCad for the exact shape.');
   if (zones.some(z => z.estimated && z.hatched)) warnings.push('A hatched pour is estimated as solid, so its real area is smaller.');
-  return finish({ names, layers, grid: { ...grid, cell_mm: [w / grid.cols, height / grid.rows] }, board: area ? board : null, area, missing, warnings, totals, box, loops: area ? loops : [] });
+  return finish({ names, layers, grid: { ...grid, cell_mm: [w / grid.cols, height / grid.rows] }, board: area ? board : null, area, missing, warnings, totals, unmeasured: drawn.unmeasured, hatched: zones.some(z => z.estimated && z.hatched), box, loops: area ? loops : [] });
 }
 
-function finish({ names, layers, grid, board, area, missing, warnings, totals, box, loops }) {
+const DSN_HOLES = /Specctra DSN/;
+
+function finish({ names, layers, grid, board, area, missing, warnings, totals, unmeasured, hatched = false, box, loops }) {
   totals.trace_length_mm = round(layers.reduce((sum, l) => sum + l.trace_length, 0), 2);
   const pct = v => (board > 0 ? round((v / board) * 100, 1) : null);
   const list = layers.map(l => ({
@@ -508,25 +700,35 @@ function finish({ names, layers, grid, board, area, missing, warnings, totals, b
   const [front, back] = [layers[0], layers.at(-1)];
   // Judge the figure that is shown, so the two never disagree.
   const difference = board > 0 && layers.length > 1 ? round((Math.abs(front.copper - back.copper) / board) * 100, 1) : null;
-  const unread = missing.layers || missing.tracks || missing.copper || missing.pour;
-  const status = difference === null || unread ? 'unknown' : difference <= BALANCE_LIMITS.balanced ? 'balanced' : difference <= BALANCE_LIMITS.moderate ? 'moderate' : 'high';
+  const unread = Boolean(missing.layers || missing.tracks || missing.copper || missing.pour || missing.drill && !DSN_HOLES.test(missing.drill));
+  const judge = v => (v <= BALANCE_LIMITS.balanced ? 'balanced' : v <= BALANCE_LIMITS.moderate ? 'moderate' : 'high');
+  // Text is not measured. When it could change the answer there is none.
+  let doubt = false;
+  if (difference !== null) {
+    const least = front.copper - back.copper - unmeasured.at(-1), most = front.copper - back.copper + unmeasured[0];
+    const ends = [least <= 0 && most >= 0 ? 0 : Math.min(Math.abs(least), Math.abs(most)), Math.max(Math.abs(least), Math.abs(most))];
+    doubt = ends.some(v => judge(round((v / board) * 100, 1)) !== judge(difference));
+  }
+  const status = difference === null || unread || hatched || doubt ? 'unknown' : judge(difference);
   const [more, less] = difference !== null && front.copper >= back.copper ? [list[0], list.at(-1)] : [list.at(-1), list[0]];
   const summary = layers.length < 2 ? 'A board with one copper layer has no opposite side to balance.'
     : difference === null ? 'The balance cannot be judged without the board area.'
-    : unread ? `Some copper could not be read. What could be measured differs by ${difference} percentage points.`
+    : unread ? `Some copper or holes could not be read. What could be measured differs by ${difference} percentage points.`
+    : hatched ? `Counted as solid copper, the hatched pours give a difference of ${difference} percentage points. Refill zones in KiCad to measure them.`
+    : doubt ? `What could be measured differs by ${difference} percentage points, but text or dashed lines on copper could change the result.`
     : status === 'balanced' ? `${names[0]} and ${names.at(-1)} differ by ${difference} percentage points, which is within the balanced range.`
     : `${more.layer} has ${difference} percentage points more copper than ${less.layer}. ${status === 'high'
       ? `Uneven copper can make the board bow or twist during soldering. Consider a copper pour or thieving on ${less.layer}.`
       : `Consider adding copper to ${less.layer} if the board is large or thin.`}`;
   return {
-    status, label: BALANCE_LABELS[status], difference_pp: difference, summary,
+    status, label: BALANCE_LABELS[status], difference_pp: difference, partial: unread, summary,
     board_area_mm2: board === null ? null : round(board, 2), layers: list, totals,
     map: grid && { cols: grid.cols, rows: grid.rows, cell_mm: grid.cell_mm.map(v => round(v, 3)) },
     warnings, outline: area ? { box, loops } : null,
   };
 }
 
-export const BALANCE_LABELS = { balanced: 'Balanced', moderate: 'Moderate imbalance', high: 'High imbalance', unknown: 'Not measured' };
+export const BALANCE_LABELS = { balanced: 'Balanced', moderate: 'Moderate imbalance', high: 'High imbalance', unknown: 'Unknown' };
 export const BALANCE_NOTE = 'Copper area is what remains inside the outline after drilling. Limits are a rule of thumb: ask your manufacturer about large or thin boards.';
 
 /** The MCP reply, shared by the browser tab and headless sessions. */

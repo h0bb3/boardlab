@@ -82,6 +82,15 @@ export function drawing(node, error = 0) {
   throw new Error(`This PCB has a drawing BoardLab cannot measure (${node[0]}). Its tracks can only be changed in KiCad.`);
 }
 
+/** A drawing on copper as KiCad plots it: a closed one can be only its line. As filling() in fabsrc.rs. */
+export function inked(node, error) {
+  const shape = drawing(node, error), fill = child(node, 'fill')?.[1];
+  const closed = /_(poly|rect|circle)$/.test(node[0]);
+  const solid = closed && (fill === undefined ? node[0].endsWith('_poly') || !(shape.r > 0) : !['no', 'none'].includes(fill));
+  if (solid) return { ...shape, filled: true };
+  return { ...shape, pts: closed ? [...shape.pts, shape.pts[0]] : shape.pts, r: shape.r || 0.05, filled: false };
+}
+
 /** Rotate by KiCad's counter-clockwise degrees, move, and turn Y up. */
 export function place(shape, [x, y], degrees) {
   const a = (degrees * Math.PI) / 180;

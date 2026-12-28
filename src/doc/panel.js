@@ -79,8 +79,8 @@ function exactBox({ outline, reaches = [] }) {
   return { box, width: tidy(box[2] - box[0], 9), height: tidy(box[3] - box[1], 9) };
 }
 
-/** Text and drawings on copper are not part of the DFM measurements. */
-export function drawsCopper(text) {
+// Text and drawings on copper are not part of the DFM measurements.
+function drawsCopper(text) {
   const forms = [...topLevelForms(text)];
   const table = forms.find(([start]) => /^\(\s*layers\b/.test(text.slice(start, start + 32)));
   // A drawing can name its layer by the user's alias.

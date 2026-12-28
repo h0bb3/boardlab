@@ -80,7 +80,10 @@ test('curved tracks, cutouts and copper outside the board', async () => {
 });
 
 test('the status follows the difference between the outer layers', async () => {
-  const block = (percent, layer) => zone(3, layer, rect(1, 1, 39, 29), { fill: [rect(2, 2, 2 + (1200 * percent) / 100 / 25, 27)] });
+  const block = (percent, layer) => {
+    const area = rect(2, 2, 2 + (1200 * percent) / 100 / 25, 27);
+    return zone(3, layer, area, { fill: [area] });
+  };
   for (const [front, back, status, difference] of [
     [60, 60, 'balanced', 0], [10, 25, 'balanced', 15], [10, 25.2, 'moderate', 15.2], [45, 25, 'moderate', 20], [45.2, 25, 'high', 20.2], [0, 70, 'high', 70],
   ]) {
@@ -89,13 +92,13 @@ test('the status follows the difference between the outer layers', async () => {
     near(m.layers[1].coverage_pct, back, 0.001);
     if (status === 'high') assert.match(m.summary, front > back ? /F\.Cu has .* thieving on B\.Cu/ : /B\.Cu has .* thieving on F\.Cu/);
   }
-  const four = await measure(kicad(zone(3, 'In1.Cu', rect(0, 0, 40, 30), { fill: [rect(0, 0, 40, 30)] }), { layers: FOUR }));
-  assert.deepEqual(four.layers.map(l => l.coverage_pct), [0, 100, 0, 0]);
+  const four = await measure(kicad(zone(3, 'In1.Cu', rect(1, 1, 39, 29), { fill: [rect(1, 1, 39, 29)] }), { layers: FOUR }));
+  assert.deepEqual(four.layers.map(l => l.coverage_pct), [0, 88.7, 0, 0]);
   assert.equal(four.status, 'balanced', 'inner layers are listed but not compared');
 });
 
 test('the map follows the proportions of the board, with the top row first', async () => {
-  const m = await measure(kicad(zone(3, 'F.Cu', rect(0, 0, 40, 30), { fill: [rect(0, 0, 20, 15)] })));
+  const m = await measure(kicad(zone(3, 'F.Cu', rect(0, 0, 20, 15), { fill: [rect(0, 0, 20, 15)] })));
   assert.deepEqual([m.map.cols, m.map.rows], [12, 9]);
   const map = m.layers[0].coverage_map;
   assert.deepEqual([map.length, map[0].length, map[0][0], map[0][11], map[8][0]], [9, 12, 1, 0, 0]);
@@ -135,18 +138,21 @@ test('a pour without a fill is estimated: clearances, priority, keepouts, narrow
   near((await measured(plane + pad + keepout)).copper_mm2, gap - 100, 0.005);
 });
 
-test('the saved fill counts until copper has been added in it', async () => {
+test('the saved fill counts until the copper on the board has changed', async () => {
   const fill = [rect(1, 1, 39, 14), rect(1, 16, 39, 29)];
-  const text = (more = '') => kicad(zone(3, 'B.Cu', rect(0, 0, 40, 30), { fill }) + part('5 5', smd(1, '0 0', 3, '2 2', 'B.Cu')) + track(1, '1 15', '39 15', 0.5, 'B.Cu') + more);
+  const text = (more = '') => kicad(zone(3, 'B.Cu', rect(1, 1, 39, 29), { fill }) + part('5 5', smd(1, '0 0', 3, '2 2', 'B.Cu') + smd(2, '0 20', 3, '2 2', 'B.Cu')) + track(1, '1 15', '39 15', 0.5, 'B.Cu') + more);
   const saved = await measure(text());
   assert.equal(saved.layers[1].pour, 'saved');
   near(saved.layers[1].by_kind_mm2.zones + saved.layers[1].by_kind_mm2.pads, 2 * 38 * 13, 1e-3);
+  const without = await measure(text().replace(/\(segment.*?\(net 1\)\)/s, ''));
+  assert.equal(without.layers[1].pour, 'estimated', 'the track that kept the halves apart is gone');
+  near(without.layers[1].by_kind_mm2.zones + without.layers[1].by_kind_mm2.pads, 38 * 28);
   const routed = await measure(text(track(2, '10 5', '30 5', 0.5, 'B.Cu')));
   assert.equal(routed.layers[1].pour, 'estimated');
-  assert.match(routed.warnings.join(), /added since a copper pour was last filled/);
+  assert.match(routed.warnings.join(), /does not match the copper on the board now/);
   assert.doesNotMatch(routed.warnings.join(), /use the fill saved/);
   // KiCad 5 drew each filled polygon with a pen as wide as its narrowest copper.
-  const old = await measure(kicad(zone(3, 'B.Cu', rect(0, 0, 40, 30), { fill: [rect(10, 10, 20, 20)], thin: 0.4 }), { version: 20171130 }));
+  const old = await measure(kicad(zone(3, 'B.Cu', rect(9.8, 9.8, 20.2, 20.2), { fill: [rect(10, 10, 20, 20)], thin: 0.4 }), { version: 20171130 }));
   near(old.layers[1].copper_mm2, 100 + 40 * 0.2 + Math.PI * 0.04);
 });
 
@@ -172,15 +178,103 @@ test('what cannot be read never passes as balanced', async () => {
   assert.equal(odd.status, 'unknown');
   assert.match(odd.summary, /could not be read/);
   const drawn = await measure(kicad('(gr_text "GND" (at 10 10) (layer "F.Cu") (effects (font (size 1 1))))'));
-  assert.match(drawn.warnings.join(), /Text and drawings on copper are not counted/);
+  assert.match(drawn.warnings.join(), /Text, dimensions and dashed lines on copper are not counted/);
   const empty = await measure(kicad(''));
   assert.deepEqual([empty.status, empty.layers.map(l => l.copper_mm2)], ['balanced', [0, 0]]);
+});
+
+// Found in review. The areas of pours come from a refill in KiCad 10.0.8.
+const GROUND = rect(1, 1, 39, 29);
+const GND_PAD = smd(1, '0 0', 3, '2 2', 'B.Cu');
+const back = async (body, options) => (await measure(kicad(body, options))).layers.at(-1);
+const poured = async (body, expected, share = 0.01) => {
+  const layer = await back(body);
+  // The KiCad figures are the pour with the pad inside it.
+  near(layer.by_kind_mm2.zones + layer.by_kind_mm2.pads, expected, share, body.slice(0, 300));
+  return layer;
+};
+
+test('dense grids and shallow arcs keep their area when rows are shared', async () => {
+  const edges = size => `(gr_rect (start 0 0) (end ${size}) (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts"))`;
+  const grid = (layer, y0, x1) => Array.from({ length: 970 }, (_, i) => track(1, `2 ${y0 + i * 0.2}`, `${x1} ${y0 + i * 0.2}`, 0.1, layer)).join('');
+  const uneven = await measure(kicad(grid('F.Cu', 2, 98) + grid('B.Cu', 2.03, 50), { edges: edges('100 200') }));
+  assert.equal(uneven.status, 'high');
+  near(uneven.difference_pp, 23.3, 0.03);
+  const even = await measure(kicad(grid('F.Cu', 2, 98) + grid('B.Cu', 2.03, 98), { edges: edges('100 200') }));
+  assert.equal(even.status, 'balanced');
+  for (const shift of [0, 0.1]) {
+    const arcs = Array.from({ length: 800 }, (_, i) => 2 + shift + 0.2 * i).map(y => `(arc (start 1 ${y}) (mid 2.5 ${y + 0.02}) (end 4 ${y}) (width 0.1) (layer "F.Cu") (net 1))`).join('');
+    const m = await measure(kicad(arcs, { edges: edges('5 200') }));
+    near(m.layers[0].copper_mm2, 246.31, 0.01, `arcs moved ${shift}`);
+    assert.equal(m.status, 'high');
+  }
+  const pads = Array.from({ length: 1440 }, (_, i) => `(pad "${i}" smd circle (at ${1.05 + 0.5 * (i % 6)} ${3 + 0.6 * Math.floor(i / 6)}) (size 0.3 0.3) (layers "F.Cu") ${net(1)})`).join('');
+  const round = await measure(kicad(part('0 0', pads), { edges: edges('4.6 150') }));
+  near(round.layers[0].copper_mm2, 1440 * Math.PI * 0.15 ** 2, 0.003);
+  assert.equal(round.status, 'balanced');
+});
+
+test('pours follow KiCad: islands, touching zones, curves, clearances and connections', async () => {
+  const pad = part('3 5', GND_PAD), ground = (options = {}) => zone(3, 'B.Cu', GROUND, options);
+  // A saved fill around a wide track that is gone.
+  const old = [rect(1, 1, 5, 29), rect(9, 1, 39, 29)];
+  assert.equal((await poured(ground({ fill: [old[0]] }) + pad, 1063.99)).pour, 'estimated');
+  await poured(zone(3, 'B.Cu', [[1, 1], [1, 1]]).replace(/\(polygon.*$/s, '(polygon (pts (xy 1 1) (arc (start 25 1) (mid 39 15) (end 25 29)) (xy 1 29))))') + pad, 979.87);
+  await poured(zone(3, 'B.Cu', rect(1, 1, 7, 29)) + zone(3, 'B.Cu', rect(6, 1, 39, 29), { more: '(priority 1)' }) + pad, 1063.99);
+  // Without any pad KiCad keeps the pour, whatever lies in it. With one, only what reaches it.
+  const front = part('3 5', smd(1, '0 0', 3, '2 2', 'F.Cu')), split = track(1, '20 1', '20 29', 1, 'B.Cu');
+  await poured(ground(), 1063.985);
+  await poured(ground() + front, 1063.985);
+  await poured(ground() + front + split, 1007.941);
+  await poured(ground() + pad + split, 503.971);
+  near((await back(ground() + pad + split + via(3, '30 15', 1, 0.5))).by_kind_mm2.zones, 503.971 - 4, 0.01, 'a loose via holds nothing');
+  const joined = await back(ground() + pad + split + via(3, '30 15', 1, 0.5) + part('30 20', smd(1, '0 0', 3, '2 2', 'F.Cu')) + track(3, '30 15', '30 20', 0.3));
+  near(joined.by_kind_mm2.zones, 1007.941 - 4, 0.01, 'a via to a pad on the front does');
+  // Loose pieces above a certain area stay.
+  const wall = track(1, '6 1.5', '6 28.5', 2, 'B.Cu');
+  const modes = '(island_removal_mode 2) (island_area_min 1)';
+  const kept = ground().replace('(fill yes', `(fill yes ${modes}`);
+  assert.ok((await back(ground() + pad + wall)).coverage_pct < 20);
+  near((await back(kept + pad + wall)).coverage_pct, 86.4, 0.01);
+  // Overrides in a pad or its footprint.
+  const tall = (n, more) => part('3 5', `${GND_PAD} (pad "2" smd rect (at 3 10) (size 2 ${n === 3 ? 27.5 : 27}) (layers "B.Cu") ${net(n)} ${n === 3 ? more : ''})`).replace('(pad "1"', `${n === 3 ? '' : more} (pad "1"`);
+  near((await back(ground() + tall(3, '(zone_connect 0)'))).coverage_pct, 12.7, 0.02);
+  near((await back(ground() + tall(1, '(clearance 0.15)'))).coverage_pct, 87.9, 0.01);
+  // Copper stays in the hole of a zone with priority.
+  const ring = zone(1, 'B.Cu', rect(10, 5, 35, 25), { more: '(priority 1)' }).replace(/\)\s*$/, ` (polygon ${xy(rect(12, 7, 33, 23))}))`);
+  const both = await back(ground() + ring + part('3 5', GND_PAD + smd(2, '19 10', 3, '1 1', 'B.Cu') + smd(3, '8 10', 1, '1 1', 'B.Cu')));
+  near(both.copper_mm2, 981.41, 0.02);
+});
+
+test('drawings, hollow pads and planes in a DSN are measured, and nothing is left out in silence', async () => {
+  const filled = await measure(kicad('(gr_rect (start 1 1) (end 39 29) (stroke (width 0) (type solid)) (fill yes) (layer "F.Cu"))'));
+  near(filled.layers[0].by_kind_mm2.drawings, 1064);
+  assert.equal(filled.status, 'high');
+  const custom = `(pad "1" smd custom (at 0 0) (size 0.5 0.5) (layers "F.Cu") ${net(1)} (options (clearance outline) (anchor circle)) (primitives (gr_circle (center 10 0) (end 0 0) (width 0.5) (fill no))))`;
+  near((await measure(kicad(part('10 15', custom)))).layers[0].copper_mm2, 31.42, 0.02);
+  const unread = async body => {
+    const m = await measure(kicad(body));
+    assert.equal(m.status, 'unknown', body);
+    assert.ok(m.warnings.length, body);
+  };
+  await unread(zone(3, 'Lost.Cu', GROUND, { fill: [GROUND] }));
+  await unread(zone(3, 'B.Cu', GROUND, { fill: [GROUND] }).replace(/\(filled_polygon.*$/s, '(filled_polygon (layer "B.Cu") (pts (xy 1 1) (xy ? 1) (xy 39 29))))'));
+  await unread('(via (at 10 10) (size 2) (layers "F.Cu" "B.Cu") (net 1))'.replace('(size 2)', '(size 2) (drill x)'));
+  await unread(`(gr_poly ${xy([[5, 5], [35, 25], [35, 5], [5, 25]])} (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts"))`);
+  const large = await measure(kicad('(gr_text "GROUND SIDE" (at 20 15) (layer "F.Cu") (effects (font (size 6 6) (thickness 1))))'));
+  assert.equal(large.status, 'unknown', 'a text that could matter');
+  assert.match(large.summary, /text or dashed lines/);
+  const dsn = `(pcb t (parser (string_quote ")) (resolution mm 1000) (unit mm)
+    (structure (layer A (type signal)) (layer B (type signal)) (boundary (rect pcb 0 0 40 30)) (plane A (circle B 24 20 15)) (via V) (rule (width 0.25) (clearance 0.2)))
+    (placement) (library (padstack V (shape (circle A 0.6)) (shape (circle B 0.6)) (attach off))) (network (net A)) (wiring (wire (path B 0.25 20 15 21 15) (net A))))`;
+  const m = await measure(dsn, 'test.dsn');
+  near(m.layers[1].coverage_pct, 37.7, 0.01);
 });
 
 test('demo boards: ground on one side is a high imbalance, also after routing and from a DSN', async () => {
   for (const [id, layer, zoned] of [['ecc83', 'B.Cu', 0.5], ['sonde_xilinx', 'B.Cu', 0.6], ['pic_programmer', 'B.Cu', 0.6], ['ecc83-dsn', 'bottom_cu', 0.6], ['sonde_xilinx-dsn', 'bottom_copper', 0.6]]) {
     const m = measureCopper(await demo(id)), back = m.layers.at(-1);
-    assert.deepEqual([m.status, back.layer, back.pour], ['high', layer, id.endsWith('dsn') ? 'estimated' : 'saved'], id);
+    assert.deepEqual([m.status, back.layer, back.pour], ['high', layer, 'estimated'], id);
     assert.ok(back.by_kind_mm2.zones > zoned * m.board_area_mm2 && m.layers[0].by_kind_mm2.zones === 0, id);
     assert.ok(back.coverage_map.flat().every(v => v === null || (v >= 0 && v <= 1)));
   }

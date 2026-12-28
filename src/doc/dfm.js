@@ -4,7 +4,7 @@
 import { viaDrills } from './drills.js';
 import { displayPcbText } from './explain.js';
 import { gap, insidePolygon, padShape, pointToSegment, trackShape, boxShape } from './geometry.js';
-import { drawing, DRAWN, extremes, isEdge, place, shapeEdges } from './hidden.js';
+import { drawing, DRAWN, extremes, inked, isEdge, place, shapeEdges } from './hidden.js';
 import { child, children, parse, topLevelForms } from './kicad.js';
 import { edgeShape, joinLoops } from './stl.js';
 
@@ -167,7 +167,7 @@ function kicadPad(pad, origin, turn, ref, tie, copperLayers, missing) {
     (custom && !primitives.length);
   const drawn = custom ? primitives.flatMap(n => {
     try {
-      if (Array.isArray(n) && DRAWN.test(n[0])) return [edgeShape(n, CURVE)];
+      if (Array.isArray(n) && DRAWN.test(n[0])) return [inked(n, CURVE)];
     } catch { /* Incomplete primitive. */ }
     unread = true;
     return [];
@@ -229,7 +229,7 @@ function padLayers(pad, names, stack) {
 
 function readKicadBoard(text, names) {
   const nets = new Map([['0', '']]);
-  const items = [], edges = [], forms = [], reaches = [];
+  const items = [], edges = [], forms = [], reaches = [], footprints = [];
   let viaSizes = null, viaCount = 0;
   const missing = {};
   let unread = 0;
@@ -346,6 +346,7 @@ function readKicadBoard(text, names) {
       const ref = children(node, 'property').find(n => n[1] === 'Reference')?.[2]
         ?? children(node, 'fp_text').find(n => n[1] === 'reference')?.[2] ?? '';
       const pads = children(node, 'pad');
+      footprints.push({ node, origin, turn });
       // A net tie joins the nets of each group on purpose, and only those.
       const ties = (child(node, 'net_tie_pad_groups') ?? []).slice(1).map(g => g.split(',').map(s => s.trim()));
       for (const n of node) if (Array.isArray(n) && isEdge(n)) addEdge(n, origin, turn);
@@ -360,7 +361,7 @@ function readKicadBoard(text, names) {
           }
         }
         const lands = padLayers(pad, names, stackLayers(pad, PADS)).map((p, i) => ({
-          ...kicadPad(p, origin, turn, ref, tie, names, missing), net: netOf(pad), again: i > 0,
+          ...kicadPad(p, origin, turn, ref, tie, names, missing), net: netOf(pad), again: i > 0, footprint: node,
         }));
         // A thermal via drawn as a pad has one hole but can have different
         // land diameters. Use the smallest for JLCPCB's surcharge too.
@@ -383,7 +384,7 @@ function readKicadBoard(text, names) {
   if (!/^\s*\(\s*kicad_pcb\b/.test(text) || text.slice(last).trim() !== ')') {
     missing.layers = missing.outline = missing.tracks = missing.drill = 'The KiCad board file is missing or incomplete.';
   }
-  return { items, edges, loops, reaches, open: open + unread, missing, canonical, netOf };
+  return { items, edges, loops, reaches, open: open + unread, missing, canonical, netOf, footprints };
 }
 
 const dsnNumber = v => typeof v === 'string' && v !== '' && Number.isFinite(Number(v));
@@ -500,7 +501,8 @@ function readInspection(inspect, text, names) {
       continue;
     }
     items.push({
-      kind: 'via', name: 'via', net: netOf(v), layers: all, copper: true,
+      kind: 'via', name: 'via', net: netOf(v), copper: true,
+      layers: all.filter(l => l >= (v.from_layer ?? 0) && l <= (v.to_layer ?? all.length - 1)),
       shapes: [{ pts: [[v.x_mm, v.y_mm]], r: v.radius_mm }],
     });
   }
@@ -717,7 +719,7 @@ export function readBoard({ inspect, boardBytes }) {
   if (!names.length || names.some(n => !n) || new Set(names).size !== names.length) missing.layers = LAYER_TABLE;
   const area = ring => Math.abs(ring.reduce((sum, [x, y], i) => sum + x * ring.at(i - 1)[1] - y * ring.at(i - 1)[0], 0));
   const contour = read.loops.reduce((best, ring) => (!best || area(ring) > area(best) ? ring : best), null);
-  if (contour && (crossesItself(contour) || read.loops.some(loop => loop !== contour && !loop.every(p => insidePolygon(p, contour))))) missing.outline = OUTLINE;
+  if (contour && (read.loops.some(crossesItself) || read.loops.some(loop => loop !== contour && !loop.every(p => insidePolygon(p, contour))))) missing.outline = OUTLINE;
   return { ...read, contour, outline: contour ? boxOf([{ pts: contour, r: 0 }]) : null };
 }
 

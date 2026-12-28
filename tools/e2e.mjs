@@ -3968,7 +3968,7 @@ async function checkCopperBalance(cdp, sessionId, shotDir, mobile) {
     assert.equal(reply.status, 'high', demo);
     assert.match(await text('balance-status'), /^High imbalance · \d/);
     assert.match(await text('balance-summary'), /Consider a copper pour or thieving on (F\.Cu|top_cu)/);
-    assert.equal((await text('balance-layers')).includes('pour estimated'), demo.endsWith('dsn'));
+    assert.match(await text('balance-layers'), /pour estimated/);
     await shot(demo);
     if (demo === 'ecc83') {
       await press("document.getElementById('theme-btn')");

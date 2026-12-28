@@ -175,13 +175,13 @@ and RS-274X Gerber + Excellon drill export.
   approximate. Always confirm the manufacturer's current
   specification. Copper pours are not measured, and BoardLab never places orders.
 - **Copper balance:** Open **Checks → Copper balance** to see how much copper each
-  layer has, in mm² and % of the board, split into pads, vias, tracks and zones.
+  layer has, in mm² and % of the board, split into pads, vias, tracks, drawings and zones.
   A map per layer shows where copper is missing. The difference between the two
   sides is **Balanced** up to 15 percentage points, **Moderate imbalance** up to 20
   and **High imbalance** above that, when the board may bow during soldering. Pours
-  use the fill saved in the KiCad file. Without one, or when tracks have been added
-  since, the area is estimated and marked so. Text and drawings on copper are not
-  counted. Agents use `copper_balance`.
+  use the fill saved in the KiCad file. Without one, or when the copper has changed
+  since, the area is estimated and marked so. Text on copper is not counted, and
+  the result is **Unknown** when that or something unreadable could change it. Agents use `copper_balance`.
 - **Gerber ZIP:** After **Generate Gerbers & Excellon drill** in Export,
   **Download Gerber ZIP** packs the Gerber and drill files in one archive to
   upload to a PCB manufacturer. The outline Gerber includes cutouts and true
