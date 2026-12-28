@@ -398,16 +398,20 @@ non-obvious facts here in the same commit as the work.
   as refilled on 2026-12-28. Each zone is judged alone: when no piece of it reaches a
   pad all stay, otherwise only the pieces that do. The way to the pad can go through
   any copper of the net, such as stitching vias and another pour, so `connect` joins
-  all pieces on all layers first. A loose via or track leads nowhere. The areas
+  all pieces on all layers first. A loose via or track leads nowhere. When the answer
+  hangs on a piece that the estimate removes, or keeps only through a pour beside it,
+  it is `unknown`: KiCad decides that on details such as the width where they meet and
+  what fills the place of a removed piece. Do not chase each case instead. The areas
   in `copper-balance.test.js` come from those refills. Rows have a cap (`MAX_WORK`).
   Above it cuts merge, and such rows are measured at random heights, never half way
   up, or grids alias again. Filled drawings on copper count. Text, dimensions, dashed
   lines and hatched drawings do not, but the largest area they could have makes the
   answer `unknown` when it could change it. Overlapping or nested cutouts make the
   outline unverified in DFM, the panel and the Fab drawing too.
-  Compared on 2026-12-28 with KiCad's own fill on its original demos: 0.5
-  percentage points too much on ECC83, 1.7 on Sonde Xilinx, 1.5 on PIC Programmer,
-  0.8 on Video and 3.5 on Complex Hierarchy, which has 155 zones. The inspection has no
+  Compared on 2026-12-28 with KiCad's own fill on its original demos: 0.5 percentage
+  points too much on ECC83, 0.8 on Video and 1.1 on Complex Hierarchy, which has 155
+  zones, and 0.8 too little on Sonde Xilinx and 0.4 on PIC Programmer, where a box
+  stands for each text in the pour. The inspection has no
   outline for a DSN plane, only `has_pour`, so read planes from the DSN. An
   unverified outline, unreadable copper or a hatched pour without a current fill
   gives `unknown`, never Balanced. The

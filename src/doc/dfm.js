@@ -721,7 +721,7 @@ export function readBoard({ inspect, boardBytes }) {
   const contour = read.loops.reduce((best, ring) => (!best || area(ring) > area(best) ? ring : best), null);
   const cutouts = read.loops.filter(loop => loop !== contour), box = loop => boxOf([{ pts: loop, r: 0 }]);
   // A cutout in a cutout, or the same one twice, is no hole in the board either.
-  const nested = cutouts.some((a, i) => cutouts.some((b, j) => i !== j && (insidePolygon(a[0], b) || box(a).every((v, k) => Math.abs(v - box(b)[k]) < 1e-3))));
+  const nested = cutouts.some((a, i) => cutouts.some((b, j) => i !== j && (a.flatMap((p, k) => [p, p.map((v, n) => (v + a.at(k - 1)[n]) / 2)]).some(p => insidePolygon(p, b) && segments({ pts: b, filled: true }).every(([s, t]) => pointToSegment(p, s, t) > 1e-3)) || box(a).every((v, k) => Math.abs(v - box(b)[k]) < 1e-3))));
   if (contour && (cross(read.loops) || nested || cutouts.some(loop => !loop.every(p => insidePolygon(p, contour))))) missing.outline = OUTLINE;
   return { ...read, contour, outline: contour ? boxOf([{ pts: contour, r: 0 }]) : null };
 }

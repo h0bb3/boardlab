@@ -277,7 +277,9 @@ test('second review: loose vias, zones that touch or nest, rims, dashed lines an
   const pp = async (body, expected, share = 0.02) => {
     const m = await measure(kicad(body));
     near(m.difference_pp, expected, share, body.slice(0, 200));
-    assert.equal(m.status, 'high');
+    // The answer hangs on a loose piece, so it can also be left open.
+    assert.ok(['high', 'unknown'].includes(m.status), m.status);
+    if (m.status === 'unknown') assert.match(m.summary, /loose pieces .* Refill zones/);
   };
   // Two pours that only a via joins do not hold each other.
   await pp(zone(3, 'F.Cu', GROUND) + ground() + pad + split + via(3, '25 15', 0.8, 0.4), 77);
@@ -300,7 +302,8 @@ test('second review: loose vias, zones that touch or nest, rims, dashed lines an
   assert.equal(lost.status, 'unknown');
   const cutout = ring => `(gr_poly ${xy(ring)} (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts"))`;
   const [a, b] = [rect(5, 5, 21, 21), rect(10, 10, 35, 25)];
-  for (const body of [cutout(a) + cutout(b), cutout(a) + cutout(a), cutout(a) + cutout(rect(8, 8, 12, 12))]) assert.equal((await measure(kicad(body))).status, 'unknown');
+  const turned = [...b.slice(1), b[0]];
+  for (const body of [cutout(a) + cutout(b), cutout(rect(5, 5, 20, 20)) + cutout(rect(10, 5, 25, 20)), cutout(a) + cutout(turned), cutout(a) + cutout(a), cutout(a) + cutout(rect(8, 8, 12, 12))]) assert.equal((await measure(kicad(body))).status, 'unknown');
   assert.equal((await measure(kicad(cutout(a) + cutout(rect(25, 5, 35, 25))))).board_area_mm2, 1200 - 256 - 200);
 });
 
@@ -316,11 +319,44 @@ test('pour pieces are connected through vias, other pours and layers', async () 
   assert.ok(await size(ground + pad + split + via(3, '30 15', 0.8, 0.4) + zone(3, 'F.Cu', rect(8, 13, 32, 17))) < 505);
   // The front pour is cut in two as well.
   assert.ok(await size(ground + pad + split + stitched + zone(3, 'F.Cu', rect(8, 13, 32, 17)) + track(1, '20 1', '20 29', 1)) < 505);
+  // Lands of different sizes belong to one via.
+  const sized = via(3, '30 15', 0.8, 0.4, '(padstack (mode front_inner_back) (layer "Inner" (size 0.8)) (layer "B.Cu" (size 1)))');
+  assert.ok(await size(ground + pad + split + via(3, '10 15', 0.8, 0.4) + sized + track(3, '10 15', '30 15', 0.3)) > 990);
+  // Pours that share an edge, upright or level.
+  const edge = (a, b, x) => zone(3, 'B.Cu', a) + zone(3, 'B.Cu', b, { more: '(priority 1)' }) + pad + x;
+  assert.ok(await size(edge(rect(1, 1, 39, 24), rect(1, 24, 39, 29), track(1, '20 1', '20 24', 1, 'B.Cu'))) > 980);
+  assert.ok(await size(edge(rect(1, 1, 30, 29), rect(30, 1, 39, 29), track(1, '1 15', '30 15', 1, 'B.Cu'))) > 960);
   // A small pour on the same side that goes round the end of the track.
   const short = track(1, '20 1', '20 24', 1, 'B.Cu');
   const halves = zone(3, 'B.Cu', rect(1, 1, 39, 24));
   assert.ok(await size(halves + zone(3, 'B.Cu', rect(15, 23, 25, 29), { more: '(priority 1)' }) + pad + short) > 830);
   assert.ok(await size(halves + pad + short) < 440);
+});
+
+test('third review: the verdict is that of a refill in KiCad 10.0.8, or left open', async () => {
+  const at = (n, x, y, w, h, more = '', layer = 'B.Cu') => `(pad "${x}/${y}" smd rect (at ${x} ${y}) (size ${w} ${h}) (layers "${layer}") ${more} ${net(n)})`;
+  const ground = (outline, more = '') => zone(3, 'B.Cu', outline, { more }), first = '(priority 1)';
+  const wall = track(1, '4.5 3.5', '4.5 28.5', 1, 'B.Cu'), ends = at(1, 4.5, 3.5, 1, 1) + at(1, 4.5, 28.5, 1, 1), left = at(3, 2, 9, 1, 1);
+  const low = rect(1, 3, 39, 29), base = ground(low) + wall + part('0 0', left + ends);
+  const vias = more => [2, 9].map(x => via(3, `${x} 7`, 0.8, 0.4, more)).join('');
+  const front = zone(3, 'F.Cu', rect(1, 1, 10, 9));
+  const sizes = '(padstack (mode front_inner_back) (layer "Inner" (size 0.8)) (layer "B.Cu" (size 1)))';
+  const mirrored = '(gr_text "GND" (at 6 2.2) (layer "B.Cu") (effects (font (size 1 1) (thickness 0.18)) (justify mirror)))';
+  for (const [what, body, truth] of [
+    ['a strip of 0.18 mm', ground([[1, 3], [7, 3], [7, 1], [39, 1], [39, 29], [1, 29]]) + ground([[1, 1], [8, 1], [8, 2.18], [3, 2.18], [3, 4], [1, 4]], first) + wall + part('0 0', left + ends + at(1, 6.4, 1.1, 6.4, 0.8)), 'balanced'],
+    ['a pour in the place of another', ground(low) + zone(2, 'B.Cu', rect(1, 3, 36, 29), { more: first }) + wall + part('0 0', at(2, 2, 9, 1, 1) + ends + at(3, 37.5, 10, 1, 1)), 'high'],
+    ['a pour that shares an edge', base + ground(rect(1, 1, 9, 3), first), 'high'],
+    ['lands of two sizes', base + front + vias(sizes), 'high'],
+    ['lands that come back', base + front + vias('(remove_unused_layers yes) (keep_end_layers no)'), 'high'],
+    ['a pad with a clearance of its own', ground(low) + track(1, '7 5', '7 28.5', 1, 'B.Cu') + part('0 0', left + at(1, 7, 1.8, 1, 1, '(clearance 1.5)')), 'balanced'],
+    ['a text in a neck', zone(3, 'F.Cu', GROUND) + ground(GROUND) + track(1, '6 4', '6 29', 1, 'B.Cu') + mirrored + part('3 5', `(pad "1" thru_hole circle (at 0 0) (size 2 2) (drill 1) (layers "*.Cu") ${net(3)})`), 'high'],
+  ]) {
+    const m = await measure(kicad(body));
+    assert.ok([truth, 'unknown'].includes(m.status), `${what}: ${m.status} ${m.difference_pp}`);
+    if (/edge|lands/.test(what)) assert.ok(m.difference_pp > 70, `${what}: ${m.difference_pp}`);
+  }
+  // An ordinary stitched board gets an answer.
+  assert.equal((await measure(kicad(base + front + vias('')))).status, 'high');
 });
 
 test('a fill with very many corners does not exhaust the stack', async () => {
