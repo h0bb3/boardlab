@@ -695,9 +695,9 @@ function openDoubt(items, inspect, open) {
   return !open.length && !pinsJoined(items, pins) ? 'The measured copper does not confirm a path between every connected pair of pins.' : '';
 }
 
-// A contour that crosses itself, like a bow tie, encloses no single board.
-function crossesItself(ring) {
-  const edges = ring.map((b, i) => [ring.at(i - 1), b]).sort((p, q) => Math.min(p[0][0], p[1][0]) - Math.min(q[0][0], q[1][0]));
+// Contours that cross themselves, like a bow tie, or each other enclose no single board.
+function cross(rings) {
+  const edges = rings.flatMap(ring => ring.map((b, i) => [ring.at(i - 1), b])).sort((p, q) => Math.min(p[0][0], p[1][0]) - Math.min(q[0][0], q[1][0]));
   // The distance of p from the line through a and b, signed by side.
   const off = ([a, b], p) => ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / (Math.hypot(b[0] - a[0], b[1] - a[1]) || 1);
   const apart = (e, f) => { const [s, t] = f.map(p => off(e, p)); return (s > 1e-3 && t < -1e-3) || (s < -1e-3 && t > 1e-3); };
@@ -719,7 +719,10 @@ export function readBoard({ inspect, boardBytes }) {
   if (!names.length || names.some(n => !n) || new Set(names).size !== names.length) missing.layers = LAYER_TABLE;
   const area = ring => Math.abs(ring.reduce((sum, [x, y], i) => sum + x * ring.at(i - 1)[1] - y * ring.at(i - 1)[0], 0));
   const contour = read.loops.reduce((best, ring) => (!best || area(ring) > area(best) ? ring : best), null);
-  if (contour && (read.loops.some(crossesItself) || read.loops.some(loop => loop !== contour && !loop.every(p => insidePolygon(p, contour))))) missing.outline = OUTLINE;
+  const cutouts = read.loops.filter(loop => loop !== contour), box = loop => boxOf([{ pts: loop, r: 0 }]);
+  // A cutout in a cutout, or the same one twice, is no hole in the board either.
+  const nested = cutouts.some((a, i) => cutouts.some((b, j) => i !== j && (insidePolygon(a[0], b) || box(a).every((v, k) => Math.abs(v - box(b)[k]) < 1e-3))));
+  if (contour && (cross(read.loops) || nested || cutouts.some(loop => !loop.every(p => insidePolygon(p, contour))))) missing.outline = OUTLINE;
   return { ...read, contour, outline: contour ? boxOf([{ pts: contour, r: 0 }]) : null };
 }
 

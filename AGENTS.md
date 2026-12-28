@@ -388,20 +388,22 @@ non-obvious facts here in the same commit as the work.
   instead of 38% depending on its position. Copper comes from `readBoard`
   in `dfm.js`, less drilled holes, unused lands and what lies outside the outline.
   `unusedLands` follows `unused.rs`, except that a track never takes over the net of
-  a pad. Pours use KiCad's saved fill until copper of another net lies in it, or a
-  refill would change it by more than 5% of the board (`REFILL`). Then the copper has
-  changed since, and the zone is estimated as if filled again. The demo boards are
+  a pad. Pours use KiCad's saved fill until copper of another net lies in it. Then
+  the zone is estimated as if filled again. A fill that differs from the estimate by
+  more than 5% of the board (`REFILL`) can be old, or the estimate can be wrong. The
+  estimate is shown, but the answer is `unknown` unless both give the same one. The demo boards are
   saved with the fill of tracks they no longer have, so ECC83's B.Cu is estimated at
   82% and not the saved 58%. That is not a bug. The estimate leaves out necks under
   the zone's minimum width, but not thermal gaps. Loose pieces follow KiCad 10.0.8,
-  as refilled on 2026-12-28: touching zones of a net count as one, a pour where no
-  piece reaches a pad stays whole, and otherwise only the pieces that do. A loose via
-  or track holds nothing, but a via joined to a pad on another layer does. The areas
+  as refilled on 2026-12-28. Each zone is judged alone: when no piece reaches a pad
+  all stay, otherwise only the pieces that do. A loose via or track holds nothing. One
+  joined to a pad by copper outside the zone does, also through another pour. The areas
   in `copper-balance.test.js` come from those refills. Rows have a cap (`MAX_WORK`).
   Above it cuts merge, and such rows are measured at random heights, never half way
-  up, or grids alias again. Filled drawings on copper count. Text, dimensions and
-  dashed lines do not, but the largest area they could have makes the answer
-  `unknown` when it could change it.
+  up, or grids alias again. Filled drawings on copper count. Text, dimensions, dashed
+  lines and hatched drawings do not, but the largest area they could have makes the
+  answer `unknown` when it could change it. Overlapping or nested cutouts make the
+  outline unverified in DFM, the panel and the Fab drawing too.
   Compared on 2026-12-28 with KiCad's own fill on its original demos: 0.5
   percentage points too much on ECC83, 1.7 on Sonde Xilinx, 1.5 on PIC Programmer,
   0.8 on Video and 3.5 on Complex Hierarchy, which has 155 zones. The inspection has no

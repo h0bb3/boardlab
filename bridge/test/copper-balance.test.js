@@ -178,7 +178,7 @@ test('what cannot be read never passes as balanced', async () => {
   assert.equal(odd.status, 'unknown');
   assert.match(odd.summary, /could not be read/);
   const drawn = await measure(kicad('(gr_text "GND" (at 10 10) (layer "F.Cu") (effects (font (size 1 1))))'));
-  assert.match(drawn.warnings.join(), /Text, dimensions and dashed lines on copper are not counted/);
+  assert.match(drawn.warnings.join(), /Text, dimensions, dashed lines and hatched drawings on copper are not counted/);
   const empty = await measure(kicad(''));
   assert.deepEqual([empty.status, empty.layers.map(l => l.copper_mm2)], ['balanced', [0, 0]]);
 });
@@ -263,12 +263,52 @@ test('drawings, hollow pads and planes in a DSN are measured, and nothing is lef
   await unread(`(gr_poly ${xy([[5, 5], [35, 25], [35, 5], [5, 25]])} (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts"))`);
   const large = await measure(kicad('(gr_text "GROUND SIDE" (at 20 15) (layer "F.Cu") (effects (font (size 6 6) (thickness 1))))'));
   assert.equal(large.status, 'unknown', 'a text that could matter');
-  assert.match(large.summary, /text or dashed lines/);
+  assert.match(large.summary, /text or drawings/);
   const dsn = `(pcb t (parser (string_quote ")) (resolution mm 1000) (unit mm)
     (structure (layer A (type signal)) (layer B (type signal)) (boundary (rect pcb 0 0 40 30)) (plane A (circle B 24 20 15)) (via V) (rule (width 0.25) (clearance 0.2)))
     (placement) (library (padstack V (shape (circle A 0.6)) (shape (circle B 0.6)) (attach off))) (network (net A)) (wiring (wire (path B 0.25 20 15 21 15) (net A))))`;
   const m = await measure(dsn, 'test.dsn');
   near(m.layers[1].coverage_pct, 37.7, 0.01);
+});
+
+test('second review: loose vias, zones that touch or nest, rims, dashed lines and saved fills', async () => {
+  const pad = part('3 5', GND_PAD), split = track(1, '6 1.5', '6 28.5', 1, 'B.Cu'), ground = (outline = GROUND, options = {}) => zone(3, 'B.Cu', outline, options);
+  const hole = (z, ring) => z.replace(/\)\s*$/, ` (polygon ${xy(ring)}))`);
+  const pp = async (body, expected, share = 0.02) => {
+    const m = await measure(kicad(body));
+    near(m.difference_pp, expected, share, body.slice(0, 200));
+    assert.equal(m.status, 'high');
+  };
+  // Two pours that only a via joins do not hold each other.
+  await pp(zone(3, 'F.Cu', GROUND) + ground() + pad + split + via(3, '25 15', 0.8, 0.4), 77);
+  // Each zone keeps its own pieces.
+  await pp(ground(rect(1, 1, 8, 29)) + ground(rect(8, 1, 39, 29), { more: '(priority 1)' }) + pad + split, 84);
+  await pp(hole(ground(), rect(4.3, 1.5, 38.5, 28.5)) + ground(rect(6, 3, 37, 27)) + pad, 73.7);
+  // A pad that reaches 0.1 mm into the pour holds it.
+  await pp(ground() + part('3 5', GND_PAD + smd(2, '22 -4.15', 3, '2 0.5', 'B.Cu')) + split, 86.4);
+  // A dashed line can cut a pour in two.
+  const dashed = await measure(kicad(ground() + pad + '(gr_line (start 6 1) (end 6 29) (stroke (width 0.15) (type dash)) (layer "B.Cu"))'));
+  assert.ok(dashed.difference_pp < 13, `${dashed.difference_pp}`);
+  assert.match(dashed.warnings.join(), /dashed lines/);
+  // A saved fill that disagrees with the estimate, with no copper to prove it old, leaves the answer open.
+  const differs = await measure(kicad(ground(GROUND, { fill: [rect(1, 1, 5, 29)] }) + pad));
+  assert.equal(differs.status, 'unknown');
+  assert.match(differs.summary, /saved fill .* Refill zones/);
+  const hatched = await measure(kicad('(gr_rect (start 1 1) (end 39 29) (stroke (width 0.2) (type solid)) (fill hatch) (layer "F.Cu"))'));
+  assert.equal(hatched.status, 'unknown');
+  const lost = await measure(kicad(zone(3, 'B.Cu', GROUND, { fill: [GROUND] }).replace('(layer "B.Cu")', '(layers "F&B.Cu")').replace('(filled_polygon (layer "B.Cu")', '(filled_polygon (layer "Lost.Cu")')));
+  assert.equal(lost.status, 'unknown');
+  const cutout = ring => `(gr_poly ${xy(ring)} (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts"))`;
+  const [a, b] = [rect(5, 5, 21, 21), rect(10, 10, 35, 25)];
+  for (const body of [cutout(a) + cutout(b), cutout(a) + cutout(a), cutout(a) + cutout(rect(8, 8, 12, 12))]) assert.equal((await measure(kicad(body))).status, 'unknown');
+  assert.equal((await measure(kicad(cutout(a) + cutout(rect(25, 5, 35, 25))))).board_area_mm2, 1200 - 256 - 200);
+});
+
+test('a fill with very many corners does not exhaust the stack', async () => {
+  const teeth = [...Array.from({ length: 130000 }, (_, i) => [2 + (i % 2), +(2 + i * 0.001).toFixed(3)]), [10, 132], [10, 2]];
+  const m = await measure(kicad(zone(3, 'B.Cu', rect(1, 1, 39, 133)) + zone(3, 'F.Cu', rect(1, 1, 39, 133), { fill: [teeth] }),
+    { edges: '(gr_rect (start 0 0) (end 40 134) (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts"))' }));
+  assert.ok(m.layers[1].coverage_pct > 90);
 });
 
 test('demo boards: ground on one side is a high imbalance, also after routing and from a DSN', async () => {
