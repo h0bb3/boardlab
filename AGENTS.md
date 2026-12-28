@@ -395,9 +395,10 @@ non-obvious facts here in the same commit as the work.
   saved with the fill of tracks they no longer have, so ECC83's B.Cu is estimated at
   82% and not the saved 58%. That is not a bug. The estimate leaves out necks under
   the zone's minimum width, but not thermal gaps. Loose pieces follow KiCad 10.0.8,
-  as refilled on 2026-12-28. Each zone is judged alone: when no piece reaches a pad
-  all stay, otherwise only the pieces that do. A loose via or track holds nothing. One
-  joined to a pad by copper outside the zone does, also through another pour. The areas
+  as refilled on 2026-12-28. Each zone is judged alone: when no piece of it reaches a
+  pad all stay, otherwise only the pieces that do. The way to the pad can go through
+  any copper of the net, such as stitching vias and another pour, so `connect` joins
+  all pieces on all layers first. A loose via or track leads nowhere. The areas
   in `copper-balance.test.js` come from those refills. Rows have a cap (`MAX_WORK`).
   Above it cuts merge, and such rows are measured at random heights, never half way
   up, or grids alias again. Filled drawings on copper count. Text, dimensions, dashed

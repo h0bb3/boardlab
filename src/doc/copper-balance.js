@@ -415,26 +415,31 @@ function readDrawings(text, names, read) {
 
 const meets = (a, b) => a[0] < b[1] && b[0] < a[1];
 
-/** What KiCad keeps of a pour: pieces that hang together by its minimum width and reach a pad of
- * their own net. core is the pour made narrower by half that width all round, so a neck that is too
- * thin is already cut there. reach is the same half width. */
-function keepJoined(pour, core, own, reach, rows, { islands, least }) {
-  const { at, h } = rows, parent = [], anchored = [], areas = [];
+/** Groups that can be joined. */
+function groups() {
+  const parent = [];
   const root = i => {
     while (parent[i] !== i) i = parent[i] = parent[parent[i]];
     return i;
   };
+  const add = () => parent.push(parent.length) - 1;
+  const unite = (a, b) => {
+    const [x, y] = [root(a), root(b)];
+    if (x !== y) parent[x] = y;
+  };
+  return { add, root, unite };
+}
+
+/** The pieces of a pour that hang together by its minimum width, as [from, to, piece] in each row, and
+ * their areas. core is the pour made narrower by half that width all round, so a neck that is too thin
+ * is already cut there. reach is the same half width. */
+function piecesOf(pour, core, reach, rows) {
+  const { at, h } = rows, { add, root, unite } = groups(), areas = new Map();
   let above = [];
   const pieces = core.map((spans, row) => {
     const now = spans.map(span => {
-      const id = parent.push(parent.length) - 1;
-      anchored.push(false);
-      areas.push(0);
-      for (const [other, before] of above) {
-        if (!meets(span, other)) continue;
-        const [a, b] = [root(id), root(before)];
-        if (a !== b) parent[a] = b;
-      }
+      const id = add();
+      for (const [other, before] of above) if (meets(span, other)) unite(id, before);
       return [span, id];
     });
     above = now;
@@ -455,17 +460,8 @@ function keepJoined(pour, core, own, reach, rows, { islands, least }) {
       if (near) return [[span[0], span[1], root(near[1])]];
     }
   }));
-  // A pad can lie in the rim alone.
-  shared.forEach((spans, row) => {
-    for (const span of spans) {
-      const id = span[2];
-      areas[id] += (span[1] - span[0]) * h[row];
-      anchored[id] ||= own[row].some(o => meets(span, o));
-    }
-  });
-  // A pour that reaches no pad at all is left as it is.
-  const all = islands === 1 || !anchored.some((yes, i) => yes && root(i) === i);
-  return shared.map(spans => spans.filter(([, , id]) => all || anchored[id] || (islands === 2 && areas[id] >= least)).map(([a, b]) => [a, b]));
+  shared.forEach((spans, row) => { for (const [a, b, id] of spans) areas.set(id, (areas.get(id) ?? 0) + (b - a) * h[row]); });
+  return { shared, areas };
 }
 
 /** Everything the card and the tool show, measured once per PCB. */
@@ -580,40 +576,50 @@ export function measureCopper({ inspect, boardBytes }) {
     return out.map((spans, i) => overlap(without(join(spans), join(cuts[i])), inside[rows.first + i]));
   }
 
-  // The items a zone can hang on: those joined to a pad by copper outside that zone, which can be a pour on
-  // another layer. As in KiCad, a loose via or track holds nothing.
   const over = (a, b) => a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
-  const byNet = new Map();
-  function clusters(net) {
-    if (byNet.has(net)) return byNet.get(net);
-    const mine = copper.filter(i => i.net === net), seen = new Set(), found = [];
-    for (const first of mine) {
-      if (seen.has(first)) continue;
-      const items = [first];
-      seen.add(first);
-      for (const item of items) {
-        for (const other of mine) {
-          if (seen.has(other) || !over(item.box, other.box) || !other.layers.some(l => item.layers.includes(l))) continue;
-          if (!item.shapes.some(a => other.shapes.some(b => gap(a, b) <= 0))) continue;
-          seen.add(other);
-          items.push(other);
-        }
+  // Every piece of every pour, joined with the pads, vias and tracks of its net and with other pours, on all
+  // layers. As in KiCad, a piece counts as connected when that leads to a pad. A loose via leads nowhere.
+  const net = groups(), padded = new Set();
+  function connect() {
+    const node = new Map(), mine = new Map();
+    for (const zone of zones) if (zone.net && !mine.has(zone.net)) mine.set(zone.net, []);
+    for (const item of copper) {
+      if (!mine.has(item.net)) continue;
+      node.set(item, net.add());
+      for (const other of mine.get(item.net)) {
+        if (!over(item.box, other.box) || !other.layers.some(l => item.layers.includes(l)) || net.root(node.get(item)) === net.root(node.get(other))) continue;
+        if (item.shapes.some(a => other.shapes.some(b => gap(a, b) <= 0))) net.unite(node.get(item), node.get(other));
       }
-      found.push({ items, pad: items.some(i => i.kind === 'pad'), zones: zones.filter(z => z.net === net && items.some(i => i.layers.includes(z.layer) && over(i.box, z.box))) });
+      mine.get(item.net).push(item);
     }
-    byNet.set(net, found);
-    return found;
-  }
-  function holding(zone) {
-    const all = clusters(zone.net), held = new Set(all.filter(c => c.pad)), reached = new Set();
-    for (const cluster of held) {
-      for (const z of cluster.zones) {
-        if (z === zone || reached.has(z)) continue;
-        reached.add(z);
-        for (const c of all) if (c.zones.includes(z)) held.add(c);
+    zones.forEach((zone, k) => {
+      const { layer, outline, clearance, thin } = zone;
+      const box = boxOf((zone.fill ?? []).concat(outline.map(pts => ({ pts, r: 0 }))));
+      const part = rows.part(box[1], box[3]);
+      const reach = [box[0] - clearance, box[1] - clearance, box[2] + clearance, box[3] + clearance];
+      const near = [...onLayer[layer], ...drawn.around.filter(i => i.layers.includes(layer))].filter(i => over(i.box, reach));
+      const tallest = part.h.reduce((a, b) => Math.max(a, b), 0);
+      const { shared, areas } = piecesOf(carve(zone, 0, part, near), carve(zone, thin / 2, part, near), thin / 2 + 2 * tallest, part);
+      zone.work = { box, part, near, shared, areas, id: new Map([...areas.keys()].map(piece => [piece, net.add()])) };
+      if (!zone.net) return;
+      const { id } = zone.work;
+      for (const item of near) {
+        if (item.net !== zone.net || !node.has(item) || distance(item, zone) !== null) continue;
+        const own = rows.part(item.box[1], item.box[3]), spans = own.empty();
+        for (const shape of item.shapes) own.add(spans, shape);
+        spans.forEach((list, i) => {
+          for (const span of list) for (const s of shared[own.first + i - part.first] ?? []) if (meets(s, span)) net.unite(id.get(s[2]), node.get(item));
+        });
       }
-    }
-    return new Set([...held].flatMap(c => c.items));
+      // Pours of one net that overlap are one.
+      for (const other of zones.slice(0, k)) {
+        if (other.net !== zone.net || other.layer !== layer || !over(other.work.box, box)) continue;
+        shared.forEach((list, i) => {
+          for (const s of list) for (const t of other.work.shared[part.first + i - other.work.part.first] ?? []) if (meets(s, t)) net.unite(id.get(s[2]), other.work.id.get(t[2]));
+        });
+      }
+    });
+    for (const [item, i] of node) if (item.kind === 'pad') padded.add(net.root(i));
   }
 
   // How much less and more copper each layer can have than is measured, in mm².
@@ -621,23 +627,17 @@ export function measureCopper({ inspect, boardBytes }) {
 
   /** Adds what a zone fills to the rows of its layer. */
   function pour(zone, target) {
-    const { layer, net } = zone;
-    const box = boxOf((zone.fill ?? []).concat(zone.outline.map(pts => ({ pts, r: 0 }))));
-    const part = rows.part(box[1], box[3]);
+    const { layer, work: { box, part, near, shared, areas, id } } = zone;
     const give = list => list.forEach((spans, i) => { for (const span of spans) target[part.first + i].push(span); });
     const size = list => list.reduce((sum, spans, i) => sum + length(spans) * part.h[i], 0);
-    const reach = [box[0] - zone.clearance, box[1] - zone.clearance, box[2] + zone.clearance, box[3] + zone.clearance];
-    const near = [...onLayer[layer], ...drawn.around.filter(i => i.layers.includes(layer))].filter(i => over(i.box, reach));
-    const own = part.empty();
-    if (net) {
-      const held = holding(zone);
-      for (const item of near) if (held.has(item) && distance(item, zone) === null) for (const shape of item.shapes) part.add(own, shape);
-    }
-    const estimate = keepJoined(carve(zone, 0, part, near), carve(zone, zone.thin / 2, part, near), own.map(join), zone.thin / 2 + 2 * Math.max(...part.h), part, net ? zone : { islands: 1 });
+    // KiCad judges each zone alone. When no piece of it is connected, all of them stay.
+    const connected = new Set([...areas.keys()].filter(piece => padded.has(net.root(id.get(piece)))));
+    const all = !zone.net || zone.islands === 1 || !connected.size;
+    const estimate = shared.map(spans => spans.filter(([, , piece]) => all || connected.has(piece) || (zone.islands === 2 && areas.get(piece) >= zone.least)).map(([a, b]) => [a, b]));
     if (zone.fill) {
       const saved = part.empty(), newer = part.empty();
       for (const shape of zone.fill) part.add(saved, shape);
-      for (const item of near) if (item.copper && item.net !== net && !item.tie) for (const shape of item.shapes) part.add(newer, shape);
+      for (const item of near) if (item.copper && item.net !== zone.net && !item.tie) for (const shape of item.shapes) part.add(newer, shape);
       const fill = saved.map((spans, i) => overlap(join(spans), inside[part.first + i]));
       // Copper of another net in the fill is newer than the fill.
       zone.outdated = size(fill.map((spans, i) => (newer[i].length ? overlap(spans, join(newer[i])) : []))) > 0.01;
@@ -655,6 +655,7 @@ export function measureCopper({ inspect, boardBytes }) {
     return give(estimate);
   }
 
+  connect();
   const layers = names.map((_, l) => {
     const map = tally(), holes = rows.empty();
     const by = Object.fromEntries(COPPER_KINDS.map(k => [k, rows.empty()]));

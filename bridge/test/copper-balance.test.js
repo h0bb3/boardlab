@@ -304,6 +304,25 @@ test('second review: loose vias, zones that touch or nest, rims, dashed lines an
   assert.equal((await measure(kicad(cutout(a) + cutout(rect(25, 5, 35, 25))))).board_area_mm2, 1200 - 256 - 200);
 });
 
+test('pour pieces are connected through vias, other pours and layers', async () => {
+  const pad = part('3 5', GND_PAD), split = track(1, '20 1', '20 29', 1, 'B.Cu'), ground = zone(3, 'B.Cu', GROUND);
+  const stitched = via(3, '10 15', 0.8, 0.4) + via(3, '30 15', 0.8, 0.4);
+  const size = async body => { const l = await back(body); return l.by_kind_mm2.zones; };
+  const both = await size(zone(3, 'B.Cu', GROUND) + split), left = await size(ground + pad + split);
+  assert.ok(both > 990 && left < 505, `${both} ${left}`);
+  // A pour on the front with a via at each end joins the halves, and so does a track. One via does not.
+  assert.ok(await size(ground + pad + split + stitched + zone(3, 'F.Cu', rect(8, 13, 32, 17))) > 990);
+  assert.ok(await size(ground + pad + split + stitched + track(3, '10 15', '30 15', 0.3)) > 990);
+  assert.ok(await size(ground + pad + split + via(3, '30 15', 0.8, 0.4) + zone(3, 'F.Cu', rect(8, 13, 32, 17))) < 505);
+  // The front pour is cut in two as well.
+  assert.ok(await size(ground + pad + split + stitched + zone(3, 'F.Cu', rect(8, 13, 32, 17)) + track(1, '20 1', '20 29', 1)) < 505);
+  // A small pour on the same side that goes round the end of the track.
+  const short = track(1, '20 1', '20 24', 1, 'B.Cu');
+  const halves = zone(3, 'B.Cu', rect(1, 1, 39, 24));
+  assert.ok(await size(halves + zone(3, 'B.Cu', rect(15, 23, 25, 29), { more: '(priority 1)' }) + pad + short) > 830);
+  assert.ok(await size(halves + pad + short) < 440);
+});
+
 test('a fill with very many corners does not exhaust the stack', async () => {
   const teeth = [...Array.from({ length: 130000 }, (_, i) => [2 + (i % 2), +(2 + i * 0.001).toFixed(3)]), [10, 132], [10, 2]];
   const m = await measure(kicad(zone(3, 'B.Cu', rect(1, 1, 39, 133)) + zone(3, 'F.Cu', rect(1, 1, 39, 133), { fill: [teeth] }),
