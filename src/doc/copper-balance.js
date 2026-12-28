@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copper area per layer, and how evenly it is shared between the two sides. Coordinates are mm, Y up.
 //
-// The board is cut into thin horizontal rows. In each row every shape is one or more exact spans, and
-// overlapping copper is joined before it is measured, so nothing counts twice.
+// The board is cut into thin horizontal rows, with a cut wherever a shape has a corner. In between, straight
+// copper widens or narrows evenly, so its span half way up a row gives the exact area. Overlapping copper
+// is joined before it is measured, so nothing counts twice.
 import { readBoard, boxOf } from './dfm.js';
 import { gap } from './geometry.js';
 import { child, children, parse, topLevelForms } from './kicad.js';
@@ -10,8 +11,10 @@ import { drawsCopper } from './panel.js';
 
 export const BALANCE_LIMITS = { balanced: 15, moderate: 20 };
 export const COPPER_KINDS = ['pads', 'vias', 'tracks', 'zones'];
-const ROW = 0.02; // Wanted height of a row, in mm.
-const MAX_ROWS = 2000;
+const ROW = 0.05; // Height of a row without corners, in mm. It decides how well curves are followed.
+const EVEN_ROWS = 1000;
+const MAX_ROWS = 5000;
+const SHORT = 0.5; // Edges shorter than this, as in a rounded pour, need no cut of their own.
 const MAP_CELLS = 12; // Along the longer side of the board.
 const KICAD_EDGE = 0.5; // KiCad's own default distance from copper to the board edge.
 const round = (v, places) => Number(v.toFixed(places)) + 0;
@@ -59,21 +62,52 @@ function without(p, q) {
 
 const length = spans => spans.reduce((sum, [a, b]) => sum + b - a, 0);
 
-/** Rows from y0 to y1. Each is measured at one height, at a place in the row that shifts from row to
- * row. At a fixed place, tracks on a regular grid would all be measured too wide or too narrow. */
-function makeRows(y0, y1) {
-  const count = Math.max(1, Math.min(MAX_ROWS, Math.ceil((y1 - y0) / ROW)));
-  const h = (y1 - y0) / count;
-  return rowSet(Array.from({ length: count }, (_, i) => y0 + (i + ((i + 0.5) * 0.6180339887498949) % 1) * h), h, y0);
+/** Rows from y0 to y1, cut at the given heights as well. */
+function makeRows(y0, y1, corners) {
+  const count = Math.max(1, Math.min(EVEN_ROWS, Math.ceil((y1 - y0) / ROW)));
+  const wanted = Float64Array.from([...Array.from({ length: count + 1 }, (_, i) => y0 + ((y1 - y0) * i) / count), ...corners.filter(y => y > y0 && y < y1)]).sort();
+  // Cuts closer together than this become one.
+  for (let least = 0.0005; ; least *= 2) {
+    const cuts = [y0];
+    for (const y of wanted) if (y - cuts.at(-1) > least) cuts.push(y);
+    if (cuts.length > MAX_ROWS) continue;
+    cuts[Math.max(1, cuts.length - (y1 - cuts.at(-1) > least ? 0 : 1))] = y1;
+    return rowSet(cuts);
+  }
 }
 
-function rowSet(at, h, y0) {
-  const count = at.length;
+/** The heights of a shape's corners. */
+function cornersOf({ pts, r, filled }, grow = 0) {
+  const out = [], reach = r + grow;
+  if (pts.length === 1) return [pts[0][1] - reach, pts[0][1], pts[0][1] + reach];
+  for (let k = filled ? 0 : 1; k < pts.length; k++) {
+    const [[ax, ay], [bx, by]] = [pts.at(k - 1), pts[k]], long = Math.hypot(bx - ax, by - ay);
+    if (long < SHORT && pts.length > 8) continue;
+    const up = long ? (Math.abs(bx - ax) / long) * reach : reach;
+    out.push(ay, by, ay - up, ay + up, by - up, by + up);
+    if (reach) out.push(Math.min(ay, by) - reach, Math.max(ay, by) + reach);
+  }
+  return out;
+}
+
+function rowSet(cuts) {
+  const count = cuts.length - 1;
+  const at = Array.from({ length: count }, (_, i) => (cuts[i] + cuts[i + 1]) / 2);
+  const h = Array.from({ length: count }, (_, i) => cuts[i + 1] - cuts[i]);
+  // The first row measured at y or above it.
+  const from = y => {
+    let [lo, hi] = [0, count];
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (at[mid] < y) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
   const empty = () => Array.from({ length: count }, () => []);
-  // Every row whose height lies between two values.
+  // Every row measured between two heights.
   const each = (lo, hi, visit) => {
-    const last = Math.min(count - 1, Math.floor((hi - y0) / h));
-    for (let i = Math.max(0, Math.floor((lo - y0) / h)); i <= last; i++) if (at[i] >= lo && at[i] <= hi) visit(i, at[i]);
+    for (let i = from(lo); i < count && at[i] <= hi; i++) visit(i, at[i]);
   };
   // A line with round ends.
   function capsule(rows, [ax, ay], [bx, by], r) {
@@ -120,9 +154,8 @@ function rowSet(at, h, y0) {
   }
   // Only the rows a zone reaches.
   const part = (lo, hi) => {
-    const first = Math.max(0, Math.min(count, Math.floor((lo - y0) / h)));
-    const last = Math.max(first, Math.min(count, Math.ceil((hi - y0) / h)));
-    return { ...rowSet(at.slice(first, last), h, y0 + first * h), first };
+    const first = Math.min(from(lo), count - 1), last = Math.max(first + 1, from(hi));
+    return { ...rowSet(cuts.slice(first, last + 1)), first };
   };
   return { count, h, at, empty, add, rings, part };
 }
@@ -269,8 +302,8 @@ const meets = (a, b) => a[0] < b[1] && b[0] < a[1];
 
 /** What KiCad keeps of a pour: pieces that hang together by its minimum width and reach copper of
  * their own net. core is the pour made narrower by half that width all round, so a neck that is too
- * thin is already cut there. reach is the same half width in rows. */
-function keepJoined(pour, core, own, reach) {
+ * thin is already cut there. reach is the same half width, and at the height of each row. */
+function keepJoined(pour, core, own, reach, at) {
   const parent = [], anchored = [];
   const root = i => {
     while (parent[i] !== i) i = parent[i] = parent[parent[i]];
@@ -299,11 +332,12 @@ function keepJoined(pour, core, own, reach) {
       return here.flatMap(([s, id], k) => (kept(id) ? [[k ? (here[k - 1][0][1] + s[0]) / 2 : span[0], k < here.length - 1 ? (s[1] + here[k + 1][0][0]) / 2 : span[1]]] : []));
     }
     // The upper or lower rim of a piece.
-    for (let d = 1; d <= reach; d++) {
-      const near = [row - d, row + d].flatMap(r => pieces[r] ?? []).filter(([s]) => meets(s, span));
+    for (let d = 1; ; d++) {
+      const rows = [row - d, row + d].filter(r => Math.abs(at[r] - at[row]) <= reach);
+      if (!rows.length) return [];
+      const near = rows.flatMap(r => pieces[r]).filter(([s]) => meets(s, span));
       if (near.length) return near.some(([, id]) => kept(id)) ? [span] : [];
     }
-    return [];
   }));
 }
 
@@ -335,28 +369,37 @@ export function measureCopper({ inspect, boardBytes }) {
   if (missing.drill) warnings.push(dsn ? 'A Specctra DSN lacks reliable hole sizes, so drilled holes count as copper inside pads.' : `${missing.drill} Those holes count as copper inside pads.`);
   if (!dsn && drawsCopper(text)) warnings.push('Text and drawings on copper are not counted.');
   if (!Number.isFinite(box[0]) || !(box[3] > box[1]) || !(box[2] > box[0])) {
-    return finish({ names, layers: names.map((_, l) => blank(l)), grid: null, board: null, area, missing, warnings, totals, row: null });
+    return finish({ names, layers: names.map((_, l) => blank(l)), grid: null, board: null, area, missing, warnings, totals });
   }
 
-  const whole = makeRows(box[1], box[3]), rows = whole;
-  const inside = rows.empty();
-  if (area) rows.rings(inside, loops);
-  else for (const row of inside) row.push([box[0], box[2]]);
   const [w, height] = [box[2] - box[0], box[3] - box[1]];
   const cell = Math.max(w, height) / MAP_CELLS;
   const grid = { cols: Math.max(1, Math.round(w / cell)), rows: Math.max(1, Math.round(height / cell)) };
+  const corners = Array.from({ length: grid.rows }, (_, i) => box[3] - (height * i) / grid.rows);
+  const cut = (shape, grow) => { for (const y of cornersOf(shape, grow)) corners.push(y); };
+  for (const pts of loops) cut({ pts, r: 0, filled: true });
+  for (const { shapes } of copper) for (const shape of shapes) cut(shape);
+  for (const { drill } of items) if (drill) cut({ pts: drill.axis, r: drill.d / 2 });
+  for (const zone of zones) {
+    for (const shape of zone.fill ?? zone.outline.map(pts => ({ pts, r: 0, filled: true }))) cut(shape);
+    if (!zone.fill) for (const item of onLayer[zone.layer]) if (item.net !== zone.net) for (const shape of item.shapes) cut(shape, zone.clearance);
+  }
+  const whole = makeRows(box[1], box[3], corners), rows = whole;
+  const inside = rows.empty();
+  if (area) rows.rings(inside, loops);
+  else for (const row of inside) row.push([box[0], box[2]]);
   const tally = () => Array.from({ length: grid.rows }, () => new Float64Array(grid.cols));
   const spread = (map, i, spans) => {
     const line = map[Math.min(grid.rows - 1, Math.floor(((box[3] - rows.at[i]) / height) * grid.rows))];
     for (const [a, b] of spans) {
       const [from, to] = [a, b].map(x => ((x - box[0]) / w) * grid.cols);
-      for (let c = Math.max(0, Math.floor(from)); c < Math.min(grid.cols, to); c++) line[c] += Math.max(0, Math.min(to, c + 1) - Math.max(from, c));
+      for (let c = Math.max(0, Math.floor(from)); c < Math.min(grid.cols, to); c++) line[c] += Math.max(0, Math.min(to, c + 1) - Math.max(from, c)) * rows.h[i];
     }
   };
   const boardMap = tally();
   let board = 0;
   inside.forEach((spans, i) => {
-    board += length(spans) * rows.h;
+    board += length(spans) * rows.h[i];
     spread(boardMap, i, spans);
   });
   const edgeGap = inspect.rules_mm?.edge_clearance ?? KICAD_EDGE;
@@ -378,7 +421,7 @@ export function measureCopper({ inspect, boardBytes }) {
       // A fill never covers another net, unless that copper is newer. KiCad then fills the
       // zone anew, and so does the estimate below.
       for (const item of others) for (const shape of item.shapes) rows.add(newer, shape);
-      const hit = out.reduce((sum, spans, i) => (newer[i].length ? sum + length(overlap(join(spans), join(newer[i]))) : sum), 0) * rows.h;
+      const hit = out.reduce((sum, spans, i) => (newer[i].length ? sum + length(overlap(join(spans), join(newer[i]))) * rows.h[i] : sum), 0);
       if (hit < 0.01) return give(out);
       zone.outdated = true;
     }
@@ -408,7 +451,7 @@ export function measureCopper({ inspect, boardBytes }) {
       own = rows.empty();
       for (const item of near) if (item.net === zone.net) for (const shape of item.shapes) rows.add(own, shape);
     }
-    return give(keepJoined(carve(0), carve(zone.thin / 2), own, Math.ceil(zone.thin / 2 / rows.h) + 1));
+    return give(keepJoined(carve(0), carve(zone.thin / 2), own, zone.thin / 2 + 2 * ROW, rows.at));
   }
 
   const layers = names.map((_, l) => {
@@ -425,10 +468,10 @@ export function measureCopper({ inspect, boardBytes }) {
         if (!by[kind][i].length) continue;
         so = join([...so, ...overlap(join(by[kind][i]), free)]);
         const now = length(so);
-        out.by_kind[kind] += (now - before) * rows.h;
+        out.by_kind[kind] += (now - before) * rows.h[i];
         before = now;
       }
-      out.copper += before * rows.h;
+      out.copper += before * rows.h[i];
       spread(map, i, so);
     }
     out.map = map.map((line, r) => [...line].map((v, c) => (boardMap[r][c] > 0 ? Math.min(1, v / boardMap[r][c]) : null)));
@@ -449,10 +492,10 @@ export function measureCopper({ inspect, boardBytes }) {
   if (zones.some(z => z.outdated)) warnings.push('Tracks, vias or pads have been added since a copper pour was last filled, so its new area is estimated. Refill zones in KiCad for the exact shape.');
   if (zones.some(z => !z.fill)) warnings.push('A copper pour has no saved fill, so its area is estimated from the zone outline. Refill zones in KiCad for the exact shape.');
   if (zones.some(z => z.estimated && z.hatched)) warnings.push('A hatched pour is estimated as solid, so its real area is smaller.');
-  return finish({ names, layers, grid: { ...grid, cell_mm: [w / grid.cols, height / grid.rows] }, board: area ? board : null, area, missing, warnings, totals, row: rows.h, box, loops: area ? loops : [] });
+  return finish({ names, layers, grid: { ...grid, cell_mm: [w / grid.cols, height / grid.rows] }, board: area ? board : null, area, missing, warnings, totals, box, loops: area ? loops : [] });
 }
 
-function finish({ names, layers, grid, board, area, missing, warnings, totals, row, box, loops }) {
+function finish({ names, layers, grid, board, area, missing, warnings, totals, box, loops }) {
   totals.trace_length_mm = round(layers.reduce((sum, l) => sum + l.trace_length, 0), 2);
   const pct = v => (board > 0 ? round((v / board) * 100, 1) : null);
   const list = layers.map(l => ({
@@ -479,7 +522,7 @@ function finish({ names, layers, grid, board, area, missing, warnings, totals, r
     status, label: BALANCE_LABELS[status], difference_pp: difference, summary,
     board_area_mm2: board === null ? null : round(board, 2), layers: list, totals,
     map: grid && { cols: grid.cols, rows: grid.rows, cell_mm: grid.cell_mm.map(v => round(v, 3)) },
-    row_mm: row && round(row, 4), warnings, outline: area ? { box, loops } : null,
+    warnings, outline: area ? { box, loops } : null,
   };
 }
 
@@ -493,7 +536,7 @@ export function copperBalanceForBoard(args, current, proposal, stale) {
   if (target === 'proposal' && !proposal) throw new Error('There is no pending routing proposal.');
   if (!current) throw new Error('No PCB is loaded or compiled yet. Call compile_to_pcb or load_board first.');
   const entry = target === 'current' ? current : proposal ?? current;
-  const { outline, row_mm, ...report } = measureCopper(entry);
+  const { outline, ...report } = measureCopper(entry);
   return {
     target: entry === proposal ? 'proposal' : 'current', revision: current.revision, pcb_stale: Boolean(stale),
     ...report, limits_pp: BALANCE_LIMITS, note: BALANCE_NOTE,

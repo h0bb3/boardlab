@@ -2003,7 +2003,7 @@ function renderAll() {
   if (act) {
     const sumBox = $('drc-summary-box');
     sumBox.className = `status-box ${act.drc.error_count > 0 ? 'err' : act.drc.warning_count > 0 ? 'warn' : ''}`;
-    sumBox.textContent = explainDrcSummary(act.drc);
+    sumBox.textContent = explainDrcSummary(act.drc, true);
 
     renderDrcDetail();
 

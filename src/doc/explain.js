@@ -259,7 +259,8 @@ export function explainDrcIssue(issue) {
  * Plain-English summary of a full DRC report.
  * @param {object} drc
  */
-export function explainDrcSummary(drc) {
+/** brief is for Checks, which lists the rules that are not checked. */
+export function explainDrcSummary(drc, brief = false) {
   if (!drc) return 'DRC has not been run on this revision yet.';
   const status = drc.passed
     ? `DRC passed with 0 errors`
@@ -271,5 +272,7 @@ export function explainDrcSummary(drc) {
   const note = drc.unsupported_rules?.length
     ? ` Note: ${drc.unsupported_rules.length} check categories (such as silkscreen clearance and full KiCad polygon refill) are outside the built-in checker and should be verified in KiCad before production.`
     : '';
+  const count = drc.unsupported_rules?.length;
+  if (brief) return `${status}${warn}.${count ? ` ${count} rule ${count === 1 ? 'type' : 'types'}, listed below, must be checked in KiCad.` : ''}`;
   return `${status}${warn}.${note}`;
 }

@@ -382,9 +382,10 @@ non-obvious facts here in the same commit as the work.
   under the sticky footer at 390 × 844. Focused Chromium checks accept
   `--dfm`, `--dfm-live` and `--dfm-mirror`.
 - **Copper balance in Checks (`src/doc/copper-balance.js`)** cuts the board into
-  thin rows and joins exact spans in each, so overlaps count once. The height at
-  which a row is measured shifts from row to row, since tracks on a regular grid
-  would otherwise all come out too wide or too narrow. Copper comes from `readBoard`
+  thin rows and joins exact spans in each, so overlaps count once. Rows are also
+  cut at every corner, which makes straight copper exact. With rows of one height,
+  or measured at shifting heights, a regular grid of tracks came out as 4% or 60%
+  instead of 38% depending on its position. Copper comes from `readBoard`
   in `dfm.js`, less drilled holes, unused lands and what lies outside the outline.
   `unusedLands` follows `unused.rs`, except that a track never takes over the net of
   a pad. Pours use KiCad's saved fill until copper of another net lies in it. Then
@@ -400,7 +401,9 @@ non-obvious facts here in the same commit as the work.
   unverified outline or unreadable copper gives `unknown`, never Balanced. The
   status is judged on the figure rounded to 0.1. The limits (15 and 20) are a rule
   of thumb and not from a manufacturer. Like DFM it is a folded row in the DRC card,
-  measured only while Checks is open. Focused Chromium checks accept
+  measured only while Checks is open. To make room for it at 390 × 844 the DRC
+  summary on screen is brief, as the unchecked rules are listed below the issues.
+  MCP and the chat keep the long one. Focused Chromium checks accept
   `--copper-balance`, `--copper-balance-live` and `--copper-balance-mirror`.
 - **Fab drawing in Export (`src/view/fab-drawing.js`)** goes to a manufacturer,
   so nothing on it may look more certain than it is. The outline comes from

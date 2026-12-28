@@ -6,7 +6,7 @@ import { inspectNative, loadDemoFiles, routeNative } from '../native-router.js';
 import { measureCopper } from '../../src/doc/copper-balance.js';
 import { READS, TOOLS } from '../../src/api/schema.js';
 
-const near = (actual, expected, share = 0.01, what = '') =>
+const near = (actual, expected, share = 0.003, what = '') =>
   assert.ok(Math.abs(actual - expected) <= Math.max(0.02, Math.abs(expected) * share), `${what} ${actual} is not ${expected}`);
 
 const NAMES = ['', 'A', 'B', 'GND'];
@@ -58,11 +58,14 @@ test('areas agree with geometry, and overlapping copper counts once', async () =
   assert.deepEqual([m.status, m.warnings], ['balanced', []]);
 });
 
-test('tracks on a regular grid are not all measured too wide or too narrow', async () => {
-  for (const width of [0.1, 0.127, 0.15]) {
-    const tracks = Array.from({ length: 50 }, (_, i) => track(1, `2 ${2 + i * 0.5}`, `38 ${2 + i * 0.5}`, width)).join('');
-    const m = await measure(kicad(tracks));
-    near(m.layers[0].copper_mm2, 50 * (36 * width + Math.PI * (width / 2) ** 2), 0.01, `${width} mm`);
+test('tracks on a regular grid give the same exact area wherever the grid lies', async () => {
+  const edges = '(gr_rect (start 0 0) (end 100 191) (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts"))';
+  for (const [pitch, width] of [[0.5, 0.1], [0.955, 0.36], [1.27, 0.127], [0.191, 0.08]]) {
+    for (const shift of [0, 0.03, 0.12]) {
+      const tracks = Array.from({ length: 140 }, (_, i) => track(1, `2 ${2 + shift + i * pitch}`, `98 ${2 + shift + i * pitch}`, width)).join('');
+      const m = await measure(kicad(tracks, { edges }));
+      near(m.layers[0].copper_mm2, 140 * (96 * width + Math.PI * (width / 2) ** 2), 0.002, `${pitch} mm pitch, moved ${shift} mm`);
+    }
   }
 });
 
@@ -73,7 +76,7 @@ test('curved tracks, cutouts and copper outside the board', async () => {
   near(m.board_area_mm2, 1200 - Math.PI * 4, 1e-3);
   near(m.layers[0].trace_length_mm, Math.PI * 5 + 10);
   near(m.layers[0].copper_mm2, Math.PI * 5 * 0.5 + Math.PI * 0.25 ** 2 + 5 + Math.PI * 0.25 / 2);
-  near(m.layers[1].copper_mm2, 2 + Math.PI * 0.25 / 2, 0.03);
+  near(m.layers[1].copper_mm2, 2 + Math.PI * 0.25 / 2);
 });
 
 test('the status follows the difference between the outer layers', async () => {
@@ -115,7 +118,7 @@ test('a pour without a fill is estimated: clearances, priority, keepouts, narrow
   assert.ok(edge > 0.1 && edge < 0.6, `${edge}`);
   // A track of another net takes its width and 0.5 mm on each side.
   const cut = await measured(plane + pad + track(1, '10 15', '30 15', 0.3, 'B.Cu'));
-  near(gap - (cut.copper_mm2 - cut.by_kind_mm2.tracks), 20 * 1.3 + Math.PI * 0.65 ** 2, 0.02); // One row more or less is 0.4 mm² here.
+  near(gap - (cut.copper_mm2 - cut.by_kind_mm2.tracks), 20 * 1.3 + Math.PI * 0.65 ** 2, 0.005);
   // Its own net does not.
   near((await measured(plane + pad + track(3, '10 15', '30 15', 0.3, 'B.Cu'))).copper_mm2, gap, 1e-3);
   // A track right across leaves a half without a pad, which KiCad removes.
@@ -123,11 +126,11 @@ test('a pour without a fill is estimated: clearances, priority, keepouts, narrow
   near(half.by_kind_mm2.zones + half.by_kind_mm2.pads, (20 - 1 - edge) * (30 - 2 * edge));
   // So does one that leaves a neck of 0.1 mm, but not one that leaves 0.4 mm.
   const neck = free => measured(plane + pad + track(1, `20 ${edge + free + 1}`, '20 31', 1, 'B.Cu'));
-  near((await neck(0.1)).by_kind_mm2.zones, half.by_kind_mm2.zones);
+  near((await neck(0.1)).by_kind_mm2.zones, half.by_kind_mm2.zones, 0.01); // The way in to the neck stays.
   assert.ok((await neck(0.4)).by_kind_mm2.zones > 1.8 * half.by_kind_mm2.zones);
   // Another pour with priority, and an area without pours.
   const upper = zone(1, 'B.Cu', rect(20, 10, 30, 20), { fill: [rect(20, 10, 30, 20)], more: '(priority 1)' });
-  near((await measured(plane + pad + upper)).copper_mm2, gap - (4 * 10 * 0.5 + Math.PI * 0.25), 0.03);
+  near((await measured(plane + pad + upper)).copper_mm2, gap - (4 * 10 * 0.5 + Math.PI * 0.25), 0.005);
   const keepout = `(zone (net 0) (net_name "") (layers "F&B.Cu") (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour not_allowed) (footprints allowed)) (polygon ${xy(rect(20, 10, 30, 20))}))`;
   near((await measured(plane + pad + keepout)).copper_mm2, gap - 100, 0.005);
 });

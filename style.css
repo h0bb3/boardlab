@@ -1552,8 +1552,8 @@ code {
 
 #dfm-card > summary,
 #copper-balance-card > summary {
-  min-height: 40px;
-  padding: 9px 12px;
+  min-height: 36px;
+  padding: 7px 12px;
 }
 
 #dfm-status,
