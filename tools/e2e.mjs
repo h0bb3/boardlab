@@ -3886,6 +3886,110 @@ async function checkFabDrawing(cdp, sessionId, shotDir, mobile, { profileDir }) 
   }
 }
 
+/** Checks → Copper balance: a routed dongle, ground on one side, Undo, a stale PCB, themes and MCP. */
+async function checkCopperBalance(cdp, sessionId, shotDir, mobile) {
+  const device = mobile ? 'mobile' : 'desktop';
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (name, args) => cdp.run(sessionId, name, args);
+  const id = name => `document.getElementById('${name}')`;
+  const text = name => js(`${id(name)}.innerText`);
+  const open = async () => {
+    await js(`document.querySelector('[data-tab="checks"]').click(); ${id('copper-balance-card')}.scrollIntoView({ block: 'start' })`);
+    await sleep(80);
+  };
+  const press = async selector => {
+    await js(`${selector}.scrollIntoView({ block: 'center' })`);
+    await (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, selector);
+    await sleep(80);
+  };
+  const noOverflow = async () => assert.deepEqual(await js(`[...document.querySelectorAll('html, #tab-checks, #copper-balance-card, #copper-balance-card *')]
+    .filter(el => el.checkVisibility() && !el.closest('svg') && getComputedStyle(el).display !== 'inline' && el.scrollWidth > el.clientWidth + 1)
+    .map(el => el.id || el.className || el.tagName)`), [], `${device} Copper balance overflow`);
+  const shot = name => cdp.shot(sessionId, shotDir, `${device}-copper-balance-${name}.png`);
+  // Everything on screen agrees with the reply an agent gets.
+  const agrees = async () => {
+    const reply = await run('copper_balance');
+    const seen = await js(`({
+      status: ${id('balance-status')}.className, pill: ${id('balance-status')}.innerText,
+      layers: [...document.querySelectorAll('#balance-layers li')].map(li => [li.querySelector('.balance-head').innerText, parseFloat(li.querySelector('.balance-bar span').style.width)]),
+      maps: [...document.querySelectorAll('#balance-maps figure')].map(f => ({ name: f.innerText.trim(), tiles: [...f.querySelectorAll('rect')].map(r => Number(r.getAttribute('fill-opacity'))), box: f.querySelector('svg').getBoundingClientRect().toJSON() })),
+      totals: ${id('balance-totals')}.innerText, warnings: [...${id('balance-warnings')}.children].map(li => li.textContent),
+    })`);
+    assert.equal(seen.status, reply.status);
+    assert.ok(seen.pill.includes(`${reply.difference_pp.toFixed(1)} pp`), seen.pill);
+    assert.deepEqual(seen.layers.map(l => l[1]), reply.layers.map(l => l.coverage_pct));
+    reply.layers.forEach((l, i) => assert.ok(seen.layers[i][0].includes(l.layer) && seen.layers[i][0].includes(`${l.coverage_pct.toFixed(1)}%`), seen.layers[i][0]));
+    assert.deepEqual(seen.maps.map(m => [m.name, m.tiles]), reply.layers.map(l => [l.layer, l.coverage_map.flat().filter(v => v !== null)]));
+    for (const { box } of seen.maps) assert.ok(box.width > 100 && box.height > 40, JSON.stringify(box));
+    if (seen.maps.length === 2) assert.equal(seen.maps[0].box.top, seen.maps[1].box.top, 'maps stand side by side');
+    assert.ok(seen.totals.includes(`${reply.totals.trace_length_mm.toFixed(1)} mm`), seen.totals);
+    assert.deepEqual(seen.warnings, reply.warnings);
+    await noOverflow();
+    return reply;
+  };
+
+  // 1) Hidden without a PCB, folded below the DFM preflight.
+  await run('load_project');
+  await open();
+  assert.equal(await js(`${id('copper-balance-card')}.hidden`), !(await js('Boolean(boardlab.state().history[0].inspect)')));
+  await run('compile_to_pcb');
+  await open();
+  assert.deepEqual(await js(`[${id('copper-balance-card')}.hidden, ${id('copper-balance-card')}.open, ${id('copper-balance-card')}.previousElementSibling.id]`), [false, false, 'dfm-card']);
+  assert.match(await text('balance-status'), /^Balanced · \d/);
+  await press("document.querySelector('#copper-balance-card > summary')");
+  const unrouted = await agrees();
+  assert.equal(unrouted.totals.trace_length_mm, 0);
+
+  // 2) A preview, Apply and Undo.
+  await run('route_board', { engine: 'wasm', max_passes: 20 });
+  await open();
+  assert.match(await text('balance-basis'), /proposal in view/);
+  const preview = await agrees();
+  assert.ok(preview.target === 'proposal' && preview.totals.trace_length_mm > 50);
+  await run('apply_proposal', { base_revision: preview.revision });
+  await open();
+  assert.deepEqual((await agrees()).layers, preview.layers);
+  assert.match(await text('balance-basis'), /approved Revision/);
+  await shot('zigbee');
+  await run('undo');
+  await open();
+  assert.deepEqual((await agrees()).layers, unrouted.layers);
+
+  // 3) A schematic change leaves the previous PCB.
+  await run('set_requirement', { key: 'usb_connector', value: 'USB-A' });
+  await open();
+  assert.match(await text('balance-basis'), /Previous PCB\. Recompile/);
+
+  // 4) Ground on one side only, in both themes.
+  for (const demo of ['ecc83', 'sonde_xilinx', 'pic_programmer', 'ecc83-dsn']) {
+    await run('load_board', { demo });
+    await open();
+    const reply = await agrees();
+    assert.equal(reply.status, 'high', demo);
+    assert.match(await text('balance-status'), /^High imbalance · \d/);
+    assert.match(await text('balance-summary'), /Consider a copper pour or thieving on (F\.Cu|top_cu)/);
+    assert.equal((await text('balance-layers')).includes('pour estimated'), demo.endsWith('dsn'));
+    await shot(demo);
+    if (demo === 'ecc83') {
+      await press("document.getElementById('theme-btn')");
+      await open();
+      await shot('ecc83-other-theme');
+      await js(`${id('balance-maps')}.scrollIntoView({ block: 'center' })`);
+      await shot('ecc83-other-theme-maps');
+      await press("document.getElementById('theme-btn')");
+    }
+  }
+  if (mobile) {
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 2, mobile: true }, sessionId);
+    await open();
+    await noOverflow();
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, sessionId);
+  }
+  await js(`${id('copper-balance-card')}.open = false`);
+  await run('load_project');
+  console.log(`  ${device} Copper balance: Zigbee preview, Apply and Undo, ECC83, Sonde Xilinx, PIC Programmer, DSN, themes and MCP passed`);
+}
+
 /** Export → Panelization: fit, presets, layout, warnings, enlarged view, SVG download, MCP and a stale PCB. */
 async function checkPanel(cdp, sessionId, shotDir, mobile, { profileDir }) {
   const device = mobile ? 'mobile' : 'desktop';
@@ -5089,11 +5193,11 @@ async function main() {
       console.log('3D checks passed without console or page errors');
       return;
     }
-    if (/^--(assemble|trace-current|impedance|length-match|pinout|dfm|fab-drawing|panel)(-live|-mirror)?$/.test(site)) {
+    if (/^--(assemble|trace-current|impedance|length-match|pinout|dfm|fab-drawing|panel|copper-balance)(-live|-mirror)?$/.test(site)) {
       const shared = site.endsWith('-mirror');
       const url = site.endsWith('-live') ? 'https://boardlab.vibedit.app/' :
         shared ? 'https://h0bb3.github.io/boardlab/' : baseUrl + '/';
-      const check = site.startsWith('--panel') ? checkPanel : site.startsWith('--fab-drawing') ? checkFabDrawing : site.startsWith('--dfm') ? checkDfm : site.startsWith('--pinout') ? checkPinout : site.startsWith('--assemble') ? checkAssemble : site.startsWith('--length-match') ? checkLengthMatch : site.startsWith('--impedance') ? checkImpedance : checkTraceCurrent;
+      const check = site.startsWith('--copper-balance') ? checkCopperBalance : site.startsWith('--panel') ? checkPanel : site.startsWith('--fab-drawing') ? checkFabDrawing : site.startsWith('--dfm') ? checkDfm : site.startsWith('--pinout') ? checkPinout : site.startsWith('--assemble') ? checkAssemble : site.startsWith('--length-match') ? checkLengthMatch : site.startsWith('--impedance') ? checkImpedance : checkTraceCurrent;
       console.log('Running', check.name, 'on', url);
       for (const mobile of [false, true]) {
         await cdp.send('Emulation.setDeviceMetricsOverride', {
@@ -5421,6 +5525,7 @@ async function main() {
     await checkPinout(cdp, sessionId, shotDir, false, { profileDir });
     await checkDrills(cdp, sessionId, shotDir, false, profileDir);
     await checkDfm(cdp, sessionId, shotDir, false);
+    await checkCopperBalance(cdp, sessionId, shotDir, false);
     await checkFabDrawing(cdp, sessionId, shotDir, false, { profileDir });
     await checkPanel(cdp, sessionId, shotDir, false, { profileDir });
     await checkProjectFile(cdp, shotDir, false, profileDir);
@@ -5539,6 +5644,7 @@ async function main() {
     await checkPinout(cdp, mobSession, shotDir, true, { profileDir });
     await checkDrills(cdp, mobSession, shotDir, true, profileDir);
     await checkDfm(cdp, mobSession, shotDir, true);
+    await checkCopperBalance(cdp, mobSession, shotDir, true);
     await checkFabDrawing(cdp, mobSession, shotDir, true, { profileDir });
     await checkPanel(cdp, mobSession, shotDir, true, { profileDir });
     await checkProjectFile(cdp, shotDir, true, profileDir);

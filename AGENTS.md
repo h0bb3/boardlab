@@ -381,6 +381,27 @@ non-obvious facts here in the same commit as the work.
   bottom of the DRC card. As a card of its own it pushed the first DRC row
   under the sticky footer at 390 × 844. Focused Chromium checks accept
   `--dfm`, `--dfm-live` and `--dfm-mirror`.
+- **Copper balance in Checks (`src/doc/copper-balance.js`)** cuts the board into
+  thin rows and joins exact spans in each, so overlaps count once. The height at
+  which a row is measured shifts from row to row, since tracks on a regular grid
+  would otherwise all come out too wide or too narrow. Copper comes from `readBoard`
+  in `dfm.js`, less drilled holes, unused lands and what lies outside the outline.
+  `unusedLands` follows `unused.rs`, except that a track never takes over the net of
+  a pad. Pours use KiCad's saved fill until copper of another net lies in it. Then
+  the board has been routed since, and the zone is estimated as if filled again. The
+  demo boards are saved with the fill of tracks they no longer have, so ECC83's B.Cu
+  goes from 58% to about 80% when routed. That is not a bug. The estimate leaves out
+  necks under the zone's minimum width and pieces without a pad, via or track of
+  their own net, but not thermal gaps. Without tracks a pour in a socket stays whole.
+  Compared on 2026-12-28 with KiCad's own fill on its original demos: 0.5
+  percentage points too much on ECC83, 1.7 on Sonde Xilinx, 1.5 on PIC Programmer,
+  0.8 on Video and 3.5 on Complex Hierarchy, which has 155 zones. The inspection has no
+  outline for a DSN plane, only `has_pour`, so read planes from the DSN. An
+  unverified outline or unreadable copper gives `unknown`, never Balanced. The
+  status is judged on the figure rounded to 0.1. The limits (15 and 20) are a rule
+  of thumb and not from a manufacturer. Like DFM it is a folded row in the DRC card,
+  measured only while Checks is open. Focused Chromium checks accept
+  `--copper-balance`, `--copper-balance-live` and `--copper-balance-mirror`.
 - **Fab drawing in Export (`src/view/fab-drawing.js`)** goes to a manufacturer,
   so nothing on it may look more certain than it is. The outline comes from
   `readBoard` in `dfm.js`, as in the DFM board size, and an outline it cannot

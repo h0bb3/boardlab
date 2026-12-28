@@ -24,6 +24,7 @@ import { lengthMatchForBoard } from '../src/doc/length-match.js';
 import { markedCopper, requireSeenProposal, rerouteCopper } from '../src/doc/reroute.js';
 import { openedLabel, openProjectFile, projectFile } from '../src/doc/project-file.js';
 import { dfmForBoard } from '../src/doc/dfm.js';
+import { copperBalanceForBoard } from '../src/doc/copper-balance.js';
 import { buildDrillsResponse, exportDrills } from '../src/doc/drills.js';
 import { panelForBoard } from '../src/doc/panel.js';
 import { exportStl } from '../src/doc/stl.js';
@@ -671,6 +672,10 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
       if (name === 'check_dfm') {
         requireKnownArgs(name, a);
         return okJson(dfmForBoard(a, current(), proposal, currentProject()?.stale?.pcb));
+      }
+      if (name === 'copper_balance') {
+        requireKnownArgs(name, a);
+        return okJson(copperBalanceForBoard(a, current(), proposal, currentProject()?.stale?.pcb));
       }
       if (name === 'fab_drawing') {
         requireKnownArgs(name, a);

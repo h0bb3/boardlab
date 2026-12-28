@@ -69,7 +69,7 @@ export const INSTRUCTIONS =
   'Use load_project to start a guided project (e.g. "zigbee_dongle"), set_requirement to confirm or change requirements (such as swapping USB-C <-> USB-A, which propagates impacts across blocks, parts, schematic, PCB staleness, and BOM cost), and add_block to edit the block diagram. ' +
   'Use search_parts (read-only LCSC/JLCPCB catalog — never places orders) and bind_part to bind real part numbers, footprints, stock snapshots, and price breaks, and estimate_cost to compute BOM + bare PCB estimates. ' +
   'Edit the schematic with add_symbol, connect_pins, and set_no_connect, then run check_schematic (ERC) to verify zero output conflicts (TX<->TX), undriven inputs (RX<->RX), missing power, voltage mismatches, or symbol-to-footprint pin-map errors. ' +
-  'Once ERC passes, call compile_to_pcb to generate a real KiCad 9 .kicad_pcb + .kicad_pro (including RF antenna keepout zones), then route_board, inspect_diff, run_drc, apply_proposal, check_dfm (manufacturer limits), fab_drawing (dimensioned drawing for the manufacturer), plan_panel (how many copies fit a panel), and export_files. ' +
+  'Once ERC passes, call compile_to_pcb to generate a real KiCad 9 .kicad_pcb + .kicad_pro (including RF antenna keepout zones), then route_board, inspect_diff, run_drc, apply_proposal, check_dfm (manufacturer limits), copper_balance (copper area per layer), fab_drawing (dimensioned drawing for the manufacturer), plan_panel (how many copies fit a panel), and export_files. ' +
   'To save the schematic and continue in another session, use export_files with kind "project" and later pass its text to load_project as content. ' +
   'The user can mark tracks, vias, or an area on the PCB. For "reroute this", "make this shorter", or "move this away from the antenna" use reroute_selection, which replaces only the marked copper and leaves the rest of the board as it is. Never answer such a request with route_board. ' +
   'To route by hand, read positions and rules with get_copper, then use add_track, add_via, move_copper and remove_copper. Edits collect in one pending proposal. Apply it before route_board, which starts from the current revision and replaces the proposal. ' +
@@ -92,6 +92,7 @@ export const READS = new Set([
   'inspect_diff',
   'run_drc',
   'check_dfm',
+  'copper_balance',
   'fab_drawing',
   'plan_panel',
   'explain_issue',
@@ -509,6 +510,15 @@ export const TOOLS = [
     {
       profile: str('Manufacturer profile (default "jlcpcb_2l").', { enum: DFM_PROFILES.map((p) => p.id) }),
       target: str('Which state to check: "active" (default, the pending proposal if present, else the current board), "current", or "proposal".', {
+        enum: ['active', 'current', 'proposal'],
+      }),
+    }
+  ),
+  tool(
+    'copper_balance',
+    'Copper area of every copper layer on the PCB, in mm² and as a percentage of the board area, split into pads, vias, tracks and zones with overlaps counted once, plus trace length, pad, via and zone counts, and a coarse coverage_map (top row first, seen from above, 0 to 1, null outside the board). difference_pp compares the two outer layers in percentage points: status is "balanced" up to 15, "moderate" up to 20 and "high" above that, when the board may bow or twist during soldering and a copper pour or thieving on the sparser layer is worth considering. "unknown" means that the outline or some copper could not be read. A pour marked "estimated" has no up-to-date fill in the file. Always pass on warnings. Nothing is changed. If pcb_stale is true, recompile first.',
+    {
+      target: str('Which state to measure: "active" (default, the pending proposal if present, else the current board), "current", or "proposal".', {
         enum: ['active', 'current', 'proposal'],
       }),
     }

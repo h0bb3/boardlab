@@ -174,6 +174,14 @@ and RS-274X Gerber + Excellon drill export.
   even if other items were unreadable. The limits are typical and some are
   approximate. Always confirm the manufacturer's current
   specification. Copper pours are not measured, and BoardLab never places orders.
+- **Copper balance:** Open **Checks → Copper balance** to see how much copper each
+  layer has, in mm² and % of the board, split into pads, vias, tracks and zones.
+  A map per layer shows where copper is missing. The difference between the two
+  sides is **Balanced** up to 15 percentage points, **Moderate imbalance** up to 20
+  and **High imbalance** above that, when the board may bow during soldering. Pours
+  use the fill saved in the KiCad file. Without one, or when tracks have been added
+  since, the area is estimated and marked so. Text and drawings on copper are not
+  counted. Agents use `copper_balance`.
 - **Gerber ZIP:** After **Generate Gerbers & Excellon drill** in Export,
   **Download Gerber ZIP** packs the Gerber and drill files in one archive to
   upload to a PCB manufacturer. The outline Gerber includes cutouts and true
@@ -263,13 +271,13 @@ and RS-274X Gerber + Excellon drill export.
   - Standalone local server (`bridge/server.js`): adds headless native MCP
     (`POST /BoardLab/mcp`), read-only `GET /BoardLab/api/parts`, and
     UI-consented multi-threaded routing (`POST /BoardLab/api/route`).
-  - 39 canonical MCP tools: `project_status`, `load_project`,
+  - 40 canonical MCP tools: `project_status`, `load_project`,
     `set_requirement`, `add_block`, `search_parts`, `bind_part`, `add_symbol`,
     `connect_pins`, `set_no_connect`, `check_schematic`, `compile_to_pcb`,
     `estimate_cost`, `get_board_state`, `inspect_pinout`, `get_selection`, `load_board`,
     `route_board`, `reroute_selection`, `get_copper`, `calculate_trace_current`, `trace_impedance`, `length_match`, `add_track`, `add_via`,
     `move_copper`, `remove_copper`, `inspect_diff`, `apply_proposal`, `discard_proposal`,
-    `run_drc`, `check_dfm`, `fab_drawing`, `plan_panel`, `explain_issue`, `set_view`, `preview_board`, `export_files`,
+    `run_drc`, `check_dfm`, `copper_balance`, `fab_drawing`, `plan_panel`, `explain_issue`, `set_view`, `preview_board`, `export_files`,
     `undo`, `redo`, plus `boardlab_status`.
 
 ## Run Locally

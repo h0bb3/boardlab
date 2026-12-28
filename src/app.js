@@ -47,6 +47,7 @@ import { createSchematic2D, symbolSelection } from './view/schematic2d.js';
 import { createTraceCurrent } from './view/trace-current.js';
 import { createFabDrawingCard } from './view/fab-drawing-card.js';
 import { createPanelCard } from './view/panel-card.js';
+import { createCopperBalance } from './view/copper-balance.js';
 import { createPinout } from './view/pinout.js';
 import { createImpedance } from './view/impedance.js';
 import { createLengthMatch } from './view/length-match.js';
@@ -995,6 +996,7 @@ function locatePart(ref) {
 }
 
 const updateFabDrawing = createFabDrawingCard({ store, run: (...args) => commands.run(...args), toast: showToast, openModal, closeModal });
+const updateCopperBalance = createCopperBalance();
 const updatePanel = createPanelCard({
   store, openModal, closeModal,
   download(filename, svg) {
@@ -2018,6 +2020,7 @@ function renderAll() {
   }
 
   renderDfm(act, pcbStale, prop, rev);
+  updateCopperBalance({ board: act, visible: activeTab === 'checks', stale: pcbStale, proposal: Boolean(prop), revision: rev?.revision });
 
   // Route tab: use the same inspection as the canvas and the Open KPI.
   renderNetLists(act?.inspect, s, pcbStale, canCompile);

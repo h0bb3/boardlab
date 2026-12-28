@@ -21,6 +21,7 @@ import { describeCopper, editCopper, editReply, requireKnownArgs } from '../doc/
 import { markedCopper, requireSeenProposal, rerouteCopper } from '../doc/reroute.js';
 import { openedLabel, openProjectFile, projectFile } from '../doc/project-file.js';
 import { dfmForBoard } from '../doc/dfm.js';
+import { copperBalanceForBoard } from '../doc/copper-balance.js';
 import { buildDrillsResponse, exportDrills } from '../doc/drills.js';
 import { panelForBoard } from '../doc/panel.js';
 import { exportStl } from '../doc/stl.js';
@@ -733,6 +734,11 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
     if (name === 'check_dfm') {
       requireKnownArgs(name, a);
       return dfmForBoard(a, store.current(), store.state.proposal, store.currentProject()?.stale?.pcb);
+    }
+
+    if (name === 'copper_balance') {
+      requireKnownArgs(name, a);
+      return copperBalanceForBoard(a, store.current(), store.state.proposal, store.currentProject()?.stale?.pcb);
     }
 
     if (name === 'fab_drawing') {

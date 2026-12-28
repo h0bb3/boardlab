@@ -402,6 +402,21 @@
                 </details>
               </div>
             </details>
+            <details id="copper-balance-card" hidden>
+              <summary>Copper balance <span id="balance-status" class="unknown" role="status"></span></summary>
+              <div class="balance-body">
+                <p id="balance-basis" class="hint"></p>
+                <div id="balance-report" hidden>
+                  <p id="balance-summary" class="status-box"></p>
+                  <ul id="balance-layers" aria-label="Copper per layer"></ul>
+                  <div id="balance-maps" role="group" aria-label="Where each layer has copper"></div>
+                  <p id="balance-legend" class="hint">Seen from above. Full colour is solid copper, an empty area has none.</p>
+                  <dl id="balance-totals"></dl>
+                  <ul id="balance-warnings" class="bullet-list" hidden></ul>
+                  <p id="balance-note" class="hint"></p>
+                </div>
+              </div>
+            </details>
           </div>
           <div id="drc-results" hidden>
             <div id="drc-filters" class="segmented" role="group" aria-label="Filter PCB issues by severity">

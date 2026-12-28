@@ -190,7 +190,7 @@ function kicadPad(pad, origin, turn, ref, tie, copperLayers, missing) {
   }
   const reach = w ? [(w - Math.min(w, h)) / 2, (h - Math.min(w, h)) / 2] : null;
   return {
-    kind: 'pad', name: `${ref}${pad[1] ? `.${pad[1]}` : ''}`, ref, pin: pad[1], tie, unread, smd: pad[2] === 'smd',
+    kind: 'pad', node: pad, name: `${ref}${pad[1] ? `.${pad[1]}` : ''}`, ref, pin: pad[1], tie, unread, smd: pad[2] === 'smd',
     layers, shapes, copper: !unread && !bare && layers.length > 0,
     drill: w ? {
       kind: w !== h ? (plated ? 'slot' : 'npth_slot')
@@ -329,7 +329,7 @@ function readKicadBoard(text, names) {
       let again = false;
       for (const [v, on] of sizes) {
         items.push({
-          kind: 'via', name: 'via', net: netOf(node), layers: on, shapes: [{ pts: [at], r: v / 2 }], copper: true, again,
+          kind: 'via', node, name: 'via', net: netOf(node), layers: on, shapes: [{ pts: [at], r: v / 2 }], copper: true, again,
           blind: layers.length < names.length || ['blind', 'buried', 'micro'].includes(node[1]),
           drill: positive(d) ? { kind: 'via', d, axis: [at, at], plated: true, size: least } : null,
         });
@@ -383,7 +383,7 @@ function readKicadBoard(text, names) {
   if (!/^\s*\(\s*kicad_pcb\b/.test(text) || text.slice(last).trim() !== ')') {
     missing.layers = missing.outline = missing.tracks = missing.drill = 'The KiCad board file is missing or incomplete.';
   }
-  return { items, edges, loops, reaches, open: open + unread, missing };
+  return { items, edges, loops, reaches, open: open + unread, missing, canonical, netOf };
 }
 
 const dsnNumber = v => typeof v === 'string' && v !== '' && Number.isFinite(Number(v));
