@@ -7,7 +7,7 @@ import { displayPcbText } from '../doc/explain.js';
 
 // Route keeps the chosen side. Offer Flip only if it would actually reveal
 // the highlight. Vias and plated holes are already visible from both sides.
-export function fabFlipHint(inspect, view, flipped, assemble = null) {
+export function fabFlipHint(inspect, view, flipped, assemble = null, group = null) {
   if (assemble?.active && assemble.highlightRefs?.size) {
     if (assemble.highlightSide) {
       return (assemble.highlightSide === 'Bottom') !== flipped ? 'Flip to part' : '';
@@ -26,8 +26,17 @@ export function fabFlipHint(inspect, view, flipped, assemble = null) {
     const part = inspect.components.find(c => c.ref_des === view.highlight_component);
     if (part && (part.side === 'back') !== flipped) return 'Flip to part';
   }
+  if (group) {
+    // Compare them together: offer the other side only when nothing can be seen from this one.
+    const hints = group.names.map(name => netFlipHint(inspect, name, flipped));
+    return hints.every(Boolean) ? 'Flip to nets' : '';
+  }
   if (!view.highlight_net || view.focus_issue) return '';
-  const net = inspect.nets.find(n => n.name === view.highlight_net);
+  return netFlipHint(inspect, view.highlight_net, flipped);
+}
+
+function netFlipHint(inspect, name, flipped) {
+  const net = inspect.nets.find(n => n.name === name);
   if (!net || net.via_count) return '';
   const visible = layer =>
     inspect.pads.some(p => p.net_id === net.id && (!p.is_smd || p.layers.includes(layer))) ||

@@ -1639,6 +1639,7 @@ button.dfm-rule[aria-pressed='true'] {
 }
 
 #trace-current-card,
+#length-card,
 #impedance-card {
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
@@ -1780,6 +1781,246 @@ button.dfm-rule[aria-pressed='true'] {
 
 #impedance-note {
   margin-top: 8px;
+}
+
+#length-status {
+  float: right;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+#length-status.pass,
+.length-pill {
+  color: var(--ok-ink);
+  background: var(--ok-bg);
+}
+
+#length-status.warn,
+.length-group.warn .length-pill {
+  color: var(--warn-ink);
+  background: var(--warn-bg);
+}
+
+#length-status.unknown,
+.length-group.unknown .length-pill {
+  color: var(--muted);
+  background: var(--surface-alt);
+}
+
+.length-tolerance {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr) minmax(112px, 1.7fr);
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.length-tolerance button {
+  min-height: 34px;
+  padding: 4px;
+  font-size: 13px;
+}
+
+.length-tolerance button[aria-pressed='true'] {
+  background: var(--soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.length-tolerance label {
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.length-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  font-size: 13px;
+}
+
+.trace-body :is(.length-check, #length-picks) input {
+  flex: none;
+  width: 18px;
+  min-height: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+#length-error {
+  color: var(--err-ink);
+}
+
+.length-group {
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.length-group.selected {
+  border-color: var(--accent);
+  box-shadow: inset 4px 0 var(--accent);
+}
+
+@media (hover: hover) {
+  .length-group:hover {
+    background: var(--surface-alt);
+  }
+}
+
+.length-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 8px;
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 12px 4px;
+  border: 0;
+  background: none;
+  text-align: left;
+  font-size: 13px;
+  outline-offset: -2px;
+}
+
+.length-head .mono {
+  font-weight: 700;
+}
+
+.length-pill {
+  align-self: start;
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.length-result {
+  grid-column: 1 / -1;
+  font-size: 12px;
+}
+
+.length-group ul {
+  list-style: none;
+  margin: 0;
+  padding: 0 12px 10px;
+}
+
+.length-net {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  padding-top: 7px;
+  font-size: 12px;
+}
+
+.length-name small {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* The same roles as lengthColours in theme.js, with tones that read on the panel. */
+.length-net {
+  --role: light-dark(#a67c00, #fff08a);
+}
+
+.length-net.longest {
+  --role: light-dark(#c2187a, #ff8ae0);
+}
+
+.length-net.shortest {
+  --role: light-dark(#0b8fa0, #53faff);
+}
+
+.length-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--role);
+}
+
+.length-bar {
+  grid-column: 1 / -1;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--soft);
+  overflow: hidden;
+}
+
+.length-bar i {
+  display: block;
+  height: 100%;
+  background: var(--role);
+}
+
+.length-facts {
+  grid-column: 1 / -1;
+  color: var(--muted);
+}
+
+#length-custom {
+  margin: 8px 0;
+}
+
+#length-custom > summary {
+  cursor: pointer;
+  padding: 8px 0;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+#length-picked {
+  float: right;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+#length-picks {
+  max-height: clamp(150px, 24dvh, 286px);
+  margin-top: 8px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+#length-picks:empty {
+  display: none;
+}
+
+#length-picks label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 5px 10px;
+  font-size: 13px;
+}
+
+#length-picks label + label {
+  border-top: 1px solid var(--border);
+}
+
+#length-picks small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#length-csv {
+  width: 100%;
+  margin-bottom: 8px;
 }
 
 #trace-options-label {
@@ -1938,12 +2179,14 @@ button.dfm-rule[aria-pressed='true'] {
 }
 
 #trace-current-card,
+#length-card,
 #impedance-card,
 #revision-history {
   padding: 0;
 }
 
 #trace-current-card > summary,
+#length-card > summary,
 #impedance-card > summary,
 #revision-history summary {
   padding: 12px;

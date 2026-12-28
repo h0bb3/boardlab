@@ -87,6 +87,7 @@ export const READS = new Set([
   'get_copper',
   'calculate_trace_current',
   'trace_impedance',
+  'length_match',
   'inspect_diff',
   'run_drc',
   'check_dfm',
@@ -421,6 +422,15 @@ export const TOOLS = [
       height_mm: num('Custom dielectric height to reference plane in mm. Supply with er instead of a preset.', { exclusiveMinimum: 0 }),
       er: num('Custom relative permittivity. Supply with height_mm.', { minimum: 1, maximum: 18 }),
       copper_oz: num('Copper weight in oz/ft². Choose 0.5, 1 (default) or 2.', { enum: [0.5, 1, 2] }),
+    }
+  ),
+  tool(
+    'length_match',
+    'Compares routed copper length and estimated skew between nets that should arrive together, on the active PCB (including a preview). Without nets it finds differential pairs (_P/_N, +/-, DP/DM) and buses (D0..D7, SPI_*, UART_*) by name. delta_mm and delta_ps are against the longest net of the group. PASS means every net is within the tolerance. Lengths include branches. Delay is an FR-4 estimate. Nets with open connections or a pour give status unknown. No PCB edits.',
+    {
+      nets: list(str('Exact PCB net name'), 'Compare exactly these nets instead of the groups found by name. At least two.', { minItems: 2, maxItems: 200 }),
+      tolerance_mm: num('Largest allowed length difference to the longest net in mm (default 2).', { exclusiveMinimum: 0 }),
+      include_vias: bool('Add the board thickness for each via (default true).'),
     }
   ),
   tool(

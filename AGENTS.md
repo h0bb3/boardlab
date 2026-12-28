@@ -570,6 +570,27 @@ non-obvious facts here in the same commit as the work.
   The 390 × 844 Route panel has about 322 px above the status bar. Keep
   the primary results above the stackup notes. Focused Chromium checks
   accept `--impedance`, `--impedance-live` and `--impedance-mirror`.
+- **Length match in Route (`src/doc/length-match.js`, card in `src/view/`)**
+  compares all routed copper per net, as in All nets, never a pin-to-pin path.
+  Nets with open connections, a pour or no traces are never compared, but a
+  difference that is already too large between the others stays a warning. Groups
+  come from the names alone, and a net belongs to one group at most. Both sides
+  of a pair must exist under the same sheet path. M pairs with P only after D.
+  Each spelling (`+`/`-`, P/N, DP/DM) pairs only with itself, and a net with two
+  possible partners gets none. A DSN plane shows only as `has_pour` on its net.
+  Sonde Xilinx has two names per line (`/CLK-D1`, `/TMS-PROG-D2`), so an index
+  after the last hyphen makes a bus of three or more, and the rest of its cable is
+  JTAG (`TD0` with a zero). The delay is per trace width on FR-4 without coupling,
+  and √εr inside the board. Every via counts the full thickness from the file.
+  The lit group is live-camera view state like the drill row: any selection, net
+  highlight, drill row, DFM mark or schematic view ends it, while routing, Apply
+  and a new tolerance keep both the group and the camera. Loading a board ends it
+  too, since the next one can have a group with the same name. Colours come from
+  `lengthColours` in `theme.js` for 2D, Fab and 3D, with darker tones on a white
+  mask. The 3D ribbons share the drill collars' buffer and pass. Fab keeps its side
+  and offers Flip to nets when nothing of the group shows. Esc clears a measurement
+  first, then the group. Focused Chromium checks accept `--length-match`,
+  `--length-match-live` and `--length-match-mirror`.
 - **Marked copper (`src/doc/copper.js`, `src/doc/reroute.js`)** is a selection
   with `tracks` and `vias`, whether it came from a tap (`trace`, `via`) or from
   Mark, Shift or an area (`copper`). `reroute_selection` lifts exactly those

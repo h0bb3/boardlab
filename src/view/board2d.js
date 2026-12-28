@@ -4,7 +4,7 @@
 
 import { displayPcbText } from '../doc/explain.js';
 import { boardCaptionParts, drcSelection, issueRings } from './issues.js';
-import { canvasPalette, solderMasks } from '../theme.js';
+import { canvasPalette, lengthColours, solderMasks } from '../theme.js';
 import { bindCanvasPointers } from './canvas-pointers.js';
 import { drawLaminate, drawMaskTexture, drawSilkscreen, padFinish, silkFootprints } from './fab.js';
 import { drawRuler } from './ruler.js';
@@ -70,6 +70,7 @@ export function createBoard2D(canvas, {
   // Drill holes and slots, or the one place a DFM rule points at (mark), which is not a hole.
   const EMPTY_HOLES = Object.freeze([]);
   let drills = { groupId: '', holes: EMPTY_HOLES };
+  let netGroup = null; // The nets of a length match group, each with its role.
   let tool = '';
   let markBox = null;
   let pointer = null;
@@ -247,7 +248,7 @@ export function createBoard2D(canvas, {
         });
         g.closePath();
         if (mask) {
-          g.fillStyle = hlNetId > 0 && z.net_id === hlNetId ? highlight : mask.copper;
+          g.fillStyle = netColour(z.net_id) ?? mask.copper;
           g.globalAlpha = 0.42;
           g.fill();
           g.globalAlpha = 1;
@@ -312,6 +313,11 @@ export function createBoard2D(canvas, {
     const useDrills = opts.drills !== undefined ? opts.drills : (useCam.assembled ? null : drills);
     const asmHl = useAssemble?.active && useAssemble.highlightRefs?.size ? useAssemble.highlightRefs : null;
     const asmPlaced = useAssemble?.active && useAssemble.placedRefs?.size ? useAssemble.placedRefs : null;
+    const group = active && !useCam.assembled && opts.nets === undefined ? netGroup : null;
+    const groupColours = lengthColours[mask && white ? 'dark' : 'light'];
+    const lit = hlNetId > 0 || !!group;
+    // The highlight colour of a net, if it has one.
+    const netColour = id => (group?.roles.has(id) ? groupColours[group.roles.get(id)] : hlNetId > 0 && id === hlNetId ? highlight : null);
     const netSelected = hlNetId > 0 && selection?.kind === 'net' && selection.net === useView.highlight_net;
 
     const stack = active ? copper : copperByLayer(useInspect);
@@ -328,10 +334,10 @@ export function createBoard2D(canvas, {
         if (outside(tr.pts, useCam.cx - halfW - margin, useCam.cx + halfW + margin,
             useCam.cy - halfH - margin, useCam.cy + halfH + margin)) continue;
 
-        const isHl = hlNetId > 0 && tr.net_id === hlNetId;
-        g.globalAlpha = hlNetId > 0 && !isHl ? 0.25 : asmHl ? 0.42 : 0.94;
+        const netCol = netColour(tr.net_id);
+        g.globalAlpha = lit && !netCol ? 0.25 : asmHl ? 0.42 : 0.94;
         const color = isTop ? pal.topCopper : isBot ? pal.botCopper : pal.innerCopper;
-        g.strokeStyle = isHl ? highlight : mask ? mask.copper : color;
+        g.strokeStyle = netCol ?? (mask ? mask.copper : color);
         g.lineWidth = width;
         g.beginPath();
         for (let i = 0; i < tr.pts.length; i++) {
@@ -369,11 +375,11 @@ export function createBoard2D(canvas, {
         if (isPicked) selectedPad = p;
         const isCompHl = (hlComp && p.comp_ref === hlComp && hlComp !== picked?.component) || asmHl?.has(p.comp_ref);
         const isCompPlaced = Boolean(asmPlaced?.has(p.comp_ref));
-        const isHl = (hlNetId > 0 && p.net_id === hlNetId) || isCompHl || isPicked;
-        g.globalAlpha = isHl ? 1 : hlNetId > 0 ? 0.42 : asmHl ? 0.48 : isCompPlaced ? 0.64 : 1;
+        const padCol = isCompHl || isPicked ? highlight : netColour(p.net_id);
+        g.globalAlpha = padCol ? 1 : lit ? 0.42 : asmHl ? 0.48 : isCompPlaced ? 0.64 : 1;
         const color = p.is_smd ? (p.layers?.[0] === 0 ? pal.padTop : pal.padBot) : pal.padTht;
         const placedCol = mask ? (white ? '#258756' : '#4cc88a') : pal.placedPad;
-        g.fillStyle = isHl ? highlight : isCompPlaced ? placedCol : mask ? padFinish(g, p, proj) : color;
+        g.fillStyle = padCol ?? (isCompPlaced ? placedCol : mask ? padFinish(g, p, proj) : color);
         const sh = p.shape || { kind: 'circle', r: 0.4 };
         const path = sh.kind === 'path' && sh.pts?.length >= 2;
         g.beginPath();
@@ -447,10 +453,8 @@ export function createBoard2D(canvas, {
     // 6. Vias
     for (const v of useInspect.vias || []) {
       const [vx, vy] = proj(v.x_mm, v.y_mm);
-      const isHl =
-        (hlNetId > 0 && v.net_id === hlNetId) ||
-        (picked?.kind === 'via' && picked.id === v.id);
-      g.fillStyle = isHl ? highlight : mask ? mask.ring : pal.viaRing;
+      const viaCol = picked?.kind === 'via' && picked.id === v.id ? highlight : netColour(v.net_id);
+      g.fillStyle = viaCol ?? (mask ? mask.ring : pal.viaRing);
       g.beginPath();
       g.arc(vx, vy, Math.max(2.2, (v.radius_mm || 0.35) * useCam.scale), 0, Math.PI * 2);
       g.fill();
@@ -508,10 +512,10 @@ export function createBoard2D(canvas, {
       for (const wire of useInspect.ratsnest) {
         const [x1, y1] = proj(wire.from[0], wire.from[1]);
         const [x2, y2] = proj(wire.to[0], wire.to[1]);
-        const isHl = hlNetId > 0 && wire.net_id === hlNetId;
-        g.globalAlpha = netSelected && !isHl ? 0.3 : 1;
-        g.strokeStyle = isHl ? pal.highlight : pal.ratsnest;
-        g.lineWidth = isHl ? 2 : 1.1;
+        const wireCol = netColour(wire.net_id);
+        g.globalAlpha = (netSelected || group) && !wireCol ? 0.3 : 1;
+        g.strokeStyle = wireCol ?? pal.ratsnest;
+        g.lineWidth = wireCol ? 2 : 1.1;
         g.beginPath();
         g.moveTo(x1, y1);
         g.lineTo(x2, y2);
@@ -1081,6 +1085,7 @@ export function createBoard2D(canvas, {
       cam: useCam,
       assemble: null,
       drills: null,
+      nets: null,
     });
     return off.toDataURL('image/png');
   }
@@ -1116,10 +1121,17 @@ export function createBoard2D(canvas, {
     draw();
   }
 
+  function setNetGroup(next) {
+    if (netGroup === next) return;
+    netGroup = next;
+    draw();
+  }
+
   return {
     setData,
     setAssemble,
     setDrills,
+    setNetGroup,
     paintFace,
     get fab() { return cam.fab; },
     get mask() { return cam.mask; },

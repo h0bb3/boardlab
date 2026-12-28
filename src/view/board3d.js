@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Local WebGL2 assembly preview. The 2D inspection camera and MCP stay independent.
-import { isDark } from '../theme.js';
-import { insidePolygon } from '../doc/geometry.js';
+import { isDark, lengthColours } from '../theme.js';
+import { insidePolygon, padShape } from '../doc/geometry.js';
 import { buildBoardMesh, HALF_THICKNESS } from './board-mesh.js';
 import { bindCanvasPointers } from './canvas-pointers.js';
 
@@ -177,6 +177,66 @@ export function buildDrillHighlightMesh(holes, centre) {
   return out;
 }
 
+/** Ribbons along the traces and pads of some nets, on the layer they belong to. Vias get collars. */
+export function buildNetMesh(inspect, roles, centre) {
+  const last = Math.max(1, inspect.layers.length - 1);
+  const height = layer => (1 - 2 * layer / last) * (HALF_THICKNESS + 0.06);
+  const out = { longest: [], shortest: [], other: [] };
+  function ribbon(list, path, width, z, closed = false) {
+    // Repeated points have no direction.
+    const pts = path.filter((p, i) => !i || Math.hypot(p[0] - path[i - 1][0], p[1] - path[i - 1][1]) > 1e-6)
+      .map(([x, y]) => [x - centre[0], y - centre[1]]);
+    if (closed) pts.push(pts[0]);
+    const put = (...corners) => { for (const [x, y] of corners) list.push(x, y, z); };
+    const r = width / 2;
+    const normals = pts.slice(1).map(([x, y], i) => {
+      const [dx, dy] = [x - pts[i][0], y - pts[i][1]];
+      const length = Math.hypot(dx, dy) || 1;
+      return [-dy / length * r, dx / length * r];
+    });
+    // Share the corner points between two pieces, so a see-through ribbon has no darker joints.
+    const sides = pts.map(([x, y], i) => {
+      const a = normals[i - 1] ?? (closed ? normals.at(-1) : normals[0]) ?? [r, 0];
+      const b = normals[i] ?? (closed ? normals[0] : a);
+      const [mx, my] = [a[0] + b[0], a[1] + b[1]];
+      const scale = Math.min(2 * r * r / (mx * mx + my * my || 1e-9), r / (Math.hypot(mx, my) || 1e-9) * 2);
+      return [[x + mx * scale, y + my * scale], [x - mx * scale, y - my * scale]];
+    });
+    for (let i = 1; i < pts.length; i++) {
+      const [[a, b], [c, d]] = [sides[i - 1], sides[i]];
+      put(a, b, d, a, d, c);
+    }
+    if (closed) return;
+    // Round ends, also for a path with a single point.
+    for (const [p, normal, sign] of [[pts[0], normals[0] ?? [0, r], 1], [pts.at(-1), normals.at(-1) ?? [0, r], -1]]) {
+      const turn = i => {
+        const angle = Math.PI * i / 8, [c, s] = [Math.cos(angle), Math.sin(angle)];
+        return [p[0] + sign * (normal[0] * c - normal[1] * s), p[1] + sign * (normal[0] * s + normal[1] * c)];
+      };
+      for (let i = 0; i < 8; i++) put(p, turn(i), turn(i + 1));
+    }
+  }
+  for (const trace of inspect.traces || []) {
+    const role = roles.get(trace.net_id);
+    if (role) ribbon(out[role], trace.pts, trace.width_mm, height(trace.layer));
+  }
+  for (const pad of inspect.pads || []) {
+    const role = roles.get(pad.net_id);
+    if (!role || !pad.shape) continue;
+    const { pts, r, filled } = padShape(pad);
+    // Outline a polygon, so that any shape is right without filling it.
+    for (const layer of pad.layers) ribbon(out[role], pts, filled ? 0.16 : 2 * r, height(layer), filled);
+  }
+  for (const role of Object.keys(out)) {
+    const holes = (inspect.vias || []).filter(v => roles.get(v.net_id) === role)
+      .map(v => ({ x_mm: v.x_mm, y_mm: v.y_mm, diameter_mm: v.drill_mm }));
+    for (const value of buildDrillHighlightMesh(holes, centre)) out[role].push(value);
+  }
+  return out;
+}
+
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+
 function createRenderer(canvas) {
   // Retain the completed frame for PNG download even between gestures.
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: true, preserveDrawingBuffer: true });
@@ -223,7 +283,7 @@ function createRenderer(canvas) {
   const maxSize = Math.min(3072, gl.getParameter(gl.MAX_TEXTURE_SIZE));
   const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
   let count = 0;
-  let drillCount = 0;
+  let marks = []; // What to draw on top: [first vertex, count, role or '' for drills].
   let states = new Uint8Array(4);
   function upload(board, mesh, mask, paintFace) {
     const { width, height } = board.bounds_mm;
@@ -269,9 +329,18 @@ function createRenderer(canvas) {
     gl.bufferData(gl.ARRAY_BUFFER, states, gl.DYNAMIC_DRAW);
   }
 
-  function setDrills(mesh, drills) {
-    const verts = drills?.holes?.length ? buildDrillHighlightMesh(drills.holes, mesh.centre) : new Float32Array(0);
-    drillCount = verts.length / 3;
+  function setMarks(board, mesh, drills, nets) {
+    const parts = drills?.holes?.length ? { '': buildDrillHighlightMesh(drills.holes, mesh.centre) } : {};
+    if (nets) Object.assign(parts, buildNetMesh(board, nets.roles, mesh.centre));
+    const size = Object.values(parts).reduce((sum, list) => sum + list.length, 0);
+    const verts = new Float32Array(size);
+    marks = [];
+    let at = 0;
+    for (const [role, list] of Object.entries(parts)) {
+      if (list.length) marks.push([at / 3, list.length / 3, role]);
+      verts.set(list, at);
+      at += list.length;
+    }
     gl.bindBuffer(gl.ARRAY_BUFFER, drillBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
   }
@@ -302,18 +371,23 @@ function createRenderer(canvas) {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.uniform1i(pass, 3);
     gl.drawArrays(gl.TRIANGLES, 0, count);
-    if (drillCount > 0) {
+    if (marks.length) {
+      const paint = alpha => {
+        for (const [start, size, role] of marks) {
+          const colour = role ? rgb(lengthColours[white ? 'dark' : 'light'][role]) : white ? [0.145, 0.267, 0.796] : [0.06, 0.95, 1.0];
+          gl.uniform4fv(drillColor, [...colour, alpha]);
+          gl.drawArrays(gl.TRIANGLES, start, size);
+        }
+      };
       gl.bindVertexArray(drillVao);
       gl.uniform1i(pass, 4);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.depthFunc(gl.LEQUAL);
-      gl.uniform4fv(drillColor, white ? [0.145, 0.267, 0.796, 0.96] : [0.06, 0.95, 1.0, 0.96]);
-      gl.drawArrays(gl.TRIANGLES, 0, drillCount);
+      paint(0.96);
       gl.depthFunc(gl.GREATER);
       gl.depthMask(false);
-      gl.uniform4fv(drillColor, white ? [0.145, 0.267, 0.796, 0.40] : [0.06, 0.95, 1.0, 0.40]);
-      gl.drawArrays(gl.TRIANGLES, 0, drillCount);
+      paint(0.40);
       gl.depthMask(true);
       gl.depthFunc(gl.LESS);
       gl.disable(gl.BLEND);
@@ -330,7 +404,7 @@ function createRenderer(canvas) {
     for (const texture of textures) gl.deleteTexture(texture);
     gl.deleteProgram(program);
   }
-  return { upload, setStates, setDrills, draw, dispose };
+  return { upload, setStates, setMarks, draw, dispose };
 }
 
 // Column-major Y flip, then turn on the table and tilt about screen X.
@@ -444,6 +518,7 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
   let lastStateKey = '';
   let lastDrillRef = null;
   let lastDrillId = '';
+  let lastNets = null;
   let focus = null, lastFocus = null; // A point on the board to keep in the middle.
   let bottom = false;
 
@@ -585,13 +660,14 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
     lastStateKey = '';
     lastDrillRef = null;
     lastDrillId = '';
+    lastNets = null;
     canvas.width = canvas.height = 1;
   }
   canvas.addEventListener('webglcontextlost', e => {
     e.preventDefault();
     if (renderer) onUnavailable();
   });
-  function show(board, { root, symbols, boardBytes, selectedRef, colour, flipped, assemble, drills }) {
+  function show(board, { root, symbols, boardBytes, selectedRef, colour, flipped, assemble, drills, nets = null }) {
     try {
       renderer ??= createRenderer(canvas);
       const changed = inspect !== board;
@@ -611,8 +687,6 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
         mask = colour;
         renderer.upload(board, mesh, mask, paintFace);
         lastStateKey = '';
-        lastDrillRef = null;
-        lastDrillId = '';
       }
       const hit = selectedRef ? mesh.components.find(c => c.placement.ref === selectedRef) : null;
       const hlKey = assemble?.active && assemble.highlightRefs?.size ? [...assemble.highlightRefs].sort().join(',') : '';
@@ -625,15 +699,18 @@ export function createBoard3D(canvas, { paintFace, visibleBounds, onSide, onSele
       }
       const nextDrillId = drills?.groupId || '';
       const nextDrillHoles = drills?.holes?.length ? drills.holes : null;
-      const drillChanged = nextDrillId !== lastDrillId || nextDrillHoles !== lastDrillRef;
+      // A new board needs its own marks, also when that means none.
+      const drillChanged = repaint || nextDrillId !== lastDrillId || nextDrillHoles !== lastDrillRef || nets !== lastNets;
       if (drillChanged) {
         lastDrillId = nextDrillId;
         lastDrillRef = nextDrillHoles;
-        renderer.setDrills(mesh, nextDrillHoles ? drills : null);
+        lastNets = nets;
+        renderer.setMarks(board, mesh, drills, nets);
       }
-      const focusChanged = (drills?.focus ?? null) !== lastFocus;
+      const nextFocus = drills?.focus ?? nets?.focus ?? null;
+      const focusChanged = nextFocus !== lastFocus;
       if (focusChanged) {
-        lastFocus = drills?.focus ?? null;
+        lastFocus = nextFocus;
         // Clearing the mark leaves the camera where it is. Fit takes it back.
         if (lastFocus) {
           focus = lastFocus;

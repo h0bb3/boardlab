@@ -112,6 +112,23 @@ and RS-274X Gerber + Excellon drill export.
   about 100.2 Ω and a target width of 0.3165 mm. Supply `height_mm` and
   `er` together for a custom stackup. An unreachable target returns
   `recommended_width_mm: null`.
+- **Match trace lengths** — Open **Route → Length match** to compare nets
+  that should arrive together. Differential pairs (`_P`/`_N`, `+`/`−`,
+  `DP`/`DM`) and buses (`D0`…`D7`, `SPI_*`, `UART_*`, JTAG) are found by
+  name. Open **Compare your own nets** to tick any two or more. Each net
+  shows its length, the difference to the longest net in millimetres and
+  picoseconds, and its vias. Choose a tolerance of ±0.5, ±2 or ±5 mm, or
+  type your own. Select a group to light all its nets in 2D, Fab or 3D and
+  zoom to them, with separate colours for the longest and the shortest.
+  **Download CSV** saves the figures on screen.
+
+  A length is all routed copper of a net, also its branches, and not the
+  path between two pins. With **Add … per via** each via counts the full
+  board thickness. The delay uses the microstrip model of the impedance
+  card for each trace width on 1.6 mm FR-4, without coupling, packages or
+  connectors. Nets with open connections or a copper pour are marked
+  incomplete instead of being compared. MCP `length_match` returns the same
+  groups, or compares the `nets` you give, with an optional `tolerance_mm`.
 - **Inspect the underside** — In **PCB**, choose **Flip** or press **F**.
   **Bottom view** mirrors the board horizontally and puts **B.Cu** above
   **F.Cu**. Labels stay readable. Flip again to return to the top. Both
@@ -237,11 +254,11 @@ and RS-274X Gerber + Excellon drill export.
   - Standalone local server (`bridge/server.js`): adds headless native MCP
     (`POST /BoardLab/mcp`), read-only `GET /BoardLab/api/parts`, and
     UI-consented multi-threaded routing (`POST /BoardLab/api/route`).
-  - 37 canonical MCP tools: `project_status`, `load_project`,
+  - 38 canonical MCP tools: `project_status`, `load_project`,
     `set_requirement`, `add_block`, `search_parts`, `bind_part`, `add_symbol`,
     `connect_pins`, `set_no_connect`, `check_schematic`, `compile_to_pcb`,
     `estimate_cost`, `get_board_state`, `inspect_pinout`, `get_selection`, `load_board`,
-    `route_board`, `reroute_selection`, `get_copper`, `calculate_trace_current`, `trace_impedance`, `add_track`, `add_via`,
+    `route_board`, `reroute_selection`, `get_copper`, `calculate_trace_current`, `trace_impedance`, `length_match`, `add_track`, `add_via`,
     `move_copper`, `remove_copper`, `inspect_diff`, `apply_proposal`, `discard_proposal`,
     `run_drc`, `check_dfm`, `fab_drawing`, `explain_issue`, `set_view`, `preview_board`, `export_files`,
     `undo`, `redo`, plus `boardlab_status`.

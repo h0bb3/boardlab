@@ -6,7 +6,7 @@ import { compareRef } from './assemble.js';
 import { csv, literal } from './csv.js';
 import { child, children, footprints } from './kicad.js';
 
-function pinCategory({ net, name, type }) {
+export function pinCategory({ net, name, type }) {
   // A KiCad no_connect pin type describes intent. Keep any real net
   // attached to it visible, even when the file contradicts that intent.
   if (!net || /^unconnected-\(/i.test(net)) return 'NC';

@@ -1532,6 +1532,206 @@ async function checkImpedance(cdp, sessionId, shotDir, mobile) {
   console.log(`  ${device} impedance: USB net, tapped trace, manual stackup, 50/90/100 Ω, both themes passed`);
 }
 
+/** Pairs, buses and the user's own nets, lit together in 2D, Fab and 3D. */
+async function checkLengthMatch(cdp, sessionId, shotDir, mobile, { profileDir } = {}) {
+  const js = expr => cdp.evalJs(sessionId, expr);
+  const run = (name, args) => cdp.run(sessionId, name, args);
+  const device = mobile ? 'mobile' : 'desktop';
+  const field = id => `document.getElementById('length-${id}')`;
+  const text = id => js(`${field(id)}.textContent`);
+  const press = async el => {
+    await js(`${el}.scrollIntoView({ block: 'nearest' })`);
+    await (mobile ? cdp.tap : cdp.click).call(cdp, sessionId, el);
+  };
+  const q = selector => `document.querySelector(${JSON.stringify(selector)})`;
+  const group = name => `[...document.querySelectorAll('.length-group')].find(g => g.querySelector('.mono').textContent === '${name}')`;
+  const head = name => `${group(name)}.querySelector('button')`;
+  const lit = () => js("[...document.querySelectorAll('.length-group.selected')].map(g => g.querySelector('.mono').textContent)");
+  // Pixels close to a colour, on whichever PCB canvas is showing.
+  const pixels = (hex, id = 'board-canvas') => js(`(() => {
+    const el = document.getElementById('${id}');
+    const ctx = new OffscreenCanvas(el.width, el.height).getContext('2d');
+    ctx.drawImage(el, 0, 0);
+    const d = ctx.getImageData(0, 0, el.width, el.height).data;
+    const want = [1, 3, 5].map(i => parseInt('${hex}'.slice(i, i + 2), 16));
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (want.every((v, k) => Math.abs(d[i + k] - v) < 12)) n++;
+    return n;
+  })()`);
+  const [LONGEST, SHORTEST] = ['#ff8ae0', '#53faff'];
+  const shot = async name => {
+    const overflow = await js(`[...document.querySelectorAll('html, #tab-route, #length-card, #length-card *')]
+      .filter(el => el.checkVisibility() && el.clientWidth && el.scrollWidth > el.clientWidth + 1).map(el => el.id || el.className || el.tagName)`);
+    assert.deepEqual(overflow, [], name);
+    if (!shotDir) return;
+    await cdp.waitFor(sessionId, "document.getElementById('toast').hidden");
+    await sleep(180);
+    await cdp.shot(sessionId, shotDir, `${device}-length-${name}.png`);
+  };
+  const history = () => js('([boardlab.state().cursor, boardlab.state().history.length, boardlab.state().proposal?.sha256])');
+
+  await run('load_project');
+  await run('compile_to_pcb');
+  await press(q('[data-tab="route"]'));
+  if (!await js(`${field('card')}.open`)) await press(q('#length-card > summary'));
+  assert.match(await text('status'), /incomplete/);
+  await sleep(120); // Opening the card scrolls it into view.
+  await run('set_view', { front: false, pads: false });
+  await press(head('USB_DP / USB_DM'));
+  assert.deepEqual(await js('[boardlab.state().view.front, boardlab.state().view.pads]'), [true, true], 'Show unrouted pads');
+  await press(field('clear'));
+  assert.match(await js(`${group('USB_DP / USB_DM')}.textContent`), /Needs two routed nets/);
+  await run('route_board', { engine: 'wasm' });
+  const before = await history();
+  assert.match(await text('source'), /^Preview · /);
+  const result = await run('length_match');
+  assert.equal(result.target, 'proposal');
+  assert.deepEqual(await js("[...document.querySelectorAll('.length-group .length-head > .mono')].map(el => el.textContent)"), result.groups.map(g => g.name));
+  const uart = result.groups.find(g => g.name === 'UART');
+  assert.ok((await js(`${group('UART')}.textContent`)).includes(`Δ ${uart.delta_mm.toFixed(2)} mm · about ${uart.skew_ps.toFixed(1)} ps skew`));
+  assert.equal(await js(`${group('UART')}.querySelectorAll('.length-net').length`), 2);
+
+  // 2D, both themes. The camera keeps the whole group in view.
+  assert.equal(await pixels(LONGEST), 0);
+  await press(head('UART'));
+  assert.deepEqual(await lit(), ['UART']);
+  assert.match(await js("document.getElementById('selection-label').textContent"), /^UART · Δ [\d.]+ mm · Warn$/);
+  assert.ok(await pixels(LONGEST) > 50 && await pixels(SHORTEST) > 50, 'Two colours in 2D');
+  await shot('2d-light');
+  await press(q('#theme-btn'));
+  await shot('2d-dark');
+  await press(q('#theme-btn'));
+
+  // Fab, then 3D, without choosing again.
+  await press(q('#fab-btn'));
+  assert.ok(await pixels(LONGEST) + await pixels(SHORTEST) > 50, 'Lit in Fab');
+  await shot('fab');
+  await press(q('#pcb-3d-btn'));
+  await cdp.waitFor(sessionId, "!document.getElementById('board-3d-canvas').hidden && document.getElementById('board-3d-canvas').width > 10");
+  await sleep(80);
+  assert.deepEqual(await lit(), ['UART']);
+  assert.ok(await pixels(LONGEST, 'board-3d-canvas') + await pixels(SHORTEST, 'board-3d-canvas') > 50, 'Lit in 3D');
+  await shot('3d');
+  await cdp.press(sessionId, 'Escape', 'Escape', 27);
+  assert.deepEqual(await lit(), []);
+  assert.equal(await js("document.getElementById('board-3d-canvas').hidden"), false, 'Esc clears the group before leaving 3D');
+  await sleep(80);
+  assert.equal(await pixels(LONGEST, 'board-3d-canvas'), 0);
+  await press(q('#pcb-3d-btn'));
+  await press(q('#fab-btn'));
+
+  // One highlight at a time, and a measurement survives choosing a group.
+  await press(head('UART'));
+  await press(q('#all-nets [data-net="USB_DP"]'));
+  assert.deepEqual(await lit(), []);
+  assert.equal(await js('boardlab.state().view.highlight_net'), 'USB_DP');
+  await press(head('USB_DP / USB_DM'));
+  assert.equal(await js('boardlab.state().view.highlight_net'), '');
+  await press(q('#measure-btn'));
+  const at = await js("(() => { const r = document.getElementById('board-canvas').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()");
+  if (mobile) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at[0], y: at[1] }] }, sessionId);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, sessionId);
+  } else {
+    for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, x: at[0], y: at[1], button: 'left', clickCount: 1 }, sessionId);
+  }
+  const measuring = () => js("!document.getElementById('clear-mark-btn').disabled");
+  assert.ok(await measuring());
+  assert.deepEqual(await lit(), ['USB_DP / USB_DM'], 'Measuring keeps the group');
+  await press(head('UART'));
+  assert.ok(await measuring(), 'A group keeps the measurement');
+  await cdp.press(sessionId, 'Escape', 'Escape', 27);
+  assert.equal(await measuring(), false);
+  assert.deepEqual(await lit(), ['UART']);
+  await press(q('#measure-btn'));
+  await press(field('clear'));
+  assert.deepEqual(await lit(), []);
+
+  // Tolerance and vias.
+  await press(q('[data-tolerance="5"]'));
+  assert.equal(await js(`${group('UART')}.classList.contains('pass')`), uart.delta_mm <= 5);
+  const set = (id, value) => js(`(() => { const el = ${field(id)}; el.value = '${value}'; el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await set('tolerance', 0);
+  assert.equal(await js(`${field('error')}.hidden`), false);
+  assert.ok(await js(`${field('csv')}.disabled && ${field('status')}.hidden`));
+  await set('tolerance', 0.1);
+  assert.ok(await js(`${group('UART')}.classList.contains('warn') && ${field('error')}.hidden`));
+  await set('tolerance', 2);
+
+  // Replace the tolerance by keyboard: the empty field in between must not end the highlight.
+  await press(head('UART'));
+  await js(`${field('tolerance')}.focus(); ${field('tolerance')}.select()`);
+  await cdp.press(sessionId, 'Backspace', 'Backspace', 8);
+  assert.ok(await js(`${field('groups')}.hidden && !${field('error')}.hidden`));
+  assert.equal(await js("document.getElementById('selection-label').textContent"), `UART · Δ ${uart.delta_mm.toFixed(2)} mm`);
+  await cdp.send('Input.insertText', { text: '0.5' }, sessionId);
+  assert.deepEqual(await lit(), ['UART']);
+  assert.equal(await js("document.activeElement.id"), 'length-tolerance');
+  await set('tolerance', 2);
+  await press(field('clear'));
+
+  // The user's own nets.
+  await press(q('#length-custom > summary'));
+  await set('search', 'c');
+  const pick = net => press(`document.querySelector('#length-picks input[value="${net}"]')`);
+  await pick('CC1');
+  assert.match(await text('picked'), /1 selected · choose one more/);
+  await pick('CC2');
+  await press(head('My nets'));
+  assert.deepEqual(await lit(), ['My nets']);
+  const own = await run('length_match', { nets: ['CC1', 'CC2'] });
+  assert.ok((await js(`${group('My nets')}.textContent`)).includes(`Δ ${own.groups[0].delta_mm.toFixed(2)} mm`));
+  await shot('custom');
+
+  if (profileDir) {
+    const downloadPath = path.join(profileDir, 'length-' + device);
+    fs.mkdirSync(downloadPath, { recursive: true });
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath });
+    await press(field('csv'));
+    const file = path.join(downloadPath, 'zigbee-dongle-length-match.csv');
+    for (let i = 0; i < 50 && !fs.statSync(file, { throwIfNoEntry: false })?.size; i++) await sleep(100);
+    const rows = fs.readFileSync(file, 'utf8').trim().split('\r\n');
+    assert.equal(rows.length, 1 + result.groups.reduce((sum, g) => sum + g.nets.length, 0) + 2);
+    assert.match(rows.at(-1), /^My nets,custom,CC2,/);
+  }
+  assert.deepEqual(await history(), before, 'Nothing here changes the design');
+
+  // Buses on an imported board, with the group kept through Apply.
+  await run('load_board', { demo: 'sonde_xilinx' });
+  assert.deepEqual(await lit(), []);
+  await run('route_board', { engine: 'wasm' });
+  await press(head('D'));
+  await run('apply_proposal', { base_revision: 1 });
+  assert.deepEqual(await lit(), ['D']);
+  assert.equal(await js(`${group('D')}.querySelectorAll('.length-net').length`), 5);
+  await shot('xilinx');
+  await press(q('#pcb-3d-btn'));
+  await sleep(120);
+  await shot('xilinx-3d');
+  // The same board again is another project: nothing is lit, neither in the card nor in 3D.
+  await run('load_board', { demo: 'sonde_xilinx' });
+  assert.deepEqual(await lit(), []);
+  await sleep(80);
+  assert.equal(await js("document.getElementById('board-3d-canvas').hidden"), false);
+  assert.equal(await pixels(LONGEST, 'board-3d-canvas') + await pixels(SHORTEST, 'board-3d-canvas'), 0, 'No old marks in 3D');
+  await run('route_board', { engine: 'wasm', apply: true });
+  if (!await js("document.getElementById('board-3d-canvas').hidden")) await press(q('#pcb-3d-btn'));
+  await press(q('#length-card > summary'));
+  if (mobile) {
+    // Low landscape: the card and the board side by side.
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 2, mobile }, sessionId);
+    await press(q('#length-card > summary'));
+    await sleep(120); // Opening the card scrolls it into view.
+    await press(head('JTAG'));
+    assert.deepEqual(await lit(), ['JTAG']);
+    await shot('landscape');
+    await press(field('clear'));
+    await press(q('#length-card > summary'));
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile }, sessionId);
+  }
+  console.log(`  ${device} length match: pair, buses, own nets, 2D/Fab/3D, tolerance, measure, CSV passed`);
+}
+
 /** Compare the live Route card with actual Zigbee copper in a proposal. */
 async function checkTraceCurrent(cdp, sessionId, shotDir, mobile) {
   const js = expr => cdp.evalJs(sessionId, expr);
@@ -4685,11 +4885,11 @@ async function main() {
       console.log('3D checks passed without console or page errors');
       return;
     }
-    if (/^--(assemble|trace-current|impedance|pinout|dfm|fab-drawing)(-live|-mirror)?$/.test(site)) {
+    if (/^--(assemble|trace-current|impedance|length-match|pinout|dfm|fab-drawing)(-live|-mirror)?$/.test(site)) {
       const shared = site.endsWith('-mirror');
       const url = site.endsWith('-live') ? 'https://boardlab.vibedit.app/' :
         shared ? 'https://h0bb3.github.io/boardlab/' : baseUrl + '/';
-      const check = site.startsWith('--fab-drawing') ? checkFabDrawing : site.startsWith('--dfm') ? checkDfm : site.startsWith('--pinout') ? checkPinout : site.startsWith('--assemble') ? checkAssemble : site.startsWith('--impedance') ? checkImpedance : checkTraceCurrent;
+      const check = site.startsWith('--fab-drawing') ? checkFabDrawing : site.startsWith('--dfm') ? checkDfm : site.startsWith('--pinout') ? checkPinout : site.startsWith('--assemble') ? checkAssemble : site.startsWith('--length-match') ? checkLengthMatch : site.startsWith('--impedance') ? checkImpedance : checkTraceCurrent;
       console.log('Running', check.name, 'on', url);
       for (const mobile of [false, true]) {
         await cdp.send('Emulation.setDeviceMetricsOverride', {
@@ -5013,6 +5213,7 @@ async function main() {
     await checkAssemble(cdp, sessionId, shotDir, false);
     await checkTraceCurrent(cdp, sessionId, shotDir, false);
     await checkImpedance(cdp, sessionId, shotDir, false);
+    await checkLengthMatch(cdp, sessionId, shotDir, false, { profileDir });
     await checkPinout(cdp, sessionId, shotDir, false, { profileDir });
     await checkDrills(cdp, sessionId, shotDir, false, profileDir);
     await checkDfm(cdp, sessionId, shotDir, false);
@@ -5129,6 +5330,7 @@ async function main() {
     await checkAssemble(cdp, mobSession, shotDir, true);
     await checkTraceCurrent(cdp, mobSession, shotDir, true);
     await checkImpedance(cdp, mobSession, shotDir, true);
+    await checkLengthMatch(cdp, mobSession, shotDir, true, { profileDir });
     await checkPinout(cdp, mobSession, shotDir, true, { profileDir });
     await checkDrills(cdp, mobSession, shotDir, true, profileDir);
     await checkDfm(cdp, mobSession, shotDir, true);

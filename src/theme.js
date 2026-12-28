@@ -48,6 +48,13 @@ export function toggleTheme() {
   return next;
 }
 
+// Longest, shortest and other nets of a compared group. They must differ from the copper of both
+// layers, and dark tones are needed on a white solder mask. The swatches in style.css follow these.
+export const lengthColours = {
+  light: { longest: '#ff8ae0', shortest: '#53faff', other: '#fff08a' },
+  dark: { longest: '#c2187a', shortest: '#1d4fd8', other: '#7a5c00' },
+};
+
 export function canvasPalette() {
   const dark = isDark();
   return dark

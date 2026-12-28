@@ -74,6 +74,15 @@ function evaluate(width, { height_mm, er, thickness_um, spacing_mm, mode }) {
   };
 }
 
+/** Propagation delay in ps/mm of one outer trace over a plane, with the model above. */
+export function microstripDelay(width_mm, { height_mm, er } = STACKUPS.fr4) {
+  // Below about 0.01 H the delay no longer depends on the width.
+  return evaluate(Math.max(width_mm, 0.01 * height_mm), { height_mm, er, thickness_um: 35, mode: 'single' }).delay_ps_mm;
+}
+
+/** Copper inside the dielectric, such as an inner trace or a via barrel, has no air around it. */
+export const buriedDelay = (er = STACKUPS.fr4.er) => sqrt(er) / C_MM_PER_PS;
+
 function positive(value, label) {
   if (!Number.isFinite(value) || value <= 0) throw new Error(`${label} must be a positive number.`);
 }

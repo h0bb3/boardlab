@@ -48,6 +48,7 @@ import { createTraceCurrent } from './view/trace-current.js';
 import { createFabDrawingCard } from './view/fab-drawing-card.js';
 import { createPinout } from './view/pinout.js';
 import { createImpedance } from './view/impedance.js';
+import { createLengthMatch } from './view/length-match.js';
 
 const $ = (id) => document.getElementById(id);
 const quantityButtons = document.querySelectorAll('.qty-group [data-qty]');
@@ -60,6 +61,17 @@ const netSearch = $('net-search-input');
 const netSort = $('net-sort');
 const updateTraceCurrent = createTraceCurrent($('trace-current-card'));
 const updateImpedance = createImpedance($('impedance-card'));
+const updateLengthMatch = createLengthMatch($('length-card'), {
+  onToggle: toggleLengthGroup,
+  onChange: renderAll,
+  onClear: () => toggleLengthGroup(''),
+  onCsv(text) {
+    const design = store.currentProject()?.meta.id ?? store.current().filename.split(/[/\\]/).pop().replace(/\.(kicad_pcb|dsn)$/i, '');
+    const filename = `${fileSlug(design)}-length-match.csv`;
+    triggerDownload(filename, text, 'text/csv');
+    showToast(`Downloaded ${filename}`);
+  },
+});
 const compileButtons = [$('compile-pcb-btn'), $('banner-recompile-btn'), $('export-recompile-btn')];
 
 function escapeHtml(s) {
@@ -92,6 +104,9 @@ let assembleSymbolsRef = null;
 let assembleBytesRef = null;
 let assembleListSignature = '';
 let drillSelectedId = '';
+let lengthSelected = ''; // A length match group, lit on the PCB until something else is.
+let lengthOverlay = null;
+let lengthProjectRoot;
 let dfmProfile = DFM_PROFILES[0].id;
 let dfmSelected = ''; // A rule id, marked on the PCB while Checks is open.
 let dfmInspect = null;
@@ -1740,6 +1755,23 @@ function renderAll() {
     ? { groupId: activeDrillGroup.id, group: activeDrillGroup, holes: activeDrillGroup.holes }
     : dfmOverlay ?? EMPTY_DRILLS;
 
+  // Any other selection takes over from the group. Another board can have a group of the same name.
+  if (lengthProjectRoot !== s.history[0]) {
+    lengthProjectRoot = s.history[0];
+    lengthSelected = '';
+  }
+  const { highlight_net, highlight_component, focus_issue } = s.view;
+  if (!isPcbMode || s.selection || highlight_net || highlight_component || focus_issue ||
+      activeDrillGroup || dfmOverlay || asmOverlay.highlightRefs.size) lengthSelected = '';
+  const lengthBefore = lengthOverlay;
+  lengthOverlay = updateLengthMatch({
+    board: act, project: s.history[0], wanted: lengthSelected,
+    prefix: pcbStale ? 'Previous PCB · ' : s.proposal ? 'Preview · ' : '',
+  });
+  if (!lengthOverlay) lengthSelected = '';
+  // Own nets were added to or taken from the lit group.
+  else if (lengthBefore?.groupId === lengthOverlay.groupId && lengthBefore.focus !== lengthOverlay.focus) focusLengthGroup();
+
   const flipped = in3d ? board3d.flipped : board2d.flipped;
   $('schematic-canvas').hidden = isPcbMode;
   $('board-canvas').hidden = !isPcbMode || in3d;
@@ -1755,7 +1787,7 @@ function renderAll() {
   $('mask-select').value = board2d.mask;
   $('flip-btn').hidden = !isPcbMode;
   const wantFlipHint = !in3d && isPcbMode && act && (board2d.fab || (asmOverlay.active && asmOverlay.highlightRefs.size));
-  const flipHint = wantFlipHint && fabFlipHint(act.inspect, s.view, board2d.flipped, asmOverlay);
+  const flipHint = wantFlipHint && fabFlipHint(act.inspect, s.view, board2d.flipped, asmOverlay, lengthOverlay);
   $('flip-btn').textContent = flipHint || 'Flip';
   $('flip-btn').setAttribute('aria-pressed', String(flipped));
 
@@ -1841,6 +1873,7 @@ function renderAll() {
         return `${g.size_label} ${typeText} · ${g.count} ${g.count === 1 ? 'hole' : 'holes'} (${g.tool})`;
       })()
     : isPcbMode && dfmOverlay ? dfmOverlay.label
+    : isPcbMode && lengthOverlay ? lengthOverlay.label
     : '';
   const pcbHint = board2d.tool === 'measure' ? 'Tap two points · Clear to reset'
     : board2d.tool === 'mark' ? 'Tap tracks and vias, or drag an area'
@@ -1877,12 +1910,14 @@ function renderAll() {
   // have switched, before a tool or PNG download can read the newly visible canvas.
   board2d.setAssemble(asmOverlay);
   board2d.setDrills(drillOverlay);
+  board2d.setNetGroup(lengthOverlay);
   if (in3d) {
     board3d.show(act.inspect, {
       root: s.history[0], symbols: sourceSymbols, boardBytes: act.boardBytes,
       selectedRef: part?.ref, colour: board2d.mask, flipped: board2d.flipped,
       assemble: asmOverlay,
       drills: drillOverlay,
+      nets: lengthOverlay,
     });
     if (!in3d) return; // WebGL failed and onUnavailable has already restored 2D.
   } else {
@@ -2178,6 +2213,35 @@ function updateDfm(act, s) {
 }
 
 const dfmSpan = (spot) => Math.max(6, spot.span_mm * 1.6);
+
+function focusLengthGroup() {
+  const bounds = paddedGroupBounds(lengthOverlay?.bounds_mm, store.active('active')?.inspect.bounds_mm);
+  if (!in3d && bounds) board2d.focusBounds(bounds); // 3D follows the overlay's own focus.
+}
+
+// All nets of a group at once, on whichever view of the PCB is open. Show the layers they use.
+function toggleLengthGroup(id, layers, showPads) {
+  if (!id || id === lengthSelected) {
+    lengthSelected = '';
+    renderAll();
+    return;
+  }
+  assembleSelectedGroupId = '';
+  drillSelectedId = '';
+  dfmSelected = '';
+  const last = store.active('active').inspect.layers.length - 1;
+  // Any selection takes over from the group, so clear it first.
+  store.setSelection(null, {
+    mode: 'pcb', highlight_net: '', highlight_component: '', focus_issue: '',
+    ...(layers.has(0) ? { front: true } : {}),
+    ...(layers.has(last) ? { back: true } : {}),
+    ...(showPads ? { pads: true } : {}),
+  });
+  commands.syncCanvases();
+  lengthSelected = id;
+  renderAll();
+  focusLengthGroup();
+}
 
 function clearDfm() {
   dfmSelected = '';
@@ -2622,6 +2686,7 @@ document.addEventListener('keydown', (e) => {
     renderAll();
   }
   else if (dfmOverlay) clearDfm();
+  else if (lengthOverlay && (in3d || board2d.tool !== 'measure' || !board2d.hasMeasurement)) toggleLengthGroup('');
   else if (in3d && store.state.selection?.side) select3D(null);
   else if (in3d) $('pcb-3d-btn').click();
   else if (store.state.viewMode === 'pcb' && board2d.tool === 'measure') board2d.clearMeasure();
@@ -2794,12 +2859,15 @@ $('pcb-3d-btn').addEventListener('click', () => {
   in3d = !in3d;
   renderAll();
   if (dfmOverlay) focusDfm();
+  else if (lengthOverlay) focusLengthGroup();
 });
 $('fab-btn').addEventListener('click', () => {
+  const was3d = in3d;
   board2d.setFab(in3d || !board2d.fab);
   in3d = false;
   renderAll();
   if (dfmOverlay) focusDfm();
+  else if (was3d) focusLengthGroup();
 });
 $('mask-select').addEventListener('change', (event) => {
   board2d.setFab(board2d.fab, event.target.value);

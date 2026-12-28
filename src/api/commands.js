@@ -16,6 +16,7 @@ import { selectionForAgent } from '../doc/copper.js';
 import { traceCurrentForBoard } from '../doc/trace-calc.js';
 import { inspectPinout } from '../doc/pinout.js';
 import { traceImpedanceForBoard } from '../doc/impedance.js';
+import { lengthMatchForBoard } from '../doc/length-match.js';
 import { describeCopper, editCopper, editReply, requireKnownArgs } from '../doc/edit.js';
 import { markedCopper, requireSeenProposal, rerouteCopper } from '../doc/reroute.js';
 import { openedLabel, openProjectFile, projectFile } from '../doc/project-file.js';
@@ -613,6 +614,11 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
     if (name === 'trace_impedance') {
       requireKnownArgs(name, a);
       return traceImpedanceForBoard(a, store.current(), store.state.proposal, store.currentProject()?.stale?.pcb, store.state);
+    }
+
+    if (name === 'length_match') {
+      requireKnownArgs(name, a);
+      return lengthMatchForBoard(a, store.current(), store.state.proposal, store.currentProject()?.stale?.pcb);
     }
 
     if (name === 'get_copper') {

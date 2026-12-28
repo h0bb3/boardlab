@@ -600,6 +600,41 @@
             </div>
           </details>
 
+          <details id="length-card" class="section-card" hidden>
+            <summary>Length match <span id="length-status" role="status" hidden></span></summary>
+            <div class="trace-body">
+              <div class="trace-source-row">
+                <p id="length-source" class="hint"></p>
+                <button type="button" class="mini-btn btn-secondary" id="length-clear" aria-label="Clear length match highlight" hidden>Clear</button>
+              </div>
+              <div class="length-tolerance" role="group" aria-label="Length tolerance">
+                <button type="button" data-tolerance="0.5" aria-pressed="false">±0.5</button>
+                <button type="button" data-tolerance="2" aria-pressed="true">±2</button>
+                <button type="button" data-tolerance="5" aria-pressed="false">±5</button>
+                <label>± <input id="length-tolerance" type="number" step="any" min="0" inputmode="decimal" value="2" aria-label="Tolerance in mm" required /> mm</label>
+              </div>
+              <label class="length-check"><input id="length-vias" type="checkbox" checked /> <span id="length-via-size"></span></label>
+              <p id="length-error" class="hint" role="status" hidden>Enter a tolerance above 0 mm.</p>
+              <div id="length-groups"></div>
+              <p id="length-empty" class="hint" hidden>No differential pairs or buses recognised by name. Choose your own nets below.</p>
+              <details id="length-custom">
+                <summary>Compare your own nets <span id="length-picked" role="status"></span></summary>
+                <div class="search-row">
+                  <input id="length-search" type="text" aria-label="Search nets to compare" placeholder="Search nets" autocomplete="off" spellcheck="false" />
+                  <button type="button" class="btn-ghost" id="length-unpick" aria-label="Clear selected nets" hidden>Clear</button>
+                </div>
+                <div id="length-picks" role="group" aria-label="Nets to compare"></div>
+                <p id="length-no-match" class="hint" hidden>No matching nets.</p>
+              </details>
+              <button type="button" id="length-csv" class="btn-secondary">Download CSV</button>
+              <p class="hint">
+                Lengths count all routed copper of a net, also branches, not the path between two pins.
+                Delay is an estimate for single traces on 1.6 mm FR-4.
+                Nets with open connections or a copper pour are not compared.
+              </p>
+            </div>
+          </details>
+
           <div id="compile-card" class="section-card" hidden>
             <h3>Compile schematic to KiCad 9 PCB</h3>
             <p id="compile-hint" class="hint">
