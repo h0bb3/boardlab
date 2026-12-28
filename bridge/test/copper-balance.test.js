@@ -355,6 +355,22 @@ test('third review: the verdict is that of a refill in KiCad 10.0.8, or left ope
     assert.ok([truth, 'unknown'].includes(m.status), `${what}: ${m.status} ${m.difference_pp}`);
     if (/edge|lands/.test(what)) assert.ok(m.difference_pp > 70, `${what}: ${m.difference_pp}`);
   }
+  // Fourth review, with a wall that ends in pads.
+  const wide = y => track(1, `6 ${y}`, '6 28.5', 1, 'B.Cu') + part('0 0', at(1, 6, y, 1, 1) + at(1, 6, 28.5, 1, 1));
+  const through = (n, x, y) => part('0 0', `(pad "1" thru_hole circle (at ${x} ${y}) (size 0.8 0.8) (drill 0.4) (layers "*.Cu") ${net(n)})`);
+  const bare = '(remove_unused_layers yes) (keep_end_layers no)', plane = (n, layer) => zone(n, layer, GROUND);
+  for (const [what, body, layers] of [
+    ['a land that is left out only grazes the pour', plane(3, 'F.Cu') + plane(3, 'In1.Cu') + ground(low) + through(3, 2, 9) + wall + part('0 0', ends) + via(3, '25 2.7', 0.8, 0.4, bare), FOUR],
+    ['a text beside the only pad', plane(3, 'F.Cu') + plane(3, 'B.Cu') + wide(1.5) + through(3, 3, 3.5) + mirrored.replace('(at 6 2.2)', '(at 3 2.2)'), TWO],
+    ['a hole without a land', ['F.Cu', 'B.Cu'].map(l => plane(3, l)).join('') + ['In1.Cu', 'In2.Cu'].map(l => plane(2, l)).join('') + through(3, 2, 9) + through(2, 2, 1.8) + wide(3.5) + via(2, '6 1.8', 0.8, 0.4, bare), FOUR],
+  ]) {
+    const m = await measure(kicad(body, { layers }));
+    assert.ok(['high', 'unknown'].includes(m.status), `${what}: ${m.status} ${m.difference_pp}`);
+  }
+  // Pieces that KiCad is told to keep, and pours in one piece, leave no doubt.
+  const kept = ground(low).replace('(fill yes', '(fill yes (island_removal_mode 2) (island_area_min 1)');
+  assert.equal((await measure(kicad(kept + wall + part('0 0', left + ends)))).status, 'high');
+  assert.equal((await measure(kicad(ground(rect(1, 1, 7, 29)) + ground(rect(7, 1, 39, 29), first) + part('0 0', left)))).status, 'high');
   // An ordinary stitched board gets an answer.
   assert.equal((await measure(kicad(base + front + vias('')))).status, 'high');
 });

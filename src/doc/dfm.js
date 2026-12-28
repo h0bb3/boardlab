@@ -719,9 +719,10 @@ export function readBoard({ inspect, boardBytes }) {
   if (!names.length || names.some(n => !n) || new Set(names).size !== names.length) missing.layers = LAYER_TABLE;
   const area = ring => Math.abs(ring.reduce((sum, [x, y], i) => sum + x * ring.at(i - 1)[1] - y * ring.at(i - 1)[0], 0));
   const contour = read.loops.reduce((best, ring) => (!best || area(ring) > area(best) ? ring : best), null);
-  const cutouts = read.loops.filter(loop => loop !== contour), box = loop => boxOf([{ pts: loop, r: 0 }]);
+  const cutouts = read.loops.filter(loop => loop !== contour), boxes = cutouts.map(pts => boxOf([{ pts, r: 0 }]));
+  const apart = (a, b) => a[0] > b[2] || b[0] > a[2] || a[1] > b[3] || b[1] > a[3];
   // A cutout in a cutout, or the same one twice, is no hole in the board either.
-  const nested = cutouts.some((a, i) => cutouts.some((b, j) => i !== j && (a.flatMap((p, k) => [p, p.map((v, n) => (v + a.at(k - 1)[n]) / 2)]).some(p => insidePolygon(p, b) && segments({ pts: b, filled: true }).every(([s, t]) => pointToSegment(p, s, t) > 1e-3)) || box(a).every((v, k) => Math.abs(v - box(b)[k]) < 1e-3))));
+  const nested = cutouts.some((a, i) => cutouts.some((b, j) => i !== j && !apart(boxes[i], boxes[j]) && (a.flatMap((p, k) => [p, p.map((v, n) => (v + a.at(k - 1)[n]) / 2)]).some(p => insidePolygon(p, b) && segments({ pts: b, filled: true }).every(([s, t]) => pointToSegment(p, s, t) > 1e-3)) || boxes[i].every((v, k) => Math.abs(v - boxes[j][k]) < 1e-3))));
   if (contour && (cross(read.loops) || nested || cutouts.some(loop => !loop.every(p => insidePolygon(p, contour))))) missing.outline = OUTLINE;
   return { ...read, contour, outline: contour ? boxOf([{ pts: contour, r: 0 }]) : null };
 }

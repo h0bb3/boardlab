@@ -579,7 +579,11 @@ export function measureCopper({ inspect, boardBytes }) {
     }
     for (const pts of read.edges) rows.add(cuts, { pts, r: 0 }, edgeGap + less);
     for (const k of keepouts) if (k.layer === zone.layer) area(k.outline, less);
-    for (const { drill } of items) if (drill && !drill.plated) rows.add(cuts, { pts: drill.axis, r: drill.d / 2 }, zone.clearance + less);
+    // A hole keeps its distance also where its land is left out.
+    for (const item of items) {
+      const { drill } = item;
+      if (drill && (!drill.plated || (item.net !== zone.net && gone.get(item)?.has(zone.layer)))) rows.add(cuts, { pts: drill.axis, r: drill.d / 2 }, zone.clearance + less);
+    }
     for (const other of zones) {
       if (other.layer === zone.layer && other.net !== zone.net && other.priority > zone.priority) area(other.outline, Math.max(zone.clearance, other.clearance) + less);
     }
@@ -624,11 +628,11 @@ export function measureCopper({ inspect, boardBytes }) {
       zone.work = { box, part, near, shared, areas, id: new Map([...areas.keys()].map(piece => [piece, add()])) };
       if (!zone.net) return;
       const { id } = zone.work;
-      // A land that is left out because nothing connects there comes back when a pour does.
+      // A land that is left out because nothing connects there comes back when a pour reaches its hole.
       for (const item of node.keys()) {
         if (item.net !== zone.net || !item.layers.includes(layer) || !over(item.box, box) || distance(item, zone) !== null) continue;
         const own = rows.part(item.box[1], item.box[3]), spans = own.empty();
-        for (const shape of item.shapes) own.add(spans, shape);
+        for (const shape of gone.get(item)?.has(layer) && item.drill ? [{ pts: item.drill.axis, r: item.drill.d / 2 }] : item.shapes) own.add(spans, shape);
         spans.forEach((list, i) => {
           for (const span of list) for (const s of shared[own.first + i - part.first] ?? []) if (meets(s, span)) unite(id.get(s[2]), node.get(item));
         });
@@ -678,14 +682,14 @@ export function measureCopper({ inspect, boardBytes }) {
     zone.estimated = true;
     // Which loose pieces KiCad keeps hangs on details, and another pour can fill the place of one it removes.
     // So the answer must be the same with and without them.
-    const largest = [...areas.values()].reduce((a, b) => Math.max(a, b), 0);
+    // When none seems connected, the smallest can still be the one that is.
+    const smallest = [...areas.values()].reduce((a, b) => Math.min(a, b), Infinity);
     let whole = false;
-    for (const [piece, mm2] of areas) {
+    if (areas.size > 1) for (const [piece, mm2] of areas) {
       const kept = all || connected.has(piece) || (zone.islands === 2 && mm2 >= zone.least);
       if (!kept) slack[layer].more += mm2;
-      else if (zone.net && zone.islands !== 1 && !padded[1].has(sure.root(id.get(piece)))) {
-        // One piece always stays when none is connected.
-        if (!connected.size && !whole && mm2 === largest) whole = true;
+      else if (zone.net && zone.islands !== 1 && !(zone.islands === 2 && mm2 >= zone.least * 1.1) && !padded[1].has(sure.root(id.get(piece)))) {
+        if (!connected.size && !whole && mm2 === smallest) whole = true;
         else slack[layer].less += mm2;
       }
     }
