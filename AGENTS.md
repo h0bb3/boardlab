@@ -13,6 +13,11 @@ non-obvious facts here in the same commit as the work.
   fast-forwards every 15 minutes. `https://h0bb3.github.io/boardlab/` (GitHub
   Pages from `main`) still works as a mirror. (Zero build step; `assets/router/freerouting-rs.wasm` is committed on
   `main` with exact Corresponding Source under `router/`).
+- **Visits:** GoatCounter counts page views at both addresses as `/boardlab/`
+  (2026-12-28, t1442: Tobias wants visits as a basis for what to work on). One
+  tag last in `<head>`, no cookies, no personal tracking, nothing from
+  localhost. The script is pinned with `integrity`, and the CSP admits exactly
+  that file, plus `h0bb3.goatcounter.com` for images. Add no other trackers.
 - **Live MCP relay:** `https://vibedit.app/BoardLab` (`wss://vibedit.app/BoardLab/ws`
   + `POST https://vibedit.app/BoardLab/mcp/<code>`), mounted from
   `bridge/tab-relay.cjs` (same CoreCAD-style tab-relay pattern as
@@ -105,7 +110,8 @@ non-obvious facts here in the same commit as the work.
     error messages before truncation. Switching provider or origin detaches and
     clears LLM history so local Ollama chats never leak to cloud APIs.
     `index.html` enforces a strict `<meta http-equiv="Content-Security-Policy">`
-    (`script-src 'self' 'wasm-unsafe-eval'`, `object-src 'none'`, `base-uri 'none'`),
+    (`script-src 'self' 'wasm-unsafe-eval'` plus the one GoatCounter file below,
+    `object-src 'none'`, `base-uri 'none'`),
     and in-browser AI calls cannot trigger automatic `export_files` browser
     downloads (rejecting any non-false `download` value in both `agent.js` and
     `commands.js`).
