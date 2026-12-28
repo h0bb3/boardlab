@@ -424,6 +424,9 @@ function readDrawings(text, names, read) {
   return { items, around, unmeasured, texts };
 }
 
+/** Whether the hole of an item goes through a layer. A blind via reaches only some. */
+const bores = (item, layer) => Boolean(item.drill) && (item.kind === 'pad' || item.layers.includes(layer));
+
 const meets = (a, b) => a[0] < b[1] && b[0] < a[1];
 
 /** Groups that can be joined. */
@@ -593,7 +596,7 @@ export function measureCopper({ inspect, boardBytes, proBytes }) {
     // A hole keeps its distance also where its land is left out.
     for (const item of items) {
       const { drill } = item;
-      if (!drill || (drill.plated && distance(item, zone) === null)) continue;
+      if (!bores(item, zone.layer) || (drill.plated && distance(item, zone) === null)) continue;
       const free = !drill.plated ? zone.clearance : gone.get(item)?.has(zone.layer) ? distance(item, zone) : 0;
       rows.add(cuts, { pts: drill.axis, r: drill.d / 2 }, Math.max(free, holeGap) + less);
     }
@@ -719,7 +722,7 @@ export function measureCopper({ inspect, boardBytes, proBytes }) {
   const layers = names.map((_, l) => {
     const map = tally(), holes = rows.empty();
     const by = Object.fromEntries(COPPER_KINDS.map(k => [k, rows.empty()]));
-    for (const item of items) if (item.drill && (item.kind === 'pad' || item.layers.includes(l))) rows.add(holes, { pts: item.drill.axis, r: item.drill.d / 2 });
+    for (const item of items) if (bores(item, l)) rows.add(holes, { pts: item.drill.axis, r: item.drill.d / 2 });
     for (const item of onLayer[l]) for (const shape of item.shapes) rows.add(by[`${item.kind}s`], shape);
     for (const zone of zones) if (zone.layer === l) pour(zone, by.zones);
     if (drawn.unmeasured[l] === Infinity && zones.some(z => z.layer === l && z.estimated)) slack[l].less = Infinity;

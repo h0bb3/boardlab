@@ -383,6 +383,14 @@ test('third review: the verdict is that of a refill in KiCad 10.0.8, or left ope
   const { inspect } = await inspectNative(files), pro = gap => Buffer.from(JSON.stringify({ board: { design_settings: { rules: { min_hole_clearance: gap } } } }));
   near(measureCopper({ ...files, inspect }).difference_pp, 25.7, 0.05);
   near(measureCopper({ ...files, inspect, proBytes: pro(0.15) }).difference_pp, 12.6, 0.05);
+  // A blind via leaves the layers below it alone.
+  const blind = [0, 1, 2, 3, 4, 5].flatMap(i => [0, 1, 2, 3, 4, 5].map(j => `(via blind (at ${+(1 + 1.3 * i).toFixed(1)} ${+(1 + 1.3 * j).toFixed(1)}) (size 0.8) (drill 0.5) (layers "F.Cu" "In1.Cu") (net 2))`)).join('');
+  for (const [right, expected, status] of [[9.5, 7.1, 'balanced'], [7.9, 21.5, 'high']]) {
+    const m = await measure(kicad([zone(2, 'F.Cu', rect(0.5, 0.5, right, 9.5), { clearance: 0.25 }), zone(2, 'In1.Cu', inset, { clearance: 0.25 }), zone(3, 'B.Cu', inset, { clearance: 0.25 })].join('')
+      + blind + part('0 0', at(2, 1.65, 1.65, 0.4, 0.4, '', 'F.Cu') + at(3, 1.65, 1.65, 0.5, 0.5)), { edges, layers: FOUR }));
+    assert.equal(m.status, status);
+    near(m.difference_pp, expected, 0.1);
+  }
   const modes = z => z.replace('(fill yes', '(fill yes (island_removal_mode 2) (island_area_min 10)'), close = more => ({ clearance: 0.25, more });
   const cutUp = await measure(kicad(modes(zone(3, 'F.Cu', inset, close(''))) + modes(zone(3, 'B.Cu', inset, close(''))) + modes(zone(3, 'B.Cu', rect(8, 0.5, 8.5, 9.5), close(first)))
     + part('0 0', `(pad "1" thru_hole circle (at 2 4) (size 1 1) (drill 0.5) (layers "*.Cu") ${net(3)})` + at(1, 6.5, 0.75, 0.5, 0.5) + at(1, 6.5, 9.25, 0.5, 0.5)) + track(1, '6.5 0.75', '6.5 9.25', 0.5, 'B.Cu'), { edges }));
