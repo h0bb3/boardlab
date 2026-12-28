@@ -208,7 +208,7 @@ test('dense grids and shallow arcs keep their area when rows are shared', async 
     near(m.layers[0].copper_mm2, 246.31, 0.01, `arcs moved ${shift}`);
     assert.equal(m.status, 'high');
   }
-  const pads = Array.from({ length: 1440 }, (_, i) => `(pad "${i}" smd circle (at ${1.05 + 0.5 * (i % 6)} ${3 + 0.6 * Math.floor(i / 6)}) (size 0.3 0.3) (layers "F.Cu") ${net(1)})`).join('');
+  const pads = Array.from({ length: 1440 }, (_, i) => `(pad "${i}" smd circle (at ${1.05 + 0.5 * (i % 6)} ${3 + 0.6 * Math.floor(i / 6)}) (size 0.3 0.3) (layers "F.Cu"))`).join(''); // Without a net, or the router takes seconds to join them.
   const round = await measure(kicad(part('0 0', pads), { edges: edges('4.6 150') }));
   near(round.layers[0].copper_mm2, 1440 * Math.PI * 0.15 ** 2, 0.003);
   assert.equal(round.status, 'balanced');
@@ -371,6 +371,16 @@ test('third review: the verdict is that of a refill in KiCad 10.0.8, or left ope
   const kept = ground(low).replace('(fill yes', '(fill yes (island_removal_mode 2) (island_area_min 1)');
   assert.equal((await measure(kicad(kept + wall + part('0 0', left + ends)))).status, 'high');
   assert.equal((await measure(kicad(ground(rect(1, 1, 7, 29)) + ground(rect(7, 1, 39, 29), first) + part('0 0', left)))).status, 'high');
+  // Fifth review, on a board of 10 × 10 mm.
+  const edges = '(gr_rect (start 0 0) (end 10 10) (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts"))', inset = rect(0.5, 0.5, 9.5, 9.5);
+  const array = [1, 3, 5, 7, 9].flatMap(x => [1, 3, 5, 7, 9].map(y => `(pad "${x}${y}" thru_hole circle (at ${x} ${y}) (size 1.3 1.3) (drill 0.8) (layers "*.Cu") (clearance 0.25) ${bare} ${net(2)})`)).join('');
+  const own = await measure(kicad(zone(2, 'In1.Cu', inset, { clearance: 0.25 }) + zone(3, 'B.Cu', inset, { clearance: 0.8 }) + part('0 0', array + at(3, 2, 2, 0.5, 0.5)), { edges, layers: FOUR }));
+  near(own.difference_pp, 48.9, 0.05);
+  assert.equal(own.status, 'high');
+  const modes = z => z.replace('(fill yes', '(fill yes (island_removal_mode 2) (island_area_min 10)'), close = more => ({ clearance: 0.25, more });
+  const cutUp = await measure(kicad(modes(zone(3, 'F.Cu', inset, close(''))) + modes(zone(3, 'B.Cu', inset, close(''))) + modes(zone(3, 'B.Cu', rect(8, 0.5, 8.5, 9.5), close(first)))
+    + part('0 0', `(pad "1" thru_hole circle (at 2 4) (size 1 1) (drill 0.5) (layers "*.Cu") ${net(3)})` + at(1, 6.5, 0.75, 0.5, 0.5) + at(1, 6.5, 9.25, 0.5, 0.5)) + track(1, '6.5 0.75', '6.5 9.25', 0.5, 'B.Cu'), { edges }));
+  assert.ok(['high', 'unknown'].includes(cutUp.status), `${cutUp.status} ${cutUp.difference_pp}`);
   // An ordinary stitched board gets an answer.
   assert.equal((await measure(kicad(base + front + vias('')))).status, 'high');
 });

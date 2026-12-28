@@ -582,7 +582,9 @@ export function measureCopper({ inspect, boardBytes }) {
     // A hole keeps its distance also where its land is left out.
     for (const item of items) {
       const { drill } = item;
-      if (drill && (!drill.plated || (item.net !== zone.net && gone.get(item)?.has(zone.layer)))) rows.add(cuts, { pts: drill.axis, r: drill.d / 2 }, zone.clearance + less);
+      if (!drill) continue;
+      const free = !drill.plated ? zone.clearance : gone.get(item)?.has(zone.layer) ? distance(item, zone) : null;
+      if (free !== null) rows.add(cuts, { pts: drill.axis, r: drill.d / 2 }, free + less);
     }
     for (const other of zones) {
       if (other.layer === zone.layer && other.net !== zone.net && other.priority > zone.priority) area(other.outline, Math.max(zone.clearance, other.clearance) + less);
@@ -684,16 +686,21 @@ export function measureCopper({ inspect, boardBytes }) {
     // So the answer must be the same with and without them.
     // When none seems connected, the smallest can still be the one that is.
     const smallest = [...areas.values()].reduce((a, b) => Math.min(a, b), Infinity);
-    let whole = false;
-    if (areas.size > 1) for (const [piece, mm2] of areas) {
+    // KiCad cuts a zone along others of its net that go first, so its pieces can be smaller than here.
+    const { box } = zone.work, cut = zones.some(z => {
+      const b = z.work.box;
+      return z.layer === layer && z.net === zone.net && z.priority > zone.priority && Math.min(b[2], box[2]) - Math.max(b[0], box[0]) > TOUCH && Math.min(b[3], box[3]) - Math.max(b[1], box[1]) > TOUCH;
+    });
+    let whole = cut;
+    if (areas.size > 1 || cut) for (const [piece, mm2] of areas) {
       const kept = all || connected.has(piece) || (zone.islands === 2 && mm2 >= zone.least);
       if (!kept) slack[layer].more += mm2;
-      else if (zone.net && zone.islands !== 1 && !(zone.islands === 2 && mm2 >= zone.least * 1.1) && !padded[1].has(sure.root(id.get(piece)))) {
+      else if (zone.net && zone.islands !== 1 && !(zone.islands === 2 && mm2 >= zone.least * 1.1 && !cut) && !padded[1].has(sure.root(id.get(piece)))) {
         if (!connected.size && !whole && mm2 === smallest) whole = true;
         else slack[layer].less += mm2;
       }
     }
-    zone.loose = areas.size > 1;
+    zone.loose = areas.size > 1 || cut;
     return give(estimate);
   }
 
