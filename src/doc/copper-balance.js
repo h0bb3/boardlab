@@ -19,6 +19,7 @@ const TOUCH = 0.001; // Edges this close, in mm, are the same edge.
 const REFILL = 5; // Points of the board area that KiCad's fill and the estimate can differ when both are right.
 const SHORT = 0.5; // Edges shorter than this, as in a rounded pour, need no cut of their own.
 const MAP_CELLS = 12; // Along the longer side of the board.
+const KICAD_HOLE = 0.25;
 const KICAD_EDGE = 0.5; // KiCad's own default distance from copper to the board edge.
 const round = (v, places) => Number(v.toFixed(places)) + 0;
 
@@ -474,8 +475,18 @@ function piecesOf(pour, core, reach, rows) {
   return { shared, areas };
 }
 
+/** KiCad's smallest distance from a hole to copper. The inspection's hole_clearance is between holes. */
+function holeToCopper(proBytes) {
+  try {
+    const v = JSON.parse(typeof proBytes === 'string' ? proBytes : new TextDecoder().decode(proBytes)).board.design_settings.rules.min_hole_clearance;
+    return v >= 0 ? v : KICAD_HOLE;
+  } catch {
+    return KICAD_HOLE;
+  }
+}
+
 /** Everything the card and the tool show, measured once per PCB. */
-export function measureCopper({ inspect, boardBytes }) {
+export function measureCopper({ inspect, boardBytes, proBytes }) {
   const read = readBoard({ inspect, boardBytes });
   const { items, missing, loops } = read;
   const names = (inspect.layers ?? []).map(l => l.name);
@@ -545,7 +556,7 @@ export function measureCopper({ inspect, boardBytes }) {
     board += length(spans) * rows.h[i];
     spread(boardMap, i, spans);
   });
-  const edgeGap = inspect.rules_mm?.edge_clearance ?? KICAD_EDGE;
+  const edgeGap = inspect.rules_mm?.edge_clearance ?? KICAD_EDGE, holeGap = holeToCopper(proBytes);
 
   for (const item of [...copper, ...drawn.around]) item.box = boxOf(item.shapes);
   for (const zone of zones) zone.box = boxOf(zone.outline.map(pts => ({ pts, r: 0 })));
@@ -582,9 +593,9 @@ export function measureCopper({ inspect, boardBytes }) {
     // A hole keeps its distance also where its land is left out.
     for (const item of items) {
       const { drill } = item;
-      if (!drill) continue;
-      const free = !drill.plated ? zone.clearance : gone.get(item)?.has(zone.layer) ? distance(item, zone) : null;
-      if (free !== null) rows.add(cuts, { pts: drill.axis, r: drill.d / 2 }, free + less);
+      if (!drill || (drill.plated && distance(item, zone) === null)) continue;
+      const free = !drill.plated ? zone.clearance : gone.get(item)?.has(zone.layer) ? distance(item, zone) : 0;
+      rows.add(cuts, { pts: drill.axis, r: drill.d / 2 }, Math.max(free, holeGap) + less);
     }
     for (const other of zones) {
       if (other.layer === zone.layer && other.net !== zone.net && other.priority > zone.priority) area(other.outline, Math.max(zone.clearance, other.clearance) + less);

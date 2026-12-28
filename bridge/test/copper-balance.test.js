@@ -377,6 +377,12 @@ test('third review: the verdict is that of a refill in KiCad 10.0.8, or left ope
   const own = await measure(kicad(zone(2, 'In1.Cu', inset, { clearance: 0.25 }) + zone(3, 'B.Cu', inset, { clearance: 0.8 }) + part('0 0', array + at(3, 2, 2, 0.5, 0.5)), { edges, layers: FOUR }));
   near(own.difference_pp, 48.9, 0.05);
   assert.equal(own.status, 'high');
+  // KiCad keeps 0.25 mm from any hole, unless the project says otherwise.
+  const holes = [0, 1, 2, 3, 4].flatMap(i => [0, 1, 2, 3, 4].map(j => `(pad "${i}${j}" thru_hole circle (at ${1.4 + 1.8 * i} ${1.4 + 1.8 * j}) (size 1.3 1.3) (drill 0.9) (layers "*.Cu") (clearance 0.15) ${bare} ${net(2)})`)).join('');
+  const files = { filename: 'test.kicad_pcb', proBytes: null, boardBytes: Buffer.from(kicad(zone(2, 'F.Cu', inset, { clearance: 0.25 }) + zone(3, 'B.Cu', inset, { clearance: 0.25 }) + part('0 0', holes + at(3, 2.3, 2.3, 0.5, 0.5)), { edges })) };
+  const { inspect } = await inspectNative(files), pro = gap => Buffer.from(JSON.stringify({ board: { design_settings: { rules: { min_hole_clearance: gap } } } }));
+  near(measureCopper({ ...files, inspect }).difference_pp, 25.7, 0.05);
+  near(measureCopper({ ...files, inspect, proBytes: pro(0.15) }).difference_pp, 12.6, 0.05);
   const modes = z => z.replace('(fill yes', '(fill yes (island_removal_mode 2) (island_area_min 10)'), close = more => ({ clearance: 0.25, more });
   const cutUp = await measure(kicad(modes(zone(3, 'F.Cu', inset, close(''))) + modes(zone(3, 'B.Cu', inset, close(''))) + modes(zone(3, 'B.Cu', rect(8, 0.5, 8.5, 9.5), close(first)))
     + part('0 0', `(pad "1" thru_hole circle (at 2 4) (size 1 1) (drill 0.5) (layers "*.Cu") ${net(3)})` + at(1, 6.5, 0.75, 0.5, 0.5) + at(1, 6.5, 9.25, 0.5, 0.5)) + track(1, '6.5 0.75', '6.5 9.25', 0.5, 'B.Cu'), { edges }));

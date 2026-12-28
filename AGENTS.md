@@ -402,7 +402,9 @@ non-obvious facts here in the same commit as the work.
   hangs on a piece that the estimate removes, or keeps only through a pour beside it,
   it is `unknown`: KiCad decides that on details such as the width where they meet and
   what fills the place of a removed piece. Do not chase each case instead. The areas
-  in `copper-balance.test.js` come from those refills. Rows have a cap (`MAX_WORK`).
+  in `copper-balance.test.js` come from those refills. KiCad also keeps
+  `min_hole_clearance` from the project, 0.25 mm by default, between any hole and
+  another net's copper. The inspection's `hole_clearance` is between holes. Rows have a cap (`MAX_WORK`).
   Above it cuts merge, and such rows are measured at random heights, never half way
   up, or grids alias again. Filled drawings on copper count. Text, dimensions, dashed
   lines and hatched drawings do not, but the largest area they could have makes the
