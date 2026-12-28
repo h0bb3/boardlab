@@ -428,7 +428,7 @@ export function createBoard2D(canvas, {
     for (const layer of layers) {
       if (mask || useView.zones !== false) drawZones(layer.zones);
       drawTraces(layer.traces);
-      if (!mask && useView.pads !== false) drawPads(layer.pads);
+      if (!mask) drawPads(shownPads(layer, useView, group));
     }
     function getSilk() {
       if (opts.silk) return opts.silk;
@@ -845,9 +845,7 @@ export function createBoard2D(canvas, {
         radius = d;
       }
     }
-    if (cam.fab || view.pads !== false) {
-      for (const layer of visibleLayers()) for (const p of layer.pads) consider(p);
-    }
+    for (const layer of visibleLayers()) for (const p of cam.fab ? layer.pads : shownPads(layer)) consider(p);
     for (const v of inspect.vias || []) consider(v);
     return best ? { x: best.x_mm, y: best.y_mm, snapped: true } : { x, y };
   }
@@ -872,6 +870,12 @@ export function createBoard2D(canvas, {
       shown.push({ ...shared, pads: shared.pads.filter(p => !p.is_smd || p.layers?.includes(face)) });
     } else shown.push(shared);
     return shown;
+  }
+
+  // The pads of a lit length match group show even when pads are hidden, or an unrouted net would be invisible.
+  function shownPads(layer, useView = view, group = netGroup) {
+    if (useView.pads !== false) return layer.pads;
+    return group ? layer.pads.filter(p => group.roles.has(p.net_id)) : [];
   }
 
   function hitTest(sx, sy, { copperOnly = false } = {}) {
@@ -911,8 +915,8 @@ export function createBoard2D(canvas, {
     const point = { pts: [[bx, by]], r: 0 };
     let bestPad = null, bestTrace = null;
     for (const [order, layer] of visibleLayers().entries()) {
-      if (!copperOnly && (cam.fab || view.pads !== false)) {
-        for (const p of layer.pads) {
+      if (!copperOnly) {
+        for (const p of cam.fab ? layer.pads : shownPads(layer)) {
           const d = Math.hypot(p.x_mm - bx, p.y_mm - by);
           const direct = p.shape && gap(padShape(p), point) <= 0;
           if (direct || (!bestPad?.direct && d <= tolMm * 1.1 && (!bestPad || d <= bestPad.d))) {

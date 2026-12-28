@@ -1558,7 +1558,7 @@ async function checkLengthMatch(cdp, sessionId, shotDir, mobile, { profileDir } 
     for (let i = 0; i < d.length; i += 4) if (want.every((v, k) => Math.abs(d[i + k] - v) < 12)) n++;
     return n;
   })()`);
-  const [LONGEST, SHORTEST] = ['#ff8ae0', '#53faff'];
+  const [LONGEST, SHORTEST, OTHER] = ['#ff8ae0', '#53faff', '#fff08a'];
   const shot = async name => {
     const overflow = await js(`[...document.querySelectorAll('html, #tab-route, #length-card, #length-card *')]
       .filter(el => el.checkVisibility() && el.clientWidth && el.scrollWidth > el.clientWidth + 1).map(el => el.id || el.className || el.tagName)`);
@@ -1576,10 +1576,27 @@ async function checkLengthMatch(cdp, sessionId, shotDir, mobile, { profileDir } 
   if (!await js(`${field('card')}.open`)) await press(q('#length-card > summary'));
   assert.match(await text('status'), /incomplete/);
   await sleep(120); // Opening the card scrolls it into view.
-  await run('set_view', { front: false, pads: false });
+  // Unrouted nets have only pads. They show with the pads and airwires hidden.
+  await run('set_view', { front: false, pads: false, ratsnest: false });
   await press(head('USB_DP / USB_DM'));
-  assert.deepEqual(await js('[boardlab.state().view.front, boardlab.state().view.pads]'), [true, true], 'Show unrouted pads');
+  assert.equal(await js('boardlab.state().view.front'), true, 'Show the layer of unrouted pads');
+  await sleep(80);
+  assert.ok(await pixels(OTHER) > 50, 'Unrouted pads light up');
   await press(field('clear'));
+  await sleep(80);
+  assert.equal(await pixels(OTHER), 0);
+  // One of the two routed: the other must still show.
+  await run('add_track', { net: 'USB_DP', layer: 'F.Cu', points: [[7.1333, -11.25], [15.1149, -11.25], [18.1149, -14.25]] });
+  await press(head('USB_DP / USB_DM'));
+  await sleep(80);
+  await shot('partly');
+  const partly = await pixels(OTHER);
+  await run('set_view', { pads: true });
+  await sleep(80);
+  assert.ok(partly > 50 && partly === await pixels(OTHER), 'The same pads of both nets with pads hidden and shown');
+  await press(field('clear'));
+  await run('discard_proposal');
+  await run('set_view', { pads: true, ratsnest: true });
   assert.match(await js(`${group('USB_DP / USB_DM')}.textContent`), /Needs two routed nets/);
   await run('route_board', { engine: 'wasm' });
   const before = await history();
@@ -1695,6 +1712,35 @@ async function checkLengthMatch(cdp, sessionId, shotDir, mobile, { profileDir } 
     assert.match(rows.at(-1), /^My nets,custom,CC2,/);
   }
   assert.deepEqual(await history(), before, 'Nothing here changes the design');
+
+  if (!mobile) {
+    // Undo to a PCB without CC1, and back. The ticks are the same, so the camera must stay.
+    await run('load_project', { usb_connector: 'USB-A' });
+    await run('compile_to_pcb');
+    await run('set_requirement', { key: 'usb_connector', value: 'USB-C' });
+    await run('compile_to_pcb');
+    await set('search', '');
+    const at = async () => {
+      const box = await js("(() => { const r = document.getElementById('board-canvas').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()");
+      const seen = [];
+      for (const dx of [0, 80]) {
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box[0] + dx, y: box[1] }, sessionId);
+        await sleep(60);
+        seen.push(await js("document.getElementById('coords-pill').textContent"));
+      }
+      return seen;
+    };
+    for (const net of ['SWDIO', 'SWCLK']) await pick(net);
+    await press(head('My nets'));
+    const near = await at();
+    await pick('CC1');
+    const wide = await at();
+    assert.notDeepEqual(wide, near, 'Ticking a net far away brings it into view');
+    for (const [step, count] of [['undo', 2], ['redo', 3]]) {
+      while (await js(`${group('My nets')}?.querySelectorAll('.length-net').length`) !== count) await run(step);
+      assert.deepEqual([await lit(), await at()], [['My nets'], wide], `${step} keeps the group and the camera`);
+    }
+  }
 
   // Buses on an imported board, with the group kept through Apply.
   await run('load_board', { demo: 'sonde_xilinx' });

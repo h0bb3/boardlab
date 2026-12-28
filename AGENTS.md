@@ -583,9 +583,14 @@ non-obvious facts here in the same commit as the work.
   JTAG (`TD0` with a zero). The delay is per trace width on FR-4 without coupling,
   and √εr inside the board. Every via counts the full thickness from the file.
   The lit group is live-camera view state like the drill row: any selection, net
-  highlight, drill row, DFM mark or schematic view ends it, while routing, Apply
-  and a new tolerance keep both the group and the camera. Loading a board ends it
-  too, since the next one can have a group with the same name. Colours come from
+  highlight, drill row, DFM mark or schematic view ends it, and so does loading a
+  board, since the next one can have a group with the same name. The camera moves
+  only when the user chooses a group or ticks a net in it. Routing, Apply, Undo and
+  a new tolerance leave it alone, even when a net of the group is missing on the
+  other PCB. The canvas draws the group's pads even with `pads` off, since an
+  unrouted net has nothing else to show. Choosing a group or ticking a net does turn on
+  the F.Cu or B.Cu button it needs, as locating a part does, and `preview_board`
+  follows those buttons. Colours come from
   `lengthColours` in `theme.js` for 2D, Fab and 3D, with darker tones on a white
   mask. The 3D ribbons share the drill collars' buffer and pass. Fab keeps its side
   and offers Flip to nets when nothing of the group shows. Esc clears a measurement

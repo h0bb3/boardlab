@@ -64,6 +64,7 @@ const updateImpedance = createImpedance($('impedance-card'));
 const updateLengthMatch = createLengthMatch($('length-card'), {
   onToggle: toggleLengthGroup,
   onChange: renderAll,
+  onPick: showLengthLayers,
   onClear: () => toggleLengthGroup(''),
   onCsv(text) {
     const design = store.currentProject()?.meta.id ?? store.current().filename.split(/[/\\]/).pop().replace(/\.(kicad_pcb|dsn)$/i, '');
@@ -1769,7 +1770,7 @@ function renderAll() {
     prefix: pcbStale ? 'Previous PCB · ' : s.proposal ? 'Preview · ' : '',
   });
   if (!lengthOverlay) lengthSelected = '';
-  // Own nets were added to or taken from the lit group.
+  // The user added a net of their own to the lit group, or took one away.
   else if (lengthBefore?.groupId === lengthOverlay.groupId && lengthBefore.focus !== lengthOverlay.focus) focusLengthGroup();
 
   const flipped = in3d ? board3d.flipped : board2d.flipped;
@@ -2219,8 +2220,22 @@ function focusLengthGroup() {
   if (!in3d && bounds) board2d.focusBounds(bounds); // 3D follows the overlay's own focus.
 }
 
-// All nets of a group at once, on whichever view of the PCB is open. Show the layers they use.
-function toggleLengthGroup(id, layers, showPads) {
+// Turn on the layers the lit group uses. The canvas shows its pads by itself.
+function showLengthLayers() {
+  if (!lengthOverlay) return;
+  const { front, back } = store.state.view;
+  const last = store.active('active').inspect.layers.length - 1;
+  const view = {
+    ...(lengthOverlay.layers.has(0) && !front ? { front: true } : {}),
+    ...(lengthOverlay.layers.has(last) && !back ? { back: true } : {}),
+  };
+  if (!Object.keys(view).length) return;
+  store.setSelection(null, view);
+  commands.syncCanvases();
+}
+
+// All nets of a group at once, on whichever view of the PCB is open.
+function toggleLengthGroup(id) {
   if (!id || id === lengthSelected) {
     lengthSelected = '';
     renderAll();
@@ -2229,17 +2244,14 @@ function toggleLengthGroup(id, layers, showPads) {
   assembleSelectedGroupId = '';
   drillSelectedId = '';
   dfmSelected = '';
-  const last = store.active('active').inspect.layers.length - 1;
   // Any selection takes over from the group, so clear it first.
   store.setSelection(null, {
     mode: 'pcb', highlight_net: '', highlight_component: '', focus_issue: '',
-    ...(layers.has(0) ? { front: true } : {}),
-    ...(layers.has(last) ? { back: true } : {}),
-    ...(showPads ? { pads: true } : {}),
   });
   commands.syncCanvases();
   lengthSelected = id;
   renderAll();
+  showLengthLayers();
   focusLengthGroup();
 }
 

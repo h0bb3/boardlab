@@ -21,12 +21,12 @@ function element(tag, className, text) {
   return el;
 }
 
-export function createLengthMatch(card, { onToggle, onChange, onClear, onCsv }) {
+export function createLengthMatch(card, { onToggle, onChange, onPick, onClear, onCsv }) {
   const field = id => card.querySelector('#length-' + id);
   const tolerance = field('tolerance'), vias = field('vias'), search = field('search');
   const presets = card.querySelectorAll('[data-tolerance]');
   const picked = new Set();
-  let root, inspect, bytes, measured = null, groups = [], overlay = null, selected = '', dirty = true;
+  let root, inspect, bytes, measured = null, groups = [], overlay = null, selected = '', dirty = true, picksChanged = false;
   let allowed = tolerance.valueAsNumber; // The last valid tolerance, while a new one is being typed.
 
   function matches() {
@@ -134,9 +134,14 @@ export function createLengthMatch(card, { onToggle, onChange, onClear, onCsv }) 
     const roles = new Map(group.nets.map(n => [ids.get(n.net), n.role]));
     const boxes = group.nets.map(n => n.bounds_mm).filter(Boolean);
     const bounds_mm = boxes.length ? [0, 1, 2, 3].map(i => Math[i < 2 ? 'min' : 'max'](...boxes.map(b => b[i]))) : null;
+    // Through holes show on their own. Everything else needs its layer to be on.
+    const layers = new Set([
+      ...inspect.traces.filter(t => roles.has(t.net_id)).map(t => t.layer),
+      ...inspect.pads.filter(p => p.is_smd && roles.has(p.net_id)).flatMap(p => p.layers),
+    ]);
     const difference = group.delta_mm === null ? '' : ` · Δ ${mm(group.delta_mm)}`;
     return {
-      groupId: id, group, roles, bounds_mm,
+      groupId: id, group, roles, layers, bounds_mm,
       names: group.nets.map(n => n.net),
       focus: bounds_mm && {
         x_mm: (bounds_mm[0] + bounds_mm[2]) / 2, y_mm: (bounds_mm[1] + bounds_mm[3]) / 2,
@@ -162,7 +167,9 @@ export function createLengthMatch(card, { onToggle, onChange, onClear, onCsv }) 
     if (event.target.checked) picked.add(event.target.value);
     else picked.delete(event.target.value);
     countPicks();
+    picksChanged = true;
     changed();
+    if (overlay?.group.type === 'custom') onPick();
   });
   field('unpick').addEventListener('click', () => {
     picked.clear();
@@ -175,15 +182,7 @@ export function createLengthMatch(card, { onToggle, onChange, onClear, onCsv }) 
   });
   field('groups').addEventListener('click', event => {
     const id = event.target.closest('[data-length-group]')?.dataset.lengthGroup;
-    if (!id) return;
-    const { nets } = groups.find(g => g.id === id);
-    const ids = new Set(nets.map(n => inspect.nets.find(net => net.name === n.net).id));
-    // Through holes show on their own. Everything else needs its layer to be on.
-    const traces = inspect.traces.filter(t => ids.has(t.net_id));
-    onToggle(id, new Set([
-      ...traces.map(t => t.layer),
-      ...inspect.pads.filter(p => p.is_smd && ids.has(p.net_id)).flatMap(p => p.layers),
-    ]), !traces.length);
+    if (id) onToggle(id);
   });
   field('clear').addEventListener('click', event => {
     // The button disappears. Leave keyboard focus on the group.
@@ -214,11 +213,11 @@ export function createLengthMatch(card, { onToggle, onChange, onClear, onCsv }) 
     const redraw = dirty;
     if (redraw) render();
     if (redraw || wanted !== selected) {
-      const members = o => o?.group.nets.map(n => n.net).sort().join('\n');
       const before = overlay;
       overlay = wanted ? makeOverlay(wanted) : null;
-      // Rerouting or a new tolerance keeps the camera. Choosing a group or adding a net moves it.
-      if (overlay && before?.groupId === wanted && members(before) === members(overlay)) overlay.focus = before.focus;
+      // Only choosing a group or ticking a net in it moves the camera. Another tolerance or PCB, also by Undo, does not.
+      const repicked = picksChanged && overlay?.group.type === 'custom';
+      if (overlay && before?.groupId === wanted && !repicked) overlay.focus = before.focus;
       selected = wanted;
       for (const box of field('groups').children) {
         const on = box.dataset.lengthGroup === overlay?.groupId;
@@ -227,6 +226,7 @@ export function createLengthMatch(card, { onToggle, onChange, onClear, onCsv }) 
       }
       field('clear').hidden = !overlay;
     }
+    picksChanged = false;
     const source = `${prefix}Select a group to light all its nets on the PCB.`;
     if (field('source').textContent !== source) field('source').textContent = source;
     return overlay;
