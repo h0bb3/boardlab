@@ -189,6 +189,15 @@ and RS-274X Gerber + Excellon drill export.
   arcs. Plated holes (`-PTH.drl`) and unplated holes (`-NPTH.drl`) have separate
   Excellon files, with slots as `G85`. Blind and buried vias get one file for
   each layer span.
+  Each side with visible silkscreen gets a legend file (`-F_SilkS.gto` or
+  `-B_SilkS.gbo`). Each side with solder paste gets a stencil (`-F_Paste.gtp` or
+  `-B_Paste.gbp`). These come from the KiCad board, including visible text and
+  graphics. Check the legend against the mask before ordering. BoardLab does
+  not clip it at mask openings. Stencils include only pads and artwork on
+  paste layers. A pad can override its footprint or board clearance and
+  percentage separately. Check the manifest for missing artwork or closed
+  openings. MCP clients get the same files with `export_files` (`kind: "fab"`)
+  and the list and notes with `kind: "manifest"`.
   Pads and vias that remove unused layers have copper only where something
   connects, as in KiCad.
   Text and drawings on copper layers are included, with KiCad's own stroke font

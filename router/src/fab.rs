@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // BoardLab fabrication exporter: RS-274X Gerber layers + Excellon metric drill + manifest.
 // Copyright (C) 2026 BoardLab contributors. Licensed under GPL-3.0-only.
+// Modified 2026-12-29: plot positive silkscreen and stencil Gerbers on populated faces.
 
-//! Generates standard RS-274X Gerber copper, solder-mask, and board-outline files plus an
+//! Generates standard RS-274X Gerber copper, mask, legend, paste and outline files plus
 //! Excellon metric drill files from the internal `Board` geometry (works in both native Rust and
 //! `wasm32-wasip1`). Holes and the board outline of a KiCad board come from the file itself.
 
@@ -12,8 +13,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::board::{Board, ItemKind, PadShape, Padstack};
-use crate::drawn::Mark;
-use crate::fabsrc::{arc_circle, bounds, flatten, FabSource, FileVia, Land, Pt, Step, Stroke, WIDEST};
+use crate::drawn::{Drawn, Mark};
+use crate::fabsrc::{arc_circle, bounds, flatten, FabSource, FileVia, Land, Opening, Pt, Step, Stroke, WIDEST};
 use crate::geom::IntPoint;
 use crate::inspect::{fmt_f64, json_str, pt_mm, to_mm};
 
@@ -207,7 +208,7 @@ impl GerberLayer {
         let mut out = String::with_capacity(self.body.len() + 1024);
         let _ = writeln!(out, "%TF.GenerationSoftware,BoardLab,freerouting-rs,0.1.0*%");
         let _ = writeln!(out, "%TF.FileFunction,{}*%", self.function);
-        if self.function.starts_with("Copper") {
+        if matches!(self.function.split(',').next(), Some("Copper" | "Legend" | "Paste")) {
             let _ = writeln!(out, "%TF.FilePolarity,Positive*%");
         } else if self.function.starts_with("Soldermask") {
             let _ = writeln!(out, "%TF.FilePolarity,Negative*%");
@@ -319,13 +320,41 @@ fn draw_land(gl: &mut GerberLayer, (x, y): Pt, land: &Land, grow: f64) {
     }
 }
 
-fn open_mask(gl: &mut GerberLayer, (x, y): Pt, land: &Land, grow: f64) {
+fn plot_opening(gl: &mut GerberLayer, (x, y): Pt, land: &Land, grow: f64) {
     match land.flash(grow) {
+        // The standard flashes below have a 10 µm minimum. Never enlarge a tiny stencil window.
+        Some(f) if gl.function.starts_with("Paste") && f.w.min(f.h) < 0.01 => draw_land(gl, (x, y), land, grow),
         Some(f) if f.rect => gl.flash_rect(x + f.offset.0, y + f.offset.1, f.w, f.h),
         Some(f) if f.w == f.h => gl.flash_circle(x + f.offset.0, y + f.offset.1, f.w),
         Some(f) => gl.flash_obround(x + f.offset.0, y + f.offset.1, f.w, f.h),
         None => draw_land(gl, (x, y), land, grow),
     }
+}
+
+fn plot_knockouts(layers: &mut [GerberLayer], drawn: &Drawn) {
+    // First, so that clearing the letters touches no other artwork.
+    for knockout in &drawn.knockouts {
+        let gl = &mut layers[knockout.layer];
+        gl.fill_polygon(&knockout.hull);
+        gl.clear(true);
+        knockout.letters.iter().for_each(|m| gl.draw_mark(m));
+        gl.clear(false);
+    }
+}
+
+fn plot_marks(layers: &mut [GerberLayer], drawn: &Drawn) {
+    for (layer, mark) in &drawn.marks {
+        layers[*layer].draw_mark(mark);
+    }
+}
+
+fn plot_faces(board: &Board, mut faces: [GerberLayer; 2], drawn: &Drawn, pads: &[Opening]) -> impl Iterator<Item = GerberLayer> {
+    plot_knockouts(&mut faces, drawn);
+    plot_marks(&mut faces, drawn);
+    for o in pads {
+        plot_opening(&mut faces[usize::from(!o.front)], pt_mm(board, o.center), &o.land, o.grow);
+    }
+    faces.into_iter().filter(|gl| !gl.body.is_empty())
 }
 
 /// The holes that go in one drill file: plated ones by the layers they join, and unplated ones.
@@ -414,14 +443,8 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
     let mut edge_cuts =
         GerberLayer::new(format!("{stem}-Edge_Cuts.gm1"), "Profile,NP".to_string());
 
-    // First, so that clearing the letters touches no other copper.
-    for knockout in source.map_or(&[][..], |s| &s.drawn.knockouts) {
-        if let Some(gl) = copper_layers.get_mut(knockout.layer) {
-            gl.fill_polygon(&knockout.hull);
-            gl.clear(true);
-            knockout.letters.iter().for_each(|m| gl.draw_mark(m));
-            gl.clear(false);
-        }
+    if let Some(src) = source {
+        plot_knockouts(&mut copper_layers, &src.drawn);
     }
 
     let mut drills = Drills::default();
@@ -530,13 +553,9 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
                 gl.draw_stroke(track);
             }
         }
-        for (l, mark) in &src.drawn.marks {
-            if let Some(gl) = copper_layers.get_mut(*l) {
-                gl.draw_mark(mark);
-            }
-        }
+        plot_marks(&mut copper_layers, &src.drawn);
         for o in &src.openings {
-            open_mask(if o.front { &mut f_mask } else { &mut b_mask }, pt_mm(board, o.center), &o.land, o.grow);
+            plot_opening(if o.front { &mut f_mask } else { &mut b_mask }, pt_mm(board, o.center), &o.land, o.grow);
         }
         for stroke in &src.edges {
             edge_cuts.draw_stroke(stroke);
@@ -566,6 +585,13 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
     let mut all_layers = copper_layers;
     all_layers.push(f_mask);
     all_layers.push(b_mask);
+    if let Some(src) = source {
+        let layer = |suffix, function: &str| GerberLayer::new(format!("{stem}-{suffix}"), function.into());
+        let silk = [layer("F_SilkS.gto", "Legend,Top"), layer("B_SilkS.gbo", "Legend,Bot")];
+        let paste = [layer("F_Paste.gtp", "Paste,Top"), layer("B_Paste.gbp", "Paste,Bot")];
+        all_layers.extend(plot_faces(board, silk, &src.silk, &src.silk_pads));
+        all_layers.extend(plot_faces(board, paste, &src.paste, &src.paste_pads));
+    }
     all_layers.push(edge_cuts);
 
     for gl in &all_layers {
@@ -642,6 +668,22 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
         "Copper pour zones are not polygon-refilled in Step 1 fab export; for boards with copper pours, refill zones in KiCad before production ordering.",
         "Always inspect exported Gerber and Excellon files in an independent Gerber viewer before submitting to a PCB manufacturer.",
     ];
+    if all_layers.iter().any(|gl| gl.function.starts_with("Legend,")) {
+        notes.push("Silkscreen is not clipped at solder mask openings. Check the legend against the mask before ordering.");
+    }
+    if let Some(src) = source {
+        if src.silk.unread {
+            notes.push("Some silkscreen artwork could not be plotted. Check fonts, variables, dimensions and zones. Export the legend from KiCad.");
+        }
+        if src.paste.unread {
+            notes.push("Some solder paste openings are missing. Check unsupported drawings, zones and custom or trapezoid pads with negative margins. Export the stencil from KiCad.");
+        }
+        if src.collapsed_paste {
+            notes.push("A solder paste margin closes one or more openings. These openings are omitted. Check the stencil in KiCad.");
+        }
+    } else {
+        notes.push("Silkscreen and solder paste layers require a .kicad_pcb file and are omitted for DSN input.");
+    }
     if source.is_some_and(|s| s.edges.is_empty()) {
         notes.push("The board file has no outline on Edge.Cuts, so the outline Gerber is empty. Draw the outline in KiCad before ordering.");
     }
@@ -697,6 +739,43 @@ pub fn export_fab(board: &Board, source: Option<&FabSource>, out_dir: &Path, ste
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn legend() -> (Board, FabSource) {
+        let path = Path::new("tests/legend.kicad_pcb");
+        let board = crate::kicad::load_kicad_pcb(path).unwrap();
+        let source = crate::fabsrc::read(path, path, &board).unwrap();
+        (board, source)
+    }
+
+    #[test]
+    fn legend_has_the_reference_but_no_hidden_value() {
+        let (_, src) = legend();
+        let mut sides = ["Top", "Bot"].map(|s| GerberLayer::new(String::new(), format!("Legend,{s}")));
+        plot_marks(&mut sides, &src.silk);
+        let top = sides[0].render("t");
+        assert!(top.contains("%TF.FileFunction,Legend,Top*%\n%TF.FilePolarity,Positive*%"));
+        // The reference is centred on X 7, its hidden value on X 34.
+        assert!(top.contains("X6454819Y-10761905D02*"));
+        assert!(top.lines().filter_map(|line| line.strip_prefix('X')?.split_once('Y')?.0.parse::<i64>().ok())
+            .all(|x| x < 30_000_000));
+        assert!(sides[1].body.contains("X6454819Y-9238095D02*"));
+        assert!(!src.silk.unread);
+    }
+
+    #[test]
+    fn stencil_uses_both_margins_and_only_explicit_paste_layers() {
+        let (board, src) = legend();
+        let sides = ["Top", "Bot"].map(|s| GerberLayer::new(String::new(), format!("Paste,{s}")));
+        let plots: Vec<_> = plot_faces(&board, sides, &src.paste, &src.paste_pads).map(|g| g.render("t")).collect();
+        assert_eq!(plots.len(), 2);
+        // Twice (-0.02 mm - 5% of each dimension), then turned through 90 degrees.
+        assert!(plots[0].contains("R,0.860000X1.760000*%"));
+        assert!(plots[0].contains("O,0.900000X1.800000*%"));
+        for plot in plots {
+            assert!(plot.contains("X19000000Y-10000000D03*")); // *.Paste
+            assert!(!plot.contains("X16000000Y-10000000D03*")); // *.Mask alone
+        }
+    }
 
     #[test]
     fn arcs_circles_and_slots_are_written_as_such() {

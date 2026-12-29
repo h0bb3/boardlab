@@ -9,6 +9,9 @@ import { exportFabNative, inspectNative, loadDemoFiles } from '../native-router.
 import { readBoard } from '../../src/doc/dfm.js';
 import { summarizeDrills } from '../../src/doc/drills.js';
 import { buildSolids } from '../../src/doc/stl.js';
+import { exportFabWasm } from '../../src/router/wasi.js';
+import { compileProjectToKicad } from '../../src/eda/pcb-compiler.js';
+import { createZigbeeProject } from '../../src/eda/project.js';
 
 const fixture = name => ({
   filename: `${name}.kicad_pcb`, boardBytes: fs.readFileSync(new URL(`fixtures/${name}.kicad_pcb`, import.meta.url)), proBytes: null,
@@ -540,4 +543,128 @@ test('two knockouts that meet are never cut out of each other', async () => {
   const apart = await exported(synthetic(cut(10, 1) + cut(15, 1)));
   assert.equal(apart.text('F_Cu.gtl').match(/%LPC\*%/g).length, 2);
   assert.doesNotMatch(notesOf(apart.manifest), MISSING);
+});
+
+test('native and WASM plot the same Gerbers, including only populated legend and stencil faces', async () => {
+  const wasm = await WebAssembly.compile(fs.readFileSync(new URL('../../assets/router/freerouting-rs.wasm', import.meta.url)));
+  const z = compileProjectToKicad(createZigbeeProject({ injectUartConflict: false }));
+  assert.match(z.kicadPcbText, /\(\d+ "F\.Paste" user\)/, 'KiCad needs an enabled paste layer to plot the stencil');
+  assert.match(z.kicadPcbText, /property "Reference" "U3" \(at 0 6\.9 0\)/, 'the reference clears the LED pads above the module');
+  const zigbee = { filename: z.filename, boardBytes: Buffer.from(z.kicadPcbText), proBytes: Buffer.from(z.kicadProText) };
+  const fixture = { filename: 'legend.kicad_pcb', boardBytes: fs.readFileSync(new URL('../../router/tests/legend.kicad_pcb', import.meta.url)) };
+  // Drawing operations (lines, arcs and flashes) counted independently in KiCad 9.0.2 plots.
+  const sides = [['F_SilkS.gto', 'Legend,Top'], ['B_SilkS.gbo', 'Legend,Bot'], ['F_Paste.gtp', 'Paste,Top'], ['B_Paste.gbp', 'Paste,Bot']];
+  for (const [input, counts] of [
+    [zigbee, [231, 0, 40, 0]],
+    [loadDemoFiles('ecc83'), [564, 0, 0, 0]],
+    [loadDemoFiles('pic_programmer'), [2201, 24, 0, 0]],
+    [loadDemoFiles('sonde_xilinx'), [700, 20, 17, 17]],
+    [fixture, [204, 15, 3, 5]], // A filled rectangle on the back has four sides.
+  ]) {
+    const { manifest, files } = await exportFabNative(input);
+    const browser = await exportFabWasm(wasm, input);
+    assert.deepEqual(browser.files, files, input.filename);
+    for (const [i, [suffix, fn]] of sides.entries()) {
+      const name = input.filename.replace('.kicad_pcb', '-' + suffix);
+      const file = files.find(f => f.name === name);
+      const entry = manifest.files.find(f => f.function === fn);
+      if (!counts[i]) {
+        assert.equal(file, undefined, name);
+        assert.equal(entry, undefined, fn);
+        continue;
+      }
+      assert.ok(file, name);
+      if (fn.startsWith('Legend')) assert.match(notesOf(manifest), /Silkscreen is not clipped/);
+      assert.deepEqual(entry, { name, function: fn, bytes: Buffer.byteLength(file.text) });
+      assert.ok(file.text.includes(`%TF.FileFunction,${fn}*%\n%TF.FilePolarity,Positive*%`), name);
+      assert.equal(file.text.match(/D0[13]\*/g)?.length, counts[i], name);
+      assert.match(file.text, /M02\*\s*$/);
+    }
+  }
+});
+
+test('legend respects private layers, aliases, variables, visible values and hidden text', async () => {
+  const silk = async body => (await exported(synthetic(frame + body))).text('F_SilkS.gto');
+  const foot = body => `(footprint "T:P" (layer "F.Cu") (at 5 5) ${body})`;
+  const value = '(property "Value" "10k" (at 0 0) (layer "F.Silkscreen"))';
+  const ref = '(fp_text reference "R1" (at 0 0) (layer "F.SilkS") hide)';
+  const shown = await silk(foot(value));
+  assert.match(shown, /D01\*/);
+  assert.equal(await silk(foot(ref + value)), shown);
+  assert.equal(await silk(foot('(private_layers "F.SilkS")' + value)), undefined);
+  assert.equal(await silk(foot(ref + '(fp_text user "${REFERENCE}" (at 0 0) (layer "F.SilkS"))')), await silk(foot(ref.replace(' hide', ''))));
+  assert.equal(await silk(foot('(fp_text user "NO" (at 1 1) (layer "F.SilkS") (effects (hide yes)))')), undefined);
+  const hidden = await exported(synthetic(frame + '(gr_text "漢" (at 10 10) (layer "B.Silkscreen"))'));
+  assert.equal(hidden.text('.gbo'), undefined);
+  assert.match(notesOf(hidden.manifest), /silkscreen artwork/);
+  const graphics = `(gr_circle (center 10 10) (end 11 10) (width 0.1) (layer "B.Silkscreen"))
+    (gr_poly (pts (xy 1 1) (xy 1 3) (xy 4 2)) (width 0) (fill yes) (layer "F.Paste"))
+    (gr_text_box "AB" (start 5 5) (end 15 15) (layer "F.SilkS") (effects (font (size 1 1))))`;
+  const { text } = await exported(synthetic(frame + graphics));
+  assert.match(text('.gbo'), /G0[23]\*/);
+  assert.match(text('.gtp'), /G36\*/);
+  assert.match(text('.gto'), /D01\*/);
+  assert.doesNotMatch(text('.gtl'), /D01\*/);
+});
+
+test('paste clearance and ratio inherit independently, and collapsed windows never flash', async () => {
+  const board = '(pad_to_paste_clearance -0.02) (pad_to_paste_clearance_ratio -0.05)';
+  const foot = '(solder_paste_margin -0.1)', pad = '(solder_paste_margin_ratio 0)';
+  const paste = options => exported(masked({ layers: '"F.Cu" "F.Paste"', board, ...options }));
+  for (const [options, diameter] of [
+    [{}, 1.76], [{ foot }, 1.6], [{ foot, pad }, 1.8], [{ version: 20240201, foot, pad }, 1.6],
+    [{ foot: '(solder_paste_ratio -0.1)', pad: '(solder_paste_margin 0)' }, 1.6],
+    [{ layers: '"F.Paste"', foot }, 2],
+  ]) {
+    assert.ok((await paste(options)).text('.gtp').includes('C,' + diameter.toFixed(6) + '*%'), JSON.stringify(options));
+  }
+  const gone = await paste({ pad: '(solder_paste_margin -1)' });
+  assert.equal(gone.text('.gtp'), undefined);
+  assert.match(notesOf(gone.manifest), /paste margin closes/);
+  const custom = await paste({ shape: 'custom', more: '(options (anchor rect))' });
+  assert.equal(custom.text('.gtp'), undefined);
+  assert.match(notesOf(custom.manifest), /paste openings are missing/);
+  const dsn = await exportFabNative(loadDemoFiles('ecc83-dsn'));
+  assert.match(notesOf(dsn.manifest), /Silkscreen and solder paste layers require a \.kicad_pcb/);
+});
+
+test('KiCad plots board text and boxes even with a legacy hide flag in effects', async () => {
+  const effects = '(effects (font (size 1 1)) (hide yes))';
+  const plot = body => exported(synthetic(frame + body));
+  const body = `
+    (gr_text "AB" (at 5 5) (layer "F.Cu") ${effects})
+    (gr_text "AB" (at 5 5) (layer "F.SilkS") ${effects})
+    (gr_text_box "AB" (start 5 5) (end 15 15) (layer "B.SilkS") ${effects})
+    (footprint "T:P" (layer "F.Cu") (at 8 8)
+      (fp_text_box "AB" (start 0 0) (end 10 10) (layer "F.Paste") ${effects})
+      (fp_text_box "AB" (start 0 0) (end 10 10) (layer "F.Mask") ${effects}))`;
+  const legacy = await plot(body), usual = await plot(body.replaceAll('(hide yes)', ''));
+  for (const end of ['.gtl', '.gto', '.gbo', '.gtp']) {
+    assert.match(legacy.text(end), /D01\*/);
+    assert.equal(legacy.text(end), usual.text(end));
+  }
+  assert.match(notesOf(legacy.manifest), /only open over pads/);
+});
+
+test('round and cut stencil corners follow each resized axis before rotation', async () => {
+  for (const cut of ['', '(chamfer_ratio 0.25) (chamfer top_left)']) {
+    const { text } = await exported(synthetic(frame + `
+      (footprint "T:P" (layer "B.Cu") (at 20 15 90)
+        (pad "1" smd roundrect (at 0 0 90) (size 4 2) (layers "B.Cu" "B.Paste")
+          (solder_paste_margin -0.1) (solder_paste_margin_ratio -0.05)
+          (roundrect_rratio 0.2) ${cut}))`));
+    const [ring] = regions(text('.gbp'));
+    const xs = ring.map(p => p[0]), ys = ring.map(p => p[1]);
+    assert.deepEqual([Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)], [19.2, 20.8, -16.7, -13.3]);
+    assert.equal(ring.some(([x, y]) => x === 19.2 && y === -16.3), Boolean(cut));
+  }
+});
+
+test('a horizontal legend beside a turned footprint clears its neighbour', () => {
+  const project = createZigbeeProject({ injectUartConflict: false });
+  const part = ref => project.schematic.symbols.find(s => s.ref === ref);
+  part('R1').placement_mm = { x: 13, y: 20, rot: 90 };
+  part('R2').placement_mm = { x: 9.9, y: 20, rot: 0 };
+  const board = compileProjectToKicad(project).kicadPcbText;
+  assert.match(board, /property "Reference" "R1" \(at 0 2\.7 0\)/);
 });

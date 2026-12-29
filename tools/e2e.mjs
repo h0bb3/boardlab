@@ -4329,11 +4329,11 @@ async function checkDrills(cdp, sessionId, shotDir, mobile, profileDir) {
 }
 
 /** Save the ZIP with the button, then read it with Python's zipfile. */
-async function checkGerberZip(cdp, sessionId, shotDir, mobile, mode, profileDir) {
+async function checkGerberZip(cdp, sessionId, shotDir, mobile, mode, profileDir, stem) {
   const device = mobile ? 'mobile' : 'desktop';
   const js = expr => cdp.evalJs(sessionId, expr);
   const downloadPath = path.join(profileDir, `gerbers-${device}`);
-  const file = path.join(downloadPath, 'zigbee-dongle-gerbers.zip');
+  const file = path.join(downloadPath, `${stem}-gerbers.zip`);
   fs.rmSync(file, { force: true });
   const target = "document.getElementById('dl-fab-zip-btn')";
   assert.equal(await js(`${target}.getAttribute('aria-describedby')`), 'fab-warning');
@@ -4346,8 +4346,9 @@ async function checkGerberZip(cdp, sessionId, shotDir, mobile, mode, profileDir)
   } finally {
     await cdp.send('Browser.setDownloadBehavior', { behavior: 'default' });
   }
-  assert.equal(await js("document.getElementById('toast').textContent"), 'Downloaded zigbee-dongle-gerbers.zip');
-  await cdp.shot(sessionId, shotDir, `${device}-gerber-zip-${mode}.png`);
+  const warning = stem === 'sonde_xilinx' ? ' · 66 open connections' : '';
+  assert.equal(await js("document.getElementById('toast').textContent"), `Downloaded ${stem}-gerbers.zip` + warning);
+  await cdp.shot(sessionId, shotDir, `${device}-${stem}-gerber-zip-${mode}.png`);
   const packed = JSON.parse(execFileSync('python3', ['-I', '-c', `
 import json, sys, zipfile
 z = zipfile.ZipFile(sys.argv[1])
@@ -4355,10 +4356,12 @@ assert z.testzip() is None
 print(json.dumps([[n, z.read(n).decode()] for n in z.namelist()]))`, file], { encoding: 'utf8' }));
   const listed = await js("boardlab.state().fabCache.files.map(f => [f.name, f.text])");
   assert.deepEqual(packed, listed.filter(([name]) => !name.endsWith('-manifest.json')));
-  assert.deepEqual(packed.map(([name]) => name.split('.').pop()).sort(), ['drl', 'gbl', 'gbs', 'gm1', 'gtl', 'gts']);
+  const extensions = ['drl', 'gbl', 'gbs', 'gm1', 'gtl', 'gto', 'gtp', 'gts'];
+  if (stem === 'sonde_xilinx') extensions.push('gbo', 'gbp');
+  assert.deepEqual(packed.map(([name]) => name.split('.').pop()).sort(), extensions.sort());
 }
 
-async function checkExportWarnings(cdp, sessionId, shotDir, mobile, profileDir) {
+async function checkExportWarnings(cdp, sessionId, shotDir, mobile, { profileDir }) {
   const device = mobile ? 'mobile' : 'desktop';
   const js = expr => cdp.evalJs(sessionId, expr);
   const run = (name, args) => cdp.run(sessionId, name, args);
@@ -4402,7 +4405,7 @@ async function checkExportWarnings(cdp, sessionId, shotDir, mobile, profileDir) 
     assert.equal(await warning('fab-warning'), pending.message);
     await run('apply_proposal', { base_revision: preview.base_revision });
     await generate(`routed-${mode}`, 0);
-    await checkGerberZip(cdp, sessionId, shotDir, mobile, mode, profileDir);
+    await checkGerberZip(cdp, sessionId, shotDir, mobile, mode, profileDir, 'zigbee-dongle');
 
     await run('load_board', {
       filename: 'pair.kicad_pcb',
@@ -4417,6 +4420,11 @@ async function checkExportWarnings(cdp, sessionId, shotDir, mobile, profileDir) 
     await generate(`single-${mode}`, 1);
     await run('load_board', { demo: 'sonde_xilinx' });
     const copper = await generate(`zones-${mode}`, 66);
+    const names = await js("Array.from(document.querySelectorAll('#fab-file-list strong'), el => el.textContent)");
+    for (const suffix of ['F_SilkS.gto', 'B_SilkS.gbo', 'F_Paste.gtp', 'B_Paste.gbp']) {
+      assert.ok(names.includes('sonde_xilinx-' + suffix), suffix);
+    }
+    await checkGerberZip(cdp, sessionId, shotDir, mobile, mode, profileDir, 'sonde_xilinx');
     for (const note of [copper.notice, copper.message]) assert.match(note, /refill.*zones.*KiCad/i);
   }
   await run('load_board', { demo: 'sonde_xilinx-dsn' });
@@ -5193,11 +5201,11 @@ async function main() {
       console.log('3D checks passed without console or page errors');
       return;
     }
-    if (/^--(assemble|trace-current|impedance|length-match|pinout|dfm|fab-drawing|panel|copper-balance)(-live|-mirror)?$/.test(site)) {
+    if (/^--(gerbers|assemble|trace-current|impedance|length-match|pinout|dfm|fab-drawing|panel|copper-balance)(-live|-mirror)?$/.test(site)) {
       const shared = site.endsWith('-mirror');
       const url = site.endsWith('-live') ? 'https://boardlab.vibedit.app/' :
         shared ? 'https://h0bb3.github.io/boardlab/' : baseUrl + '/';
-      const check = site.startsWith('--copper-balance') ? checkCopperBalance : site.startsWith('--panel') ? checkPanel : site.startsWith('--fab-drawing') ? checkFabDrawing : site.startsWith('--dfm') ? checkDfm : site.startsWith('--pinout') ? checkPinout : site.startsWith('--assemble') ? checkAssemble : site.startsWith('--length-match') ? checkLengthMatch : site.startsWith('--impedance') ? checkImpedance : checkTraceCurrent;
+      const check = site.startsWith('--gerbers') ? checkExportWarnings : site.startsWith('--copper-balance') ? checkCopperBalance : site.startsWith('--panel') ? checkPanel : site.startsWith('--fab-drawing') ? checkFabDrawing : site.startsWith('--dfm') ? checkDfm : site.startsWith('--pinout') ? checkPinout : site.startsWith('--assemble') ? checkAssemble : site.startsWith('--length-match') ? checkLengthMatch : site.startsWith('--impedance') ? checkImpedance : checkTraceCurrent;
       console.log('Running', check.name, 'on', url);
       for (const mobile of [false, true]) {
         await cdp.send('Emulation.setDeviceMetricsOverride', {
@@ -5516,7 +5524,7 @@ async function main() {
     await checkDrcIssues(cdp, sessionId, shotDir, false);
     await checkStalePcb(cdp, sessionId, shotDir, false, profileDir);
     await checkRevisionHistory(cdp, sessionId, shotDir, false);
-    await checkExportWarnings(cdp, sessionId, shotDir, false, profileDir);
+    await checkExportWarnings(cdp, sessionId, shotDir, false, { profileDir });
     await checkViewPngs(cdp, sessionId, shotDir, false, profileDir);
     await checkAssemble(cdp, sessionId, shotDir, false);
     await checkTraceCurrent(cdp, sessionId, shotDir, false);
@@ -5635,7 +5643,7 @@ async function main() {
     await checkDrcIssues(cdp, mobSession, shotDir, true);
     await checkStalePcb(cdp, mobSession, shotDir, true, profileDir);
     await checkRevisionHistory(cdp, mobSession, shotDir, true);
-    await checkExportWarnings(cdp, mobSession, shotDir, true, profileDir);
+    await checkExportWarnings(cdp, mobSession, shotDir, true, { profileDir });
     await checkViewPngs(cdp, mobSession, shotDir, true, profileDir);
     await checkAssemble(cdp, mobSession, shotDir, true);
     await checkTraceCurrent(cdp, mobSession, shotDir, true);

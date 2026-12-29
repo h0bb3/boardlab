@@ -217,6 +217,8 @@ export function compileProjectToKicad(project, { allowErcErrors = false } = {}) 
   lines.push('  (layers');
   lines.push('    (0 "F.Cu" signal)');
   lines.push('    (31 "B.Cu" signal)');
+  lines.push('    (34 "B.Paste" user)');
+  lines.push('    (35 "F.Paste" user)');
   lines.push('    (36 "B.SilkS" user "B.Silkscreen")');
   lines.push('    (37 "F.SilkS" user "F.Silkscreen")');
   lines.push('    (38 "B.Mask" user)');
@@ -240,6 +242,26 @@ export function compileProjectToKicad(project, { allowErcErrors = false } = {}) 
     `  (gr_rect (start 0 0) (end ${num(width)} ${num(height)}) (stroke (width 0.15) (type solid)) (fill none) (layer "Edge.Cuts"))`
   );
 
+  // Keep the horizontal reference above the part when possible. For example, U3's
+  // usual position on the Zigbee board prints over D1. Try the opposite edge
+  // before falling back to the original position. This is not a silk DRC.
+  const occupied = [...placedBoxes, ...keepoutBoxes];
+  function referenceY(ref, x, y, rot, ch) {
+    const w = ref.length * 1.1 + 0.2, h = 1.3;
+    // The label stays horizontal on the board, even beside a turned footprint.
+    const distance = ch * 0.5 + rotatedBounds(w, h, rot)[1] * 0.5 + 0.55;
+    const box = dy => {
+      const [cx, cy] = rotateFpLocal(x, y, rot, 0, dy);
+      return { x: cx, y: cy, w, h };
+    };
+    const free = b => b.x >= w / 2 + 0.25 && b.x <= width - w / 2 - 0.25 &&
+      b.y >= h / 2 + 0.25 && b.y <= height - h / 2 - 0.25 &&
+      !occupied.some(other => boxesOverlap(b, other, 0.1));
+    const dy = !free(box(-distance)) && free(box(distance)) ? distance : -distance;
+    occupied.push(box(dy));
+    return num(dy);
+  }
+
   // Footprints + pads
   for (const { sym, fp, x, y, rot } of placements) {
     const [cw, ch] = fp.courtyard_mm || [5, 5];
@@ -247,7 +269,7 @@ export function compileProjectToKicad(project, { allowErcErrors = false } = {}) 
     lines.push('    (layer "F.Cu")');
     lines.push(`    (at ${num(x)} ${num(y)} ${num(rot)})`);
     lines.push(
-      `    (property "Reference" ${q(sym.ref)} (at 0 ${num(-ch * 0.5 - 1.2)} 0) (layer "F.SilkS") (effects (font (size 0.9 0.9) (thickness 0.15))))`
+      `    (property "Reference" ${q(sym.ref)} (at 0 ${referenceY(sym.ref, x, y, rot, ch)} 0) (layer "F.SilkS") (effects (font (size 0.9 0.9) (thickness 0.15))))`
     );
     lines.push(
       `    (property "Value" ${q(sym.value || sym.part_id || fp.id)} (at 0 ${num(ch * 0.5 + 1.2)} 0) (layer "F.Fab") (effects (font (size 0.8 0.8) (thickness 0.12))))`

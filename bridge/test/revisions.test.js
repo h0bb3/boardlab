@@ -176,8 +176,18 @@ for (const makeCommands of [browserCommands, headlessCommands]) {
     await call('compile_to_pcb');
     const preview = await call('route_board');
     for (const kind of ['manifest', 'fab', 'board']) {
-      assert.equal((await call('export_files', { kind })).open_connections, 30, kind);
-      assert.equal((await call('export_files', { kind, target: 'proposal' })).open_connections, 0, kind);
+      const approved = await call('export_files', { kind });
+      const proposed = await call('export_files', { kind, target: 'proposal' });
+      assert.equal(approved.open_connections, 30, kind);
+      assert.equal(proposed.open_connections, 0, kind);
+      if (kind === 'board') continue;
+      for (const result of [approved, proposed]) {
+        for (const fn of ['Legend,Top', 'Paste,Top']) {
+          const entry = result.manifest.files.find(f => f.function === fn);
+          assert.ok(entry, fn);
+          if (kind === 'fab') assert.ok(result.files.find(f => f.name === entry.name)?.text.includes('%TF.FileFunction,' + fn + '*%'));
+        }
+      }
     }
     await call('apply_proposal', { base_revision: preview.base_revision });
     assert.equal((await call('export_files', { kind: 'manifest' })).open_connections, 0);

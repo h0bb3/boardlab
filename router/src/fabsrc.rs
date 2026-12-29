@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// What the board file itself says about holes and Edge.Cuts, for the fabrication export.
+// What the board file itself says about holes, pads, outlines and artwork.
+// Modified 2026-12-29: read silkscreen, solder paste and per-axis stencil margins.
 // Copyright (C) 2026 BoardLab contributors. Licensed under GPL-3.0-only.
 
 //! The router keeps a simplified board: round holes, through vias, one outline polygon, and
@@ -13,7 +14,7 @@ use std::path::Path;
 use crate::board::{Board, ItemKind};
 use crate::fab::via_drill;
 use crate::geom::IntPoint;
-use crate::drawn::{Book, Drawn, Owner};
+use crate::drawn::{Book, Drawn, Owner, PASTE, SILK};
 use crate::kicad::{
     extract_at, extract_layer_atom, extract_stroke_width, extract_xy, fp_local_to_board, project_variables,
 };
@@ -170,7 +171,7 @@ pub struct BareLand {
     pub copper: Vec<(usize, Land)>,
 }
 
-/// An opening in the solder mask over a pad, `grow` mm larger than the pad on every side.
+/// A pad on a technical layer, `grow` mm larger than the pad on every side.
 #[derive(Debug, Clone)]
 pub struct Opening {
     pub center: IntPoint,
@@ -213,6 +214,11 @@ pub struct FabSource {
     pub openings: Vec<Opening>,
     /// Text and drawings on the copper layers.
     pub drawn: Drawn,
+    pub silk: Drawn,
+    pub paste: Drawn,
+    pub silk_pads: Vec<Opening>,
+    pub paste_pads: Vec<Opening>,
+    pub collapsed_paste: bool,
     /// Something on Edge.Cuts, such as text, that is not a drawing this can read.
     pub unread_edges: bool,
     /// A pad with a shape this cannot read.
@@ -485,13 +491,70 @@ fn add_edge(node: &Sexp, frame: Option<(f64, f64, f64)>, out: &mut FabSource) {
     });
 }
 
-/// A solder mask margin of a pad or footprint. Before KiCad 9 a zero meant the same as none.
-fn own_margin(node: &Sexp, zero_is_none: bool) -> Option<f64> {
-    number(node, "solder_mask_margin").filter(|m| !zero_is_none || *m != 0.0)
+/// Absolute paste clearance and the share of each dimension inherit independently.
+/// As for mask, a zero override meant "inherit" through KiCad 8.
+#[derive(Clone, Copy, Default)]
+struct Margins {
+    mask: f64,
+    paste: f64,
+    ratio: f64,
+    old: bool,
 }
 
-/// `margin` is the solder mask margin that the pad has unless it names its own.
-fn add_pad(pad: &Sexp, frame: (f64, f64, f64), names: &HashMap<&str, usize>, margin: f64, old: bool, wires: &mut Vec<Conductor>, out: &mut FabSource) {
+impl Margins {
+    fn board(setup: Option<&Sexp>, old: bool) -> Self {
+        let get = |key| setup.and_then(|s| number(s, key)).unwrap_or_default();
+        Self {
+            mask: get("pad_to_mask_clearance"),
+            paste: get("pad_to_paste_clearance"),
+            ratio: get("pad_to_paste_clearance_ratio"),
+            old,
+        }
+    }
+
+    fn local(self, node: &Sexp) -> Self {
+        let get = |key| number(node, key).filter(|m| !self.old || *m != 0.0);
+        Self {
+            mask: get("solder_mask_margin").unwrap_or(self.mask),
+            paste: get("solder_paste_margin").unwrap_or(self.paste),
+            ratio: get("solder_paste_margin_ratio").or_else(|| get("solder_paste_ratio")).unwrap_or(self.ratio),
+            ..self
+        }
+    }
+
+    /// Apply both margins before turning the pad. Only a uniform polygon offset can
+    /// use the round pen. KiCad uses the X margin for custom and trapezoid pads.
+    fn stencil(self, mut land: Land, out: &mut FabSource) -> Option<(Land, f64)> {
+        let grow = |size| self.paste + crate::text::nm(size * self.ratio) / 1e6;
+        let (x, y) = (grow(land.w), grow(land.h));
+        if !x.is_finite() || !y.is_finite() {
+            out.paste.unread = true;
+            return None;
+        }
+        if !land.can_shrink() {
+            if x < 0.0 {
+                out.paste.unread = true;
+                return None;
+            }
+            return Some((land, x));
+        }
+        let (w, h) = (land.w + 2.0 * x, land.h + 2.0 * y);
+        if w <= SAME || h <= SAME {
+            out.collapsed_paste = true;
+            return None;
+        }
+        if x == y {
+            return Some((land, x));
+        }
+        if x > 0.0 && land.shape == Shape::Rect {
+            land.shape = Shape::Rounded { radius: (x / w.min(h)).min(0.5), cut: 0.0, corners: [false; 4] };
+        }
+        (land.w, land.h) = (w, h);
+        Some((land, 0.0))
+    }
+}
+
+fn add_pad(pad: &Sexp, frame: (f64, f64, f64), names: &HashMap<&str, usize>, margins: Margins, book: &Book, wires: &mut Vec<Conductor>, out: &mut FabSource) {
     let Some([_, _, kind, shape, ..]) = pad.as_list() else { return };
     // A pad's saved angle is its total angle on the board, counter-clockwise.
     let (lx, ly, turn) = extract_at(pad).unwrap_or((0.0, 0.0, 0.0));
@@ -544,7 +607,27 @@ fn add_pad(pad: &Sexp, frame: (f64, f64, f64), names: &HashMap<&str, usize>, mar
             rule,
         });
     }
-    for (side, layer) in [("F.Mask", 0), ("B.Mask", last)] {
+    // A pad on technical layers alone already describes the opening itself.
+    let margins = if copper.is_empty() { Margins::default() } else { margins.local(pad) };
+    for (side, layer) in [0, last].into_iter().enumerate() {
+        let front = side == 0;
+        if on.iter().any(|l| book.matches(l, SILK[side])) {
+            if let Some(land) = land(layer) {
+                out.silk_pads.push(Opening { center, land, grow: 0.0, front });
+            } else {
+                out.silk.unread = true;
+            }
+        }
+        if on.iter().any(|l| book.matches(l, PASTE[side])) {
+            if let Some(land) = land(layer) {
+                if let Some((land, grow)) = margins.stencil(land, out) {
+                    out.paste_pads.push(Opening { center, land, grow, front });
+                }
+            } else {
+                out.paste.unread = true;
+            }
+        }
+        let side = if front { "F.Mask" } else { "B.Mask" };
         if !on.iter().any(|l| *l == "*.Mask" || *l == side) {
             continue;
         }
@@ -552,10 +635,9 @@ fn add_pad(pad: &Sexp, frame: (f64, f64, f64), names: &HashMap<&str, usize>, mar
             out.unread_land = true;
             continue;
         };
-        // A pad on the mask alone is the opening itself.
-        let grow = if copper.is_empty() { 0.0 } else { own_margin(pad, old).unwrap_or(margin) };
+        let grow = margins.mask;
         out.unshrunk_mask |= grow < 0.0 && !land.can_shrink();
-        out.openings.push(Opening { center, land, grow, front: side == "F.Mask" });
+        out.openings.push(Opening { center, land, grow, front });
     }
     let Some((w, h, half)) = hole else { return };
     let half_slot = ((w - h).abs() > 1e-4).then_some(half);
@@ -727,8 +809,12 @@ fn on_mask(node: &Sexp, private: &[Sexp]) -> bool {
         .any(|l| l.iter().skip(1).any(|n| matches!(n.as_atom(), Some("F.Mask" | "B.Mask" | "*.Mask" | "F&B.Mask")) && !is_private(n)))
 }
 
-/// A text KiCad keeps in the file but does not plot.
+/// KiCad keeps hidden fields and footprint text but forces board text visible.
+/// It also plots text boxes regardless of a legacy hide flag in their effects.
 pub fn hidden(node: &Sexp) -> bool {
+    if !matches!(node.head(), Some("fp_text" | "property")) {
+        return false;
+    }
     let says = |n: &Sexp, skip: usize| {
         n.as_list().unwrap_or(&[]).iter().skip(skip).any(|a| a.as_atom() == Some("hide"))
             || n.find_first("hide").and_then(|h| h.as_list()?.get(1)?.as_atom()) == Some("yes")
@@ -762,9 +848,21 @@ fn class_drills(pcb: &Sexp) -> HashMap<String, (Option<f64>, Option<f64>)> {
     out
 }
 
+impl FabSource {
+    fn artwork(&mut self, node: &Sexp, owner: Option<&Owner>, book: &Book) {
+        if !node.is_head("zone") {
+            self.drawn.add(node, owner, book);
+        } else if node.find_first("keepout").is_some() {
+            return;
+        }
+        self.silk.add_faces(node, SILK, owner, book);
+        self.paste.add_faces(node, PASTE, owner, book);
+    }
+}
+
 /// KiCad's own names, which win over a name the user has given another layer.
-fn is_own_name(name: &str) -> bool {
-    [".Cu", ".Mask", ".Paste", ".SilkS", ".Adhes", ".CrtYd", ".Fab", ".User"].iter().any(|end| name.ends_with(end))
+pub fn is_own_name(name: &str) -> bool {
+    [".Cu", ".Mask", ".Paste", ".SilkS", ".Silkscreen", ".Adhes", ".CrtYd", ".Fab", ".User"].iter().any(|end| name.ends_with(end))
         || name.starts_with("User.") || matches!(name, "Edge.Cuts" | "Margin" | "Rescue")
 }
 
@@ -792,7 +890,7 @@ pub fn read(path: &Path, input: &Path, board: &Board) -> Result<FabSource, Strin
     let last = layers.len().saturating_sub(1);
     let setup = pcb.find_first("setup");
     let old = number(pcb, "version").is_some_and(|v| v <= 20_240_201.0);
-    let margin = setup.and_then(|s| number(s, "pad_to_mask_clearance")).unwrap_or(0.0);
+    let margins = Margins::board(setup, old);
     out.mask_web = setup.and_then(|s| number(s, "solder_mask_min_width")).unwrap_or(0.0);
     // KiCad 8 and older had one answer for the whole board, among the plot settings.
     let open_vias = setup.and_then(|s| s.find_first("pcbplotparams")?.find_first("viasonmask")?.as_list()?.get(1)?.as_atom())
@@ -802,21 +900,19 @@ pub fn read(path: &Path, input: &Path, board: &Board) -> Result<FabSource, Strin
         match node.head().unwrap_or("") {
             "footprint" | "module" => {
                 let frame = extract_at(node).unwrap_or((0.0, 0.0, 0.0));
-                let margin = own_margin(node, old).unwrap_or(margin);
+                let margins = margins.local(node);
                 let owner = Owner::new(node);
                 let private = node.find_first("private_layers").and_then(|l| l.as_list()).unwrap_or(&[]);
                 for part in node.as_list().unwrap_or(&[]).iter().skip(1) {
                     match part.head().unwrap_or("") {
                         "pad" => {
                             out.machining |= machined(part);
-                            add_pad(part, frame, &names, margin, old, &mut wires, &mut out);
+                            add_pad(part, frame, &names, margins, &book, &mut wires, &mut out);
                         }
                         head if head.starts_with("fp_") || matches!(head, "dimension" | "property" | "zone" | "table" | "barcode") => {
                             out.other_openings |= on_mask(part, private) && !hidden(part);
                             add_edge(part, Some(frame), &mut out);
-                            if head != "zone" {
-                                out.drawn.add(part, Some(&owner), &book);
-                            }
+                            out.artwork(part, Some(&owner), &book);
                         }
                         _ => {}
                     }
@@ -879,9 +975,7 @@ pub fn read(path: &Path, input: &Path, board: &Board) -> Result<FabSource, Strin
             head if head.starts_with("gr_") || matches!(head, "dimension" | "target" | "zone" | "table" | "barcode") => {
                 out.other_openings |= on_mask(node, &[]);
                 add_edge(node, None, &mut out);
-                if head != "zone" {
-                    out.drawn.add(node, None, &book);
-                }
+                out.artwork(node, None, &book);
             }
             _ => {}
         }

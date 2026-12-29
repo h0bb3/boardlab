@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Text and drawings on the copper layers of a KiCad board, for the fabrication export.
+// Text and drawings on the copper, silkscreen and paste layers of a KiCad board, for the fabrication export.
 // Copyright (C) 2026 BoardLab contributors. Licensed under GPL-3.0-only.
+// Modified 2026-12-29: plot visible drawings on silkscreen and stencil layers too.
 // The rules follow KiCad 9.0.9 (pcbnew/plot_brditems_plotter.cpp, pcbnew/pcb_text.cpp,
 // pcbnew/pcb_textbox.cpp, common/common.cpp), Copyright The KiCad Developers, GPL-2.0-or-later,
 // and common/stroke_params.cpp, Copyright The KiCad Developers, GPL-3.0-or-later.
@@ -34,7 +35,7 @@ pub struct Knockout {
 pub struct Drawn {
     pub marks: Vec<(usize, Mark)>,
     pub knockouts: Vec<Knockout>,
-    /// Something on copper that this cannot draw.
+    /// Something on these layers that this cannot draw.
     pub unread: bool,
     points: usize,
     /// With what was refused, so that a hostile file cannot go on for long.
@@ -143,7 +144,29 @@ fn on(node: &Sexp, key: &str, skip: usize) -> bool {
     }
 }
 
+/// Names of the two faces, in the same order as the output layers.
+pub const SILK: [&str; 2] = ["F.SilkS", "B.SilkS"];
+pub const PASTE: [&str; 2] = ["F.Paste", "B.Paste"];
+
+fn layers<'a>(node: &'a Sexp) -> impl Iterator<Item = &'a str> {
+    let one = node.find_first("layer").and_then(|l| word(l, 1));
+    let several = node.find_first("layers").and_then(|l| l.as_list()).unwrap_or(&[]).iter().skip(1).filter_map(|l| l.as_atom());
+    one.into_iter().chain(several)
+}
+
 impl Book {
+    pub fn matches(&self, name: &str, face: &str) -> bool {
+        let silk = face.ends_with(".SilkS");
+        match name {
+            "F.Silkscreen" => face == SILK[0],
+            "B.Silkscreen" => face == SILK[1],
+            "*.SilkS" | "*.Silkscreen" | "F&B.SilkS" => silk,
+            "*.Paste" | "F&B.Paste" => !silk,
+            _ => name == face || (!crate::fabsrc::is_own_name(name)
+                && self.names.get(face).is_some_and(|alias| alias == name)),
+        }
+    }
+
     pub fn read(pcb: &Sexp, copper: &HashMap<&str, usize>, last: usize, project: HashMap<String, String>) -> Self {
         let own = |s: &str| s.to_string();
         let plot = pcb.find_first("setup").and_then(|s| s.find_first("pcbplotparams"));
@@ -200,10 +223,8 @@ impl Book {
     /// and of several copper layers KiCad keeps the last in its own order: front, back, then the
     /// inner ones. Only then does it look for private layers.
     fn layer(&self, node: &Sexp, private: &[&str]) -> Result<Option<usize>, ()> {
-        let one = node.find_first("layer").and_then(|l| word(l, 1));
-        let several = node.find_first("layers").and_then(|l| l.as_list()).unwrap_or(&[]).iter().skip(1).filter_map(|l| l.as_atom());
         let mut all = Vec::new();
-        for name in one.into_iter().chain(several) {
+        for name in layers(node) {
             all.extend(self.named(name).ok_or(())?);
         }
         let kept = all.into_iter().max_by_key(|l| if *l == 0 { 0 } else if *l == self.last { 1 } else { l + 1 });
@@ -514,23 +535,42 @@ fn at_angle(c: Pt, r: f64, a: f64) -> Pt {
 impl Drawn {
     /// Any item of the board, or of a footprint, that is not a pad, track, via or zone.
     pub fn add(&mut self, node: &Sexp, owner: Option<&Owner>, book: &Book) {
-        let head = node.head().unwrap_or("");
         let private = owner.map_or(&[][..], |o| &o.private);
         let layer = match book.layer(node, private) {
-            Ok(Some(layer)) if self.tried <= 4 * MOST => layer,
+            Ok(Some(layer)) => layer,
             Ok(None) => return,
             _ => {
                 self.unread = true;
                 return;
             }
         };
-        let done = match head {
+        self.add_on(node, layer, owner, book);
+    }
+
+    /// Keep a separate drawing budget for each pair of technical layers. A large legend
+    /// must never crowd out copper. Private layers can use the user-defined name too.
+    pub fn add_faces(&mut self, node: &Sexp, faces: [&str; 2], owner: Option<&Owner>, book: &Book) {
+        for (side, face) in faces.into_iter().enumerate() {
+            if layers(node).any(|l| book.matches(l, face))
+                && !owner.is_some_and(|o| o.private.iter().any(|p| book.matches(p, face)))
+            {
+                self.add_on(node, side, owner, book);
+            }
+        }
+    }
+
+    fn add_on(&mut self, node: &Sexp, layer: usize, owner: Option<&Owner>, book: &Book) {
+        if self.tried > 4 * MOST {
+            self.unread = true;
+            return;
+        }
+        let done = match node.head().unwrap_or("") {
             // Pictures are only for the screen.
             "image" => Some(()),
             // Fields were not drawn before KiCad 8, and the footprint's own name never is.
             "property" if book.version < 20_230_620.0 || matches!(word(node, 1), Some("ki_fp_filters" | "Footprint")) => Some(()),
-            "gr_text" => self.text(node, 1, layer, owner, book),
             "fp_text" | "property" if hidden(node) => Some(()),
+            "gr_text" => self.text(node, 1, layer, owner, book),
             "fp_text" | "property" => self.text(node, 2, layer, owner, book),
             "gr_text_box" | "fp_text_box" => self.text_box(node, layer, owner, book),
             _ => self.shape(node, layer, owner, book),

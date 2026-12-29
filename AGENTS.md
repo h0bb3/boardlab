@@ -155,8 +155,8 @@ non-obvious facts here in the same commit as the work.
 - **Gerber ZIP (`src/doc/zip.js`)** packs the files shown in Export from
   `fabCache`, byte for byte and uncompressed. It leaves out the JSON manifest,
   which is not a file a manufacturer reads. The router names layers `.gtl`,
-  `.gbl`, `.gts`, `.gbs`, `.gm1` and `.g2` onwards, never `.gbr`, so select by
-  `function` and not by extension. The JSON bundle button stands below the
+  `.gbl`, `.gts`, `.gbs`, `.gto`, `.gbo`, `.gtp`, `.gbp`, `.gm1` and `.g2` onwards,
+  never `.gbr`, so select by `function` and not by extension. The JSON bundle button stands below the
   file list: a second button above it would push the first file out of view
   at 390 × 844. MCP has no ZIP and keeps the JSON bundle.
 - **PCB comparisons** use net names across both inspections. A USB-C to
@@ -537,6 +537,33 @@ non-obvious facts here in the same commit as the work.
   routed file when it routes in the same run. Compared on 2026-12-27 with KiCad
   9.0.9: `fab-unused` differs by single pixels on edges, and 72 random boards
   with 28,000 lands differ on five: an arc without length, and shorted nets.
+- **Silkscreen and stencil Gerbers** come from the board file, independently
+  of the simulated legend in Fab. Only write a face with plotted artwork.
+  Use positive X2 Legend and Paste and keep the bottom in board coordinates.
+  Do not subtract the mask. Drawing limits and warnings are separate from
+  copper. KiCad ignores Zigbee's paste pads when plotting unless the compiler
+  declares the paste layers too. U3's usual reference position overlaps D1's
+  cathode. Try the opposite edge of the footprint at compile time. This
+  is only an estimate and never moves imported text. The text stays
+  horizontal so its width matters after a quarter turn. KiCad 9 plots
+  board text and text boxes even with an obsolete hide flag in the effects.
+  Only footprint fields and fp_text can be hidden. A routed Sonde Xilinx
+  package now exceeds MCP's 64 KiB inline limit. Ask for the manifest
+  or use download from an external client.
+  Only explicit paste layers count, even for
+  through holes. A paste-only pad already describes the opening. Otherwise
+  inherit the absolute margin and ratio independently from pad, footprint
+  and setup (`pad_to_paste_clearance` and `pad_to_paste_clearance_ratio`).
+  The zero rule is the same as for mask. Apply the ratio to each local
+  dimension before rotation, on each edge. Omit closed windows and custom
+  or trapezoid pads that need shrinking, with a manifest note. Compared
+  on 2026-12-29 against KiCad 9.0.2 with Gerbonara at 25 µm on Zigbee,
+  ECC83, PIC Programmer, Sonde Xilinx and `router/tests/legend.kicad_pcb`.
+  The same 13 nonempty layers, with only edge pixel differences. For
+  chamfered pads with different X and Y margins follow 9.0.9, which
+  resizes both axes where 9.0.2 uses the X margin alone. Sonde has
+  17 paste openings per face and Zigbee 40 on the front. Focused Chromium
+  checks accept `--gerbers`, `--gerbers-live` and `--gerbers-mirror`.
 - **Solder mask openings (`Opening` in `router/src/fabsrc.rs`)** come from the
   board file alone. The margin is the pad's own, else the footprint's, else
   `pad_to_mask_clearance`, else 0. A margin of 0 on a pad or footprint counts in
