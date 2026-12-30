@@ -28,6 +28,9 @@ import { exportStl } from '../doc/stl.js';
 import { exportFabDrawing, fabDrawingForBoard } from '../view/fab-drawing.js';
 import { requirementLabel } from '../doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../eda/erc.js';
+import { bomCsv } from '../eda/bom.js';
+import { cplCsv } from '../doc/cpl.js';
+import { fileSlug } from '../doc/project-file.js';
 import { estimateProjectCost, searchParts } from '../eda/library.js';
 import { compileProjectToKicad } from '../eda/pcb-compiler.js';
 import {
@@ -35,13 +38,16 @@ import {
   addSymbol,
   bindPart,
   connectPins,
+  createBlankProject,
   createZigbeeProject,
+  placeComponents,
   requireCurrentPcb,
   setNoConnect,
   setRequirement,
   summarizeProjectStatus,
+  symbolPins,
 } from '../eda/project.js';
-import { DEMO_BOARDS, INSTRUCTIONS, READS, TOOLS } from './schema.js';
+import { BLANK_NEXT, DEMO_BOARDS, EXPORT_KINDS, EXPORT_KINDS_ERROR, FAB_TOO_LARGE, INSTRUCTIONS, READS, TOOLS, fabFiles } from './schema.js';
 
 const INLINE_LIMIT_BYTES = 65_536;
 const enc = new TextEncoder();
@@ -101,7 +107,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
   function requireProject() {
     const proj = store.currentProject();
     if (!proj) {
-      throw new Error('No schematic project is open. Call load_project({ preset: "zigbee_dongle" }) first.');
+      throw new Error('No schematic project is open. Call load_project({ preset: "blank" }) for a new design, or load_project({ preset: "zigbee_dongle" }) for the demo.');
     }
     return proj;
   }
@@ -225,10 +231,24 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
       };
     }
 
+    if (name === 'load_project' && a.preset === 'blank') {
+      const proj = createBlankProject(a);
+      store.state.demoId = null;
+      store.loadProject(proj, `Started ${proj.meta.name}`, 'schematic');
+      syncCanvases({ refit: true });
+      return {
+        loaded: true,
+        revision: store.currentRev().revision,
+        view_mode: store.state.viewMode,
+        status: summarizeProjectStatus(proj),
+        next: BLANK_NEXT,
+      };
+    }
+
     if (name === 'load_project') {
       const preset = a.preset || 'zigbee_dongle';
       if (preset !== 'zigbee_dongle') {
-        throw new Error(`Unknown project preset "${preset}". Supported: "zigbee_dongle".`);
+        throw new Error(`Unknown project preset "${preset}". Supported: "blank" (an empty board for a new design) and "zigbee_dongle" (the demo).`);
       }
       const proj = createZigbeeProject({
         usbConnector: a.usb_connector || 'USB-C',
@@ -309,15 +329,35 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         label: `Added symbol ${symbol.ref} (${symbol.value})`,
         project: next,
       });
-      syncCanvases();
+      // A design made from an empty project grows past the first view. Follow it,
+      // unless the caller chose the place or the project has a block diagram to keep in view.
+      syncCanvases({ refit: !next.blocks.length && a.x === undefined && a.y === undefined });
       return {
         revision: rev.revision,
         symbol,
+        pins: symbolPins(symbol.ref, symbol.symbol_id),
         erc: {
           passed: next.erc.passed,
           error_count: next.erc.error_count,
           warning_count: next.erc.warning_count,
         },
+      };
+    }
+
+    if (name === 'place_component') {
+      requireKnownArgs(name, a);
+      const placed = placeComponents(requireProject(), a);
+      const rev = store.commitRevision({
+        label: placed.all ? 'Automatic placement' : `Placed ${placed.refs.join(', ')}`,
+        project: placed.project,
+      });
+      syncCanvases();
+      return {
+        revision: rev.revision,
+        board: placed.board,
+        placements: placed.placements,
+        pcb_stale: true,
+        next: 'Call compile_to_pcb to build the PCB with these positions. Routing is discarded by a new compile, so place before you route.',
       };
     }
 
@@ -427,6 +467,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
           pro_filename: compiled.proFilename,
           ms: Math.round(res.ms),
           compile_summary: compiled.summary,
+          placements: compiled.placements,
           board: summaryOf(store.current()),
           summary: explainBoardSummary(res.inspect),
           drc_summary: explainDrcSummary(res.drc),
@@ -943,9 +984,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
     }
 
     if (name === 'export_files') {
-      if (!['project', 'board', 'fab', 'manifest', 'drills', 'fab_drawing', 'stl'].includes(a.kind)) {
-        throw new Error('export_files kind must be "project", "board", "fab", "manifest", "drills", "fab_drawing", or "stl".');
-      }
+      if (!EXPORT_KINDS.includes(a.kind)) throw new Error(EXPORT_KINDS_ERROR);
       const target = a.target ?? 'current';
       if (target !== 'current' && target !== 'proposal') {
         throw new Error('export_files target must be "current" or "proposal".');
@@ -975,9 +1014,41 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         }
         return { ...saved, text };
       }
+      if (a.kind === 'bom') {
+        const project = requireProject();
+        const estimate = estimateProjectCost(project, a.quantity ?? store.state.costQty ?? 5);
+        const filename = `${fileSlug(project.meta.id)}-bom-${estimate.quantity}x.csv`;
+        const text = bomCsv(estimate);
+        const bytes = enc.encode(text);
+        const saved = {
+          kind: 'bom', revision: store.currentRev().revision, filename, bytes: bytes.length, sha256: await sha256Hex(bytes),
+          quantity: estimate.quantity, lines: estimate.bom_lines.length, unbound_refs: estimate.unbound_refs,
+        };
+        if (a.download !== true) return { ...saved, text };
+        triggerDownload(filename, bytes, 'text/csv; charset=utf-8');
+        return { ...saved, downloaded: true };
+      }
       const entry = store.active(target);
       if (!entry) throw new Error(target === 'proposal' ? 'No pending routing proposal.' : 'No board is loaded.');
       const { open_connections } = entry.inspect.stats;
+      if (a.kind === 'cpl') {
+        // Assembly data follows the approved board, as the Export tab's button does.
+        if (target !== 'current') throw new Error('Pick & place is exported for the approved PCB only. Apply the proposal first.');
+        requireCurrentPcb(store.currentProject());
+        const design = entry.filename.split(/[/\\]/).pop().replace(/\.(kicad_pcb|dsn)$/i, '');
+        const filename = `${fileSlug(design)}-cpl.csv`;
+        const text = cplCsv(entry, store.currentProject()?.schematic.symbols);
+        const bytes = enc.encode(text);
+        const saved = { kind: 'cpl', target, filename, bytes: bytes.length, sha256: await sha256Hex(bytes) };
+        if (a.download === true) {
+          triggerDownload(filename, bytes, 'text/csv; charset=utf-8');
+          return { ...saved, downloaded: true };
+        }
+        if (bytes.length > INLINE_LIMIT_BYTES) {
+          throw new Error(`The inline export limit is 64 KiB (${filename} is ${bytes.length} bytes). Pass download: true.`);
+        }
+        return { ...saved, text };
+      }
       if (a.kind === 'board') {
         const outName = entry.routedOutputName || entry.filename;
         const bytes = entry.routedOutputBytes || entry.boardBytes;
@@ -1066,7 +1137,8 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         if (a.kind === 'manifest') {
           return { kind: 'manifest', open_connections, manifest: fab.manifest, ms: Math.round(fab.ms) };
         }
-        const bundleText = JSON.stringify({ manifest: fab.manifest, files: fab.files });
+        const files = fabFiles(fab, a.files);
+        const bundleText = JSON.stringify({ manifest: fab.manifest, files });
         const bytes = enc.encode(bundleText);
         const sha256 = await sha256Hex(bytes);
         const outName = `${entry.inspect.design_name.replace(/\.(kicad_pcb|dsn)$/i, '')}-fab.json`;
@@ -1076,10 +1148,10 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         }
         if (bytes.length > INLINE_LIMIT_BYTES) {
           throw new Error(
-            `The inline export limit is 64 KiB (fab package is ${bytes.length} bytes across ${fab.files.length} files). Pass download: true or kind: "manifest".`
+            `The inline export limit is 64 KiB (${FAB_TOO_LARGE(bytes.length, files, fab.files)}`
           );
         }
-        return { kind: 'fab', open_connections, filename: outName, bytes: bytes.length, sha256, manifest: fab.manifest, files: fab.files };
+        return { kind: 'fab', open_connections, filename: outName, bytes: bytes.length, sha256, manifest: fab.manifest, files };
       } finally {
         store.setBusy(false);
       }

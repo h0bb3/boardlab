@@ -553,7 +553,13 @@ export function panelForBoard(args, current, symbols, { revision, title }, limit
   if (typeof include_svg !== 'boolean') throw new Error('plan_panel include_svg must be a boolean.');
   if (['cols', 'rows', 'fit_mm'].every(key => options[key] === undefined)) options.fit_mm = R.price_step;
   const { filename, text: svg, info } = exportPanel(readPanelBoard(current, symbols), options, { revision, title });
-  const reply = { target: 'current', revision, filename, ...info };
+  const asked = `${info.cols} × ${info.rows} boards, ${info.separation === 'v-score' ? 'V-score' : `mouse-bite tabs across a ${n(info.gap_mm)} mm gap`}, ` +
+    `${info.rail_mm ? `${n(info.rail_mm)} mm rails ${info.rails === 'frame' ? 'all round' : 'on the left and right'}` : 'no rails'}, panel ${n(info.width_mm)} × ${n(info.height_mm)} mm`;
+  // An agent asked to panelize expects panel Gerbers. Say what a manufacturer takes instead.
+  const how_to_order = `BoardLab writes no panel Gerbers, and a manufacturer does not need them: send the single-board files from export_files({ kind: "fab" }) ` +
+    `and ask for a panel of ${asked}, with the manufacturer’s own panel option (at JLCPCB “Panel by JLCPCB”${info.rail_mm ? ', with Edge Rails for the rails' : ''}). ` +
+    'Hand this plan over with the order. Nothing is ordered from here.';
+  const reply = { target: 'current', revision, filename, how_to_order, ...info };
   if (!include_svg) return reply;
   const whole = { ...reply, svg };
   if (new TextEncoder().encode(JSON.stringify(whole)).length <= limitBytes) return whole;

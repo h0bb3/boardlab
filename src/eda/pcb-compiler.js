@@ -35,14 +35,35 @@ function rotateFpLocal(fx, fy, rotDeg, lx, ly) {
   return [fx + lx * cos + ly * sin, fy - lx * sin + ly * cos];
 }
 
-function rotatedBounds(w, h, rotDeg) {
+/**
+ * The keepout of a footprint at a position, in KiCad's board coordinates (Y down), cut off
+ * half a millimetre inside the outline: its corners and the box around them. null without one.
+ */
+export function keepoutBox(ref, fp, px, py, rot, width, height) {
+  const ko = fp.keepout_mm;
+  if (!ko) return null;
+  const polyPts = [[ko.x, ko.y], [ko.x + ko.w, ko.y], [ko.x + ko.w, ko.y + ko.h], [ko.x, ko.y + ko.h]].map(([lx, ly]) => {
+    const [bx, by] = rotateFpLocal(px, py, rot, lx, ly);
+    return [clamp(bx, 0.5, width - 0.5), clamp(by, 0.5, height - 0.5)];
+  });
+  const xs = polyPts.map((p) => p[0]);
+  const ys = polyPts.map((p) => p[1]);
+  const [minX, maxX, minY, maxY] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  return { ref, x: (minX + maxX) * 0.5, y: (minY + maxY) * 0.5, w: maxX - minX, h: maxY - minY, polyPts, label: ko.label || 'Keepout' };
+}
+
+/** Distance kept between a courtyard and the board edge. */
+export const EDGE_MARGIN_MM = 0.8;
+
+/** Width and height of a w × h box turned rotDeg, as seen along the board's axes. */
+export function rotatedBounds(w, h, rotDeg) {
   const rad = (Number(rotDeg) || 0) * (Math.PI / 180);
   const c = Math.abs(Math.cos(rad));
   const s = Math.abs(Math.sin(rad));
   return [w * c + h * s, w * s + h * c];
 }
 
-function boxesOverlap(a, b, gap = 0.25) {
+export function boxesOverlap(a, b, gap = 0.25) {
   return (
     Math.abs(a.x - b.x) < (a.w + b.w) * 0.5 + gap &&
     Math.abs(a.y - b.y) < (a.h + b.h) * 0.5 + gap
@@ -125,7 +146,11 @@ export function compileProjectToKicad(project, { allowErcErrors = false } = {}) 
     }
   }
 
-  const edgeMargin = 0.8;
+  const edgeMargin = EDGE_MARGIN_MM;
+  // Positions in messages are PCB millimetres with Y up, as place_component takes them.
+  const at = (b) => `[${num(b.x)}, ${num(-b.y)}]`;
+  const sized = (b) => `${b.ref} (${num(b.w)} × ${num(b.h)} mm at ${at(b)})`;
+  const REARRANGE = 'or call place_component({ auto: true }) to let BoardLab arrange every part again';
 
   for (const { sym, fp, symDef } of explicitSyms) {
     const rot = Number.isFinite(Number(sym.placement_mm.rot)) ? Number(sym.placement_mm.rot) : 0;
@@ -133,7 +158,8 @@ export function compileProjectToKicad(project, { allowErcErrors = false } = {}) 
     const [bw, bh] = rotatedBounds(cw, ch, rot);
     if (bw + edgeMargin * 2 > width || bh + edgeMargin * 2 > height) {
       throw new Error(
-        `Footprint ${sym.ref} (${bw.toFixed(1)}×${bh.toFixed(1)} mm) does not fit inside ${width}×${height} mm board outline.`
+        `Footprint ${sym.ref} (${bw.toFixed(1)}×${bh.toFixed(1)} mm) does not fit inside ${width}×${height} mm board outline. ` +
+        `Turn it with place_component, or set a larger outline with set_requirement({ key: "enclosure_size", value: "W × H mm" }).`
       );
     }
     const px = clamp(sym.placement_mm.x, bw * 0.5 + edgeMargin, width - bw * 0.5 - edgeMargin);
@@ -142,40 +168,16 @@ export function compileProjectToKicad(project, { allowErcErrors = false } = {}) 
     const clash = placedBoxes.find((b) => boxesOverlap(box, b, 0.1));
     if (clash) {
       throw new Error(
-        `Board outline (${width}×${height} mm) is too tight: footprint ${sym.ref} overlaps ${clash.ref}. Increase enclosure_size or adjust placement.`
+        `Board outline (${width}×${height} mm) is too tight: footprint ${sized(box)} overlaps ${sized(clash)}. ` +
+        `Move one of them with place_component (the board spans x 0..${width} and y −${height}..0), ${REARRANGE}, ` +
+        `or set a larger outline with set_requirement({ key: "enclosure_size", value: "W × H mm" }).`
       );
     }
     placedBoxes.push(box);
-    placementsByRef.set(sym.ref, { sym, symDef, fp, x: px, y: py, rot });
+    placementsByRef.set(sym.ref, { sym, symDef, fp, x: px, y: py, rot, box, auto: false });
 
-    if (fp.keepout_mm) {
-      const ko = fp.keepout_mm;
-      const localCorners = [
-        [ko.x, ko.y],
-        [ko.x + ko.w, ko.y],
-        [ko.x + ko.w, ko.y + ko.h],
-        [ko.x, ko.y + ko.h],
-      ];
-      const polyPts = localCorners.map(([lx, ly]) => {
-        const [bx, by] = rotateFpLocal(px, py, rot, lx, ly);
-        return [clamp(bx, 0.5, width - 0.5), clamp(by, 0.5, height - 0.5)];
-      });
-      const xs = polyPts.map((p) => p[0]);
-      const ys = polyPts.map((p) => p[1]);
-      const minX = Math.min(...xs);
-      const maxX = Math.max(...xs);
-      const minY = Math.min(...ys);
-      const maxY = Math.max(...ys);
-      keepoutBoxes.push({
-        ref: sym.ref,
-        x: (minX + maxX) * 0.5,
-        y: (minY + maxY) * 0.5,
-        w: maxX - minX,
-        h: maxY - minY,
-        polyPts,
-        label: ko.label || 'Keepout',
-      });
-    }
+    const keepout = keepoutBox(sym.ref, fp, px, py, rot, width, height);
+    if (keepout) keepoutBoxes.push(keepout);
   }
 
   // Pass 2: auto-place remaining footprints with strict edge margins, courtyard & keepout collision checks
@@ -187,22 +189,30 @@ export function compileProjectToKicad(project, { allowErcErrors = false } = {}) 
     const maxY = height - ch * 0.5 - 1.2;
 
     let found = null;
+    let foundZone = null;
     outer: for (let gy = minY; gy <= maxY + 1e-6; gy += 2.0) {
       for (let gx = minX; gx <= maxX + 1e-6; gx += 2.5) {
         const cand = { ref: sym.ref, x: gx, y: gy, w: cw, h: ch };
         if (placedBoxes.some((b) => boxesOverlap(cand, b, 0.5))) continue;
         if (keepoutBoxes.some((k) => boxesOverlap(cand, k, 0.5))) continue;
+        // A part with an antenna brings a keepout of its own, which must be free as well.
+        const zone = keepoutBox(sym.ref, fp, gx, gy, 0, width, height);
+        if (zone && placedBoxes.some((b) => boxesOverlap(zone, b, 0.5))) continue;
         found = cand;
+        foundZone = zone;
         break outer;
       }
     }
     if (!found) {
       throw new Error(
-        `No collision-free board space remaining on ${width}×${height} mm outline to auto-place ${sym.ref} (${cw}×${ch} mm). Enlarge enclosure_size.`
+        `No collision-free board space remaining on ${width}×${height} mm outline to auto-place ${sym.ref} (${cw}×${ch} mm). ` +
+        `Make room by moving parts with place_component, ${REARRANGE}, ` +
+        `or enlarge the outline with set_requirement({ key: "enclosure_size", value: "W × H mm" }).`
       );
     }
     placedBoxes.push(found);
-    placementsByRef.set(sym.ref, { sym, symDef, fp, x: found.x, y: found.y, rot: 0 });
+    if (foundZone) keepoutBoxes.push(foundZone);
+    placementsByRef.set(sym.ref, { sym, symDef, fp, x: found.x, y: found.y, rot: 0, box: found, auto: true });
   }
 
   const placements = project.schematic.symbols.map((s) => placementsByRef.get(s.ref));
@@ -278,17 +288,20 @@ export function compileProjectToKicad(project, { allowErcErrors = false } = {}) 
       `    (fp_rect (start ${num(-cw * 0.5)} ${num(-ch * 0.5)}) (end ${num(cw * 0.5)} ${num(ch * 0.5)}) (stroke (width 0.05) (type solid)) (fill none) (layer "F.CrtYd"))`
     );
 
+    // KiCad saves a pad's angle on the board, not within its footprint. Without it
+    // the pads of a turned footprint keep their unturned shape and can overlap.
+    const padAngle = num(rot) ? ` ${num(rot)}` : '';
     for (const pad of fp.pads) {
-      const assigned = netByPin.get(`${sym.ref}.${pad.number}`);
+      const assigned = pad.number ? netByPin.get(`${sym.ref}.${pad.number}`) : null;
       const netExpr = assigned ? `(net ${assigned.id} ${q(assigned.name)})` : '(net 0 "")';
       if (pad.type === 'thru_hole') {
         const drill = pad.drill ?? Math.min(pad.w, pad.h) * 0.55;
         lines.push(
-          `    (pad ${q(pad.number)} thru_hole ${pad.shape || 'circle'} (at ${num(pad.x)} ${num(pad.y)}) (size ${num(pad.w)} ${num(pad.h)}) (drill ${num(drill)}) (layers "*.Cu" "*.Mask") ${netExpr})`
+          `    (pad ${q(pad.number)} thru_hole ${pad.shape || 'circle'} (at ${num(pad.x)} ${num(pad.y)}${padAngle}) (size ${num(pad.w)} ${num(pad.h)}) (drill ${num(drill)}) (layers "*.Cu" "*.Mask") ${netExpr})`
         );
       } else {
         lines.push(
-          `    (pad ${q(pad.number)} smd ${pad.shape || 'rect'} (at ${num(pad.x)} ${num(pad.y)}) (size ${num(pad.w)} ${num(pad.h)}) (layers "F.Cu" "F.Paste" "F.Mask") ${netExpr})`
+          `    (pad ${q(pad.number)} smd ${pad.shape || 'rect'} (at ${num(pad.x)} ${num(pad.y)}${padAngle}) (size ${num(pad.w)} ${num(pad.h)}) (layers "F.Cu" "F.Paste" "F.Mask") ${netExpr})`
         );
       }
     }
@@ -371,6 +384,15 @@ export function compileProjectToKicad(project, { allowErcErrors = false } = {}) 
       ? 'RF Keepout' : 'Keepout',
     kicadPcbText,
     kicadProText: JSON.stringify(kicadPro, null, 2) + '\n',
+    // Where every part ended up, in PCB millimetres with Y up. size_mm is the courtyard as turned.
+    placements: placements.map(({ sym, fp, x, y, rot, box, auto }) => ({
+      ref: sym.ref,
+      at: [num(x), num(-y)],
+      rotation_deg: num(rot),
+      size_mm: [num(box.w), num(box.h)],
+      auto,
+      ...(fp.placement_hint ? { hint: fp.placement_hint } : {}),
+    })),
     summary: {
       board_mm: { width, height, layers: 2 },
       footprints: placements.length,

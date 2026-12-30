@@ -4,6 +4,7 @@
 
 import { DFM_PROFILES } from '../doc/dfm.js';
 import { MAX_GRID, PANEL_RULES, RAILS, SEPARATIONS } from '../doc/panel.js';
+import { PARTS_CATALOG, SYMBOLS } from '../eda/library.js';
 import { SOLDER_MASKS, SURFACE_FINISHES } from '../view/fab-drawing.js';
 
 export const DEMO_BOARDS = Object.freeze([
@@ -66,10 +67,12 @@ export const INSTRUCTIONS =
   'BoardLab is a browser-based electronics & PCB design workspace driven by an AI designer over MCP: requirements, block diagrams, read-only LCSC/JLCPCB component selection, schematic capture, ERC, KiCad PCB compilation, WebAssembly freerouting-rs autorouting, DRC, and RS-274X Gerber/Excellon export. ' +
   'Units are millimetres on PCB views and schematic grid units on block/schematic views. ' +
   'Start with project_status and get_board_state to see open requirements (confirmed vs assumed vs open), functional blocks, schematic symbols/nets, ERC issues, loaded PCB revision, and pending routing proposals. ' +
+  'For a design of your own, start with load_project({ preset: "blank", name, width_mm, height_mm }), add catalog parts with add_symbol, wire them with connect_pins, set their positions with place_component, and continue with compile_to_pcb. Only parts in the catalog (search_parts with no query lists it) can be placed: say so plainly when a design needs something else, instead of substituting quietly. ' +
   'Use load_project to start a guided project (e.g. "zigbee_dongle"), set_requirement to confirm or change requirements (such as swapping USB-C <-> USB-A, which propagates impacts across blocks, parts, schematic, PCB staleness, and BOM cost), and add_block to edit the block diagram. ' +
   'Use search_parts (read-only LCSC/JLCPCB catalog — never places orders) and bind_part to bind real part numbers, footprints, stock snapshots, and price breaks, and estimate_cost to compute BOM + bare PCB estimates. ' +
   'Edit the schematic with add_symbol, connect_pins, and set_no_connect, then run check_schematic (ERC) to verify zero output conflicts (TX<->TX), undriven inputs (RX<->RX), missing power, voltage mismatches, or symbol-to-footprint pin-map errors. ' +
-  'Once ERC passes, call compile_to_pcb to generate a real KiCad 9 .kicad_pcb + .kicad_pro (including RF antenna keepout zones), then route_board, inspect_diff, run_drc, apply_proposal, check_dfm (manufacturer limits), copper_balance (copper area per layer), fab_drawing (dimensioned drawing for the manufacturer), plan_panel (how many copies fit a panel), and export_files. ' +
+  'Once ERC passes, call compile_to_pcb to generate a real KiCad 9 .kicad_pcb + .kicad_pro (including RF antenna keepout zones), then route_board, inspect_diff, run_drc, apply_proposal, check_dfm (manufacturer limits), copper_balance (copper area per layer), fab_drawing (dimensioned drawing for the manufacturer), plan_panel (how many copies fit a panel; manufacturers panelize from the single-board files, so there are no panel Gerbers), and export_files (Gerber and drill files, BOM, pick & place). ' +
+  'Every PCB position is in millimetres with Y up: the board spans x 0..width and y -height..0, and angles are counterclockwise seen from the top. ' +
   'To save the schematic and continue in another session, use export_files with kind "project" and later pass its text to load_project as content. ' +
   'The user can mark tracks, vias, or an area on the PCB. For "reroute this", "make this shorter", or "move this away from the antenna" use reroute_selection, which replaces only the marked copper and leaves the rest of the board as it is. Never answer such a request with route_board. ' +
   'To route by hand, read positions and rules with get_copper, then use add_track, add_via, move_copper and remove_copper. Edits collect in one pending proposal. Apply it before route_board, which starts from the current revision and replaces the proposal. ' +
@@ -100,6 +103,32 @@ export const READS = new Set([
   'preview_board',
   'export_files',
 ]);
+
+export const EXPORT_KINDS = Object.freeze(['project', 'board', 'fab', 'manifest', 'drills', 'bom', 'cpl', 'fab_drawing', 'stl']);
+export const EXPORT_KINDS_ERROR =
+  'export_files kind must be "project", "board", "fab" (Gerber and drill files), "manifest", "drills", "bom", "cpl" (pick & place), "fab_drawing", or "stl".';
+export const BLANK_NEXT =
+  'The board is empty. Find parts with search_parts, add each with add_symbol({ part }), wire them with connect_pins, ' +
+  'run check_schematic, set positions with place_component, then compile_to_pcb and route_board.';
+/** The files of a fab package that export_files({ kind: "fab", files }) asked for: all without a list. */
+export function fabFiles(fab, names) {
+  if (names === undefined) return fab.files;
+  if (!Array.isArray(names) || !names.length || names.some((name) => typeof name !== 'string')) {
+    throw new Error('export_files files must be a list of file names from the manifest.');
+  }
+  return names.map((name) => {
+    const file = fab.files.find((f) => f.name === name);
+    if (!file) throw new Error(`The fab package has no file "${String(name).slice(0, 80)}". It has: ${fab.files.map((f) => f.name).join(', ')}.`);
+    return file;
+  });
+}
+/** What to do about a fab package over the inline limit: the end of both queues' message. */
+export const FAB_TOO_LARGE = (bytes, asked, all) =>
+  `${asked.length === all.length ? 'the fab package' : 'this part of it'} is ${bytes} bytes across ${asked.length} files). ` +
+  `Ask for a few files at a time with files: [...], which returns the same text. The files are ${all.map((f) => `${f.name} (${f.bytes} bytes)`).join(', ')}. ` +
+  'download: true instead saves the whole package where the user can open it.';
+const SYMBOL_IDS = Object.keys(SYMBOLS);
+const PART_CATEGORIES = [...new Set(PARTS_CATALOG.map((p) => p.category))];
 
 const str = (description, more = {}) => ({ type: 'string', description, ...more });
 const num = (description, more = {}) => ({ type: 'number', description, ...more });
@@ -152,25 +181,28 @@ export const TOOLS = [
   ),
   tool(
     'load_project',
-    'Creates or resets a BoardLab requirements + block diagram + schematic project (such as the guided Zigbee 3.0 USB Dongle), or opens a saved project file given as content. Replaces the current project and its revision history. A saved project has no PCB: call compile_to_pcb after opening it.',
+    'Starts a project: "blank" is an empty board of the size you give, for a design of your own, and "zigbee_dongle" is the guided Zigbee 3.0 USB Dongle demo. Or opens a saved project file given as content. Replaces the current project and its revision history. A saved project has no PCB: call compile_to_pcb after opening it.',
     {
       content: str('Text of a .boardlab.json file from export_files({ kind: "project" }). Leave out the other arguments.'),
-      preset: str('Project preset to create ("zigbee_dongle").', { enum: ['zigbee_dongle'] }),
-      usb_connector: str('Initial USB connector choice: "USB-C" (default) or "USB-A".', {
+      preset: str('"blank" for an empty project with only a board outline, or "zigbee_dongle" (default) for the demo.', { enum: ['blank', 'zigbee_dongle'] }),
+      name: str('Only for "blank": the project name, also used for file names.'),
+      width_mm: num('Only for "blank": board width, 30 to 200 (default 50).', { minimum: 30, maximum: 200 }),
+      height_mm: num('Only for "blank": board height, 18 to 150 (default 40).', { minimum: 18, maximum: 150 }),
+      usb_connector: str('Only for "zigbee_dongle": "USB-C" (default) or "USB-A".', {
         enum: ['USB-C', 'USB-A'],
       }),
       inject_uart_conflict: bool(
-        'If true, intentionally wires TX<->TX and RX<->RX so check_schematic (ERC) demonstrates real conflict detection.'
+        'Only for "zigbee_dongle": if true, intentionally wires TX<->TX and RX<->RX so check_schematic (ERC) demonstrates real conflict detection.'
       ),
     }
   ),
   tool(
     'set_requirement',
-    'Sets or updates a design requirement (confirmed, assumed, or open) and returns all downstream impacts: affected blocks, swapped/added/removed parts, invalidated PCB/DRC/fab artifacts, ERC status, and BOM cost delta. Undoable in 1 step.',
+    'Sets or updates a design requirement (confirmed, assumed, or open) and returns all downstream impacts: affected blocks, swapped/added/removed parts, invalidated PCB/DRC/fab artifacts, ERC status, and BOM cost delta. Two keys change the design itself: "enclosure_size" sets the board outline, and "usb_connector" swaps the connector of a project that has that requirement (the demo). Other keys are notes for the user. Undoable in 1 step.',
     {
       key: str('Requirement key such as "usb_connector", "power_source", "enclosure_size", "debug_header", or "cert_target".'),
       label: str('Optional human-readable label for a new requirement.'),
-      value: str('Requirement value, e.g. "USB-A" or "USB-C" for usb_connector.'),
+      value: str('Requirement value, e.g. "USB-A" or "USB-C" for usb_connector. For enclosure_size give "W × H mm", e.g. "30 × 40 mm" (width 30 to 200, height 18 to 150): the reply\'s board_mm is the outline that results.'),
       status: str('Requirement certainty state: "confirmed", "assumed", or "open".', {
         enum: ['confirmed', 'assumed', 'open'],
       }),
@@ -217,18 +249,18 @@ export const TOOLS = [
   ),
   tool(
     'search_parts',
-    'Read-only search of the curated LCSC / JLCPCB component catalog (MPN, LCSC code, Basic/Extended feeder type, distributor stock snapshot, unit price breaks, datasheet link). Never places orders.',
+    'Read-only search of the curated LCSC / JLCPCB component catalog (MPN, LCSC code, Basic/Extended feeder type, distributor stock snapshot, unit price breaks, datasheet link) with each part\'s pins and courtyard size. The catalog is small and fixed, and only its parts can be placed with add_symbol: call it with no arguments to see all of it (catalog_size parts). Never places orders.',
     {
-      query: str('Free-text search (e.g. "USB-C", "Zigbee", "CP2102", "C165948", "3.3V LDO", "Basic").'),
+      query: str('Free-text search; every word must match (e.g. "USB-C", "ESP32", "button", "C165948", "3.3V LDO", "Basic"). Leave out to list the whole catalog.'),
       category: str('Optional category filter.', {
-        enum: ['usb_connector', 'usb_uart', 'regulator', 'zigbee_radio', 'resistor', 'capacitor', 'led', 'header'],
+        enum: [...PART_CATEGORIES],
       }),
       jlc_type: str('Optional JLCPCB SMT tier filter: "Basic" or "Extended".', {
         enum: ['Basic', 'Extended'],
       }),
       in_stock_only: bool('Filter to in-stock parts only (default true).'),
       quantity: int('Order quantity for unit price-break evaluation (default 5).', { minimum: 1, maximum: 10000 }),
-      limit: int('Maximum matches to return (default 20, max 50).', { minimum: 1, maximum: 50 }),
+      limit: int('Maximum matches to return (default 20; total_matches says when more matched).', { minimum: 1, maximum: 50 }),
     }
   ),
   tool(
@@ -237,17 +269,17 @@ export const TOOLS = [
     {
       ref: str('Schematic component reference such as "J1", "U1", "U2", or "U3".'),
       part: str('Catalog part id, LCSC code (e.g. "C2909978"), or MPN.'),
-      footprint_id: str('Optional explicit footprint id override (useful for footprint verification or testing ERC pin_map_mismatch).'),
+      footprint_id: str('Optional footprint id from BoardLab\'s own library, to override the part\'s footprint. An unknown id is refused with the list of footprints. Normally left out.'),
     },
     ['ref']
   ),
   tool(
     'add_symbol',
-    'Places a new open schematic symbol (optionally bound to a catalog part and block). Undoable in 1 step.',
+    'Adds a component to the schematic. Give "part" (a catalog part from search_parts), which sets its symbol, footprint and value, or "symbol_id" for a symbol to bind later with bind_part. The reply lists its pins as REF.PIN with names and types, ready for connect_pins. Its position on the PCB is set with place_component. Undoable in 1 step (there is no remove: use undo).',
     {
       ref: str('Optional reference designator such as "R4" (auto-assigned if omitted).'),
-      symbol_id: str('Open symbol id (e.g. "resistor", "capacitor", "led", "usb_c_6p", "usb_a_4p", "ldo_3v3", "usb_uart_bridge", "zigbee_module", "swd_header").'),
-      part: str('Optional catalog part id or LCSC code to bind immediately.'),
+      symbol_id: str(`Symbol id, one of: ${SYMBOL_IDS.join(', ')}. Not needed with "part".`),
+      part: str('Catalog part id, LCSC code or MPN, e.g. "C2934560". Preferred: a symbol without a part has no footprint and cannot be compiled.'),
       value: str('Optional display value (e.g. "10k").'),
       block_id: str('Optional block id to attach this component to.'),
       x: num('Optional schematic grid X position.'),
@@ -291,12 +323,36 @@ export const TOOLS = [
     ['pin']
   ),
   tool(
+    'place_component',
+    'Sets where components go on the PCB, before compile_to_pcb. Positions are the component origin in PCB millimetres with Y up: the board spans x 0..width and y -height..0, so the top left corner is [0, 0] and every y is negative. A position where the courtyard would leave the board (0.8 mm margin), overlap another placed part or stand in an antenna keepout is refused with the range or distance that works. Parts never placed are arranged by BoardLab at each compile, around the placed ones. The reply lists every component with its position, courtyard size as turned, and orientation hints (connector openings, antennas). The PCB must be compiled again afterwards, which discards routing: place first, route last. Undoable in 1 step.',
+    {
+      ref: str('Component reference, e.g. "U1". Leave out with auto: true to hand every part back to automatic placement.'),
+      at: point('[x, y] of the component origin in PCB millimetres, Y up, e.g. [15, -11.1].'),
+      rotation_deg: num('Angle in degrees, counterclockwise seen from the top. Default: the angle it has, else 0.'),
+      auto: bool('True to let BoardLab place this part (or, without ref, all parts) at the next compile.'),
+      placements: list(
+        {
+          type: 'object',
+          properties: {
+            ref: str('Component reference.'),
+            at: point('[x, y] in PCB millimetres, Y up.'),
+            rotation_deg: num('Degrees counterclockwise.'),
+            auto: bool('True for automatic placement.'),
+          },
+          required: ['ref'],
+          additionalProperties: false,
+        },
+        'Several parts in one step, checked together, so two parts can swap places. Use instead of ref and at.'
+      ),
+    }
+  ),
+  tool(
     'check_schematic',
     'Runs deterministic Electrical Rules Check (ERC) on the active schematic: detects output conflicts (TX<->TX), undriven inputs (RX<->RX), missing power, voltage-domain mismatches, symbol-vs-footprint pin-map mismatches, and unconnected pins, plus explicit unsupported_rules.'
   ),
   tool(
     'compile_to_pcb',
-    'Compiles the verified schematic and bound footprints (including RF antenna keepouts) into a real KiCad 9 .kicad_pcb + .kicad_pro, inspects it in freerouting-rs, runs initial DRC, and opens the PCB view. Blocks compilation if ERC has errors unless allow_erc_errors: true. Undoable in 1 step.',
+    'Compiles the verified schematic and bound footprints (including RF antenna keepouts) into a real KiCad 9 .kicad_pcb + .kicad_pro, inspects it in freerouting-rs, runs initial DRC, and opens the PCB view. An antenna keepout follows its module wherever it is placed. The reply\'s placements say where each part ended up (PCB millimetres, Y up) and which were placed automatically: move parts with place_component and compile again. Compiling starts from unrouted copper, so earlier routing is gone. Blocks compilation if ERC has errors unless allow_erc_errors: true. Undoable in 1 step.',
     {
       allow_erc_errors: bool('Allow compiling even when ERC reports errors (default false).'),
     }
@@ -535,7 +591,7 @@ export const TOOLS = [
   ),
   tool(
     'plan_panel',
-    'Plans a production panel with several copies of the approved PCB: panel size in mm, number of boards, utilisation, V-score lines or mouse-bite tabs, optional rails with tooling holes and fiducials, warnings, and a dimensioned SVG. Give cols and rows, or fit_mm for the most boards in a square of that size. With none of them it fits 100 × 100 mm, the usual price step at JLCPCB and PCBWay. A planning sketch only: the board, its Gerber files and the revision history are unchanged, and nothing is ordered. Always pass on warnings, such as an outline that V-score cannot follow or a connector that runs into the next board. The SVG is left out above 64 KiB. If the PCB is stale, recompile first.',
+    'Plans a production panel with several copies of the approved PCB: panel size in mm, number of boards, utilisation, V-score lines or mouse-bite tabs, optional rails with tooling holes and fiducials, warnings, and a dimensioned SVG. Give cols and rows, or fit_mm for the most boards in a square of that size. With none of them it fits 100 × 100 mm, the usual price step at JLCPCB and PCBWay. This is all there is to panelizing here, and all a manufacturer needs: BoardLab writes no panel Gerbers, since manufacturers build the panel from the single-board files, and how_to_order in the reply says what to ask for. The board, its Gerber files and the revision history are unchanged, and nothing is ordered. Always pass on warnings, such as an outline that V-score cannot follow or a connector that runs into the next board. The SVG is left out above 64 KiB. If the PCB is stale, recompile first.',
     {
       cols: int('Boards side by side. Not together with fit_mm.', { minimum: 1, maximum: MAX_GRID }),
       rows: int('Boards on top of each other. Not together with fit_mm.', { minimum: 1, maximum: MAX_GRID }),
@@ -596,9 +652,11 @@ export const TOOLS = [
     'export_files',
     'Exports the editable schematic project (.boardlab.json, reopened with load_project), a board snapshot (.kicad_pcb or .ses), a fabrication package (RS-274X Gerbers for copper, solder mask, silkscreen and solder paste on each side with artwork, and board outline with cutouts + Excellon .drl files for plated holes, unplated holes and each blind or buried via span + manifest), a drill table summary and CSV ("drills", grouping vias, PTH pads, NPTH mounting holes, and slots), a dimensioned fabrication drawing ("fab_drawing", SVG), or a 3D model of the assembled board for enclosures and CAD (.stl). Reports open_connections for an exported board or fabrication target. Warn the user if nonzero. Copper zones may need refilling in KiCad. If pcb_stale is true, recompile before requesting fab, manifest, drills, fab_drawing, or stl. Inline text stops at 64 KiB. Pass download: true for larger exports.',
     {
-      kind: str('What to export: "project" (requirements, blocks, parts and schematic of the current revision, without the PCB), "board" (routed .kicad_pcb or .ses), "fab" (RS-274X Gerbers + Excellon drill + manifest), "manifest" (fab file list and notes, including any omitted artwork), "drills" (drill table summary with hole coordinates in mm plus RFC 4180 Drill CSV with tool, diameter_mm, slot_mm, type, plated, count; table tool IDs T1..Tn group by size, type, and plating and may differ from Excellon .drl tool numbers; per-hole coordinates are omitted when needed to stay within 64 KiB), "fab_drawing" (the SVG of the fab_drawing tool), or "stl" (closed solids in millimetres, resting on Z = 0 and centred on the board in X and Y; component bodies are estimates). An STL is binary with download: true and ASCII text inline, and reports size_mm, board_mm, triangles and skipped_openings (cutouts, holes or blind vias that could not be included). Parts marked DNP are left out.', {
-        enum: ['project', 'board', 'fab', 'manifest', 'drills', 'fab_drawing', 'stl'],
+      kind: str('What to export: "project" (requirements, blocks, parts and schematic of the current revision, without the PCB), "board" (routed .kicad_pcb or .ses), "fab" (the fabrication package for one board: every RS-274X Gerber layer and the Excellon drill files as text in files, with the manifest; over 64 KiB, ask for a few files at a time with files), "manifest" (fab file list and notes, including any omitted artwork), "bom" (bill of materials as CSV for quantity boards: references, MPN, LCSC code, quantity, unit price and line total; parts without a catalog match get a row without a price and are named in unbound_refs), "cpl" (pick & place CSV of the approved PCB: designator, value, package, position in mm, rotation and side), "drills" (drill table summary with hole coordinates in mm plus RFC 4180 Drill CSV with tool, diameter_mm, slot_mm, type, plated, count; table tool IDs T1..Tn group by size, type, and plating and may differ from Excellon .drl tool numbers; per-hole coordinates are omitted when needed to stay within 64 KiB), "fab_drawing" (the SVG of the fab_drawing tool), or "stl" (closed solids in millimetres, resting on Z = 0 and centred on the board in X and Y; component bodies are estimates). An STL is binary with download: true and ASCII text inline, and reports size_mm, board_mm, triangles and skipped_openings (cutouts, holes or blind vias that could not be included). Parts marked DNP are left out.', {
+        enum: [...EXPORT_KINDS],
       }),
+      quantity: int('Only for "bom": number of boards (1..1000, default 5).', { minimum: 1, maximum: 1000 }),
+      files: list(str('File name'), 'Only for "fab": the files to return, by their names in the manifest, when the whole package is over the 64 KiB inline limit. Default: all of them.'),
       target: str('Which board state to export: "current" (default, approved revision) or "proposal".', {
         enum: ['current', 'proposal'],
       }),

@@ -149,7 +149,67 @@ export const SYMBOLS = Object.freeze({
       { number: '4', name: 'GND', type: 'power_in', side: 'left', offset: 8, voltage_v: 0.0 },
     ],
   },
+  // ESP32-C3-WROOM-02: pin numbers and names follow the module datasheet.
+  esp32_c3_module: {
+    id: 'esp32_c3_module',
+    name: 'ESP32-C3 Wi-Fi / BLE Module',
+    category: 'mcu_module',
+    prefix: 'U',
+    width: 18,
+    height: 22,
+    pins: [
+      { number: '1', name: '3V3', type: 'power_in', side: 'left', offset: 2, voltage_v: 3.3, max_voltage_v: 3.6 },
+      { number: '2', name: 'EN', type: 'input', side: 'left', offset: 4, voltage_v: 3.3, max_voltage_v: 3.6 },
+      { number: '3', name: 'IO4', type: 'bidirectional', side: 'left', offset: 6, voltage_v: 3.3, max_voltage_v: 3.6 },
+      { number: '4', name: 'IO5', type: 'bidirectional', side: 'left', offset: 8, voltage_v: 3.3, max_voltage_v: 3.6 },
+      { number: '5', name: 'IO6', type: 'bidirectional', side: 'left', offset: 10, voltage_v: 3.3, max_voltage_v: 3.6 },
+      { number: '6', name: 'IO7', type: 'bidirectional', side: 'left', offset: 12, voltage_v: 3.3, max_voltage_v: 3.6 },
+      { number: '7', name: 'IO8', type: 'bidirectional', side: 'left', offset: 14, voltage_v: 3.3, max_voltage_v: 3.6 },
+      { number: '8', name: 'IO9', type: 'bidirectional', side: 'left', offset: 16, voltage_v: 3.3, max_voltage_v: 3.6 },
+      { number: '9', name: 'GND', type: 'power_in', side: 'left', offset: 20, voltage_v: 0.0 },
+      { number: '10', name: 'IO10', type: 'bidirectional', side: 'right', offset: 18, voltage_v: 3.3, max_voltage_v: 3.6 },
+      { number: '11', name: 'RXD0', type: 'bidirectional', side: 'right', offset: 16, voltage_v: 3.3, max_voltage_v: 3.6 },
+      { number: '12', name: 'TXD0', type: 'bidirectional', side: 'right', offset: 14, voltage_v: 3.3, max_voltage_v: 3.6 },
+      { number: '13', name: 'IO18', type: 'bidirectional', side: 'right', offset: 12, voltage_v: 3.3, max_voltage_v: 3.6 },
+      { number: '14', name: 'IO19', type: 'bidirectional', side: 'right', offset: 10, voltage_v: 3.3, max_voltage_v: 3.6 },
+      { number: '15', name: 'IO3', type: 'bidirectional', side: 'right', offset: 8, voltage_v: 3.3, max_voltage_v: 3.6 },
+      { number: '16', name: 'IO2', type: 'bidirectional', side: 'right', offset: 6, voltage_v: 3.3, max_voltage_v: 3.6 },
+      { number: '17', name: 'IO1', type: 'bidirectional', side: 'right', offset: 4, voltage_v: 3.3, max_voltage_v: 3.6 },
+      { number: '18', name: 'IO0', type: 'bidirectional', side: 'right', offset: 2, voltage_v: 3.3, max_voltage_v: 3.6 },
+      { number: '19', name: 'GND', type: 'power_in', side: 'right', offset: 20, voltage_v: 0.0 },
+    ],
+  },
+  push_button: {
+    id: 'push_button',
+    name: 'Push Button (normally open)',
+    category: 'switch',
+    prefix: 'SW',
+    width: 8,
+    height: 4,
+    pins: [
+      { number: '1', name: 'A', type: 'passive', side: 'left', offset: 2 },
+      { number: '2', name: 'B', type: 'passive', side: 'right', offset: 2 },
+    ],
+  },
+  pin_header_1x06: {
+    id: 'pin_header_1x06',
+    name: '6-Pin Header (1 × 6)',
+    category: 'header',
+    prefix: 'J',
+    width: 8,
+    height: 14,
+    pins: [
+      { number: '1', name: '1', type: 'passive', side: 'left', offset: 2 },
+      { number: '2', name: '2', type: 'passive', side: 'left', offset: 4 },
+      { number: '3', name: '3', type: 'passive', side: 'left', offset: 6 },
+      { number: '4', name: '4', type: 'passive', side: 'left', offset: 8 },
+      { number: '5', name: '5', type: 'passive', side: 'left', offset: 10 },
+      { number: '6', name: '6', type: 'passive', side: 'left', offset: 12 },
+    ],
+  },
 });
+
+const mm = (v) => Number(v.toFixed(3));
 
 /**
  * Open KiCad-compatible footprints with realistic 2-layer pad spacing and optional RF antenna keepouts.
@@ -159,6 +219,7 @@ export const FOOTPRINTS = Object.freeze({
     id: 'BoardLab:USB_C_Receptacle_6P_SMD',
     description: '6-pin USB-C 2.0 edge-mount receptacle (1.5 mm pad pitch)',
     courtyard_mm: [7.6, 9.6],
+    placement_hint: 'At 0° the opening faces left (-X). Put it on a board edge with the opening pointing out.',
     pads: [
       { number: '1', type: 'smd', shape: 'rect', x: 1.8, y: -3.75, w: 1.6, h: 0.85 },
       { number: '2', type: 'smd', shape: 'rect', x: 1.8, y: -2.25, w: 1.6, h: 0.85 },
@@ -172,6 +233,7 @@ export const FOOTPRINTS = Object.freeze({
     id: 'BoardLab:USB_A_Plug_4P_TH',
     description: '4-pin USB-A edge-mount male plug (2.5 mm pad pitch)',
     courtyard_mm: [8.0, 12.2],
+    placement_hint: 'At 0° the plug points left (-X). Put it on a board edge with the plug pointing out.',
     pads: [
       { number: '1', type: 'thru_hole', shape: 'circle', x: 2.0, y: -3.5, w: 1.6, h: 1.6, drill: 0.9 },
       { number: '2', type: 'thru_hole', shape: 'circle', x: 2.0, y: -1.0, w: 1.6, h: 1.6, drill: 0.9 },
@@ -220,6 +282,7 @@ export const FOOTPRINTS = Object.freeze({
     id: 'BoardLab:Zigbee_Module_8P_AntennaKeepout',
     description: '2.4 GHz Zigbee castellated module with PCB-edge antenna copper keepout',
     courtyard_mm: [14.0, 11.4],
+    placement_hint: 'At 0° the antenna is on the right (+X). Put that end on a board edge and route nothing in its keepout.',
     keepout_mm: { x: 2.4, y: -5.4, w: 8.4, h: 10.8, label: '2.4 GHz Antenna Keepout' },
     pads: [
       { number: '1', type: 'smd', shape: 'rect', x: -4.2, y: -4.0, w: 1.8, h: 0.9 },
@@ -236,6 +299,7 @@ export const FOOTPRINTS = Object.freeze({
     id: 'BoardLab:Zigbee_Module_Pro_8P_AntennaKeepout',
     description: 'High-stock Zigbee 3.0 EFR32 module with PCB-edge antenna keepout',
     courtyard_mm: [14.4, 11.6],
+    placement_hint: 'At 0° the antenna is on the right (+X). Put that end on a board edge and route nothing in its keepout.',
     keepout_mm: { x: 2.4, y: -5.5, w: 8.6, h: 11.0, label: '2.4 GHz RF Keepout (Pro)' },
     pads: [
       { number: '1', type: 'smd', shape: 'rect', x: -4.4, y: -4.0, w: 1.8, h: 0.9 },
@@ -285,6 +349,50 @@ export const FOOTPRINTS = Object.freeze({
       { number: '3', type: 'thru_hole', shape: 'circle', x: 1.27, y: 0, w: 1.65, h: 1.65, drill: 0.95 },
       { number: '4', type: 'thru_hole', shape: 'circle', x: 3.81, y: 0, w: 1.65, h: 1.65, drill: 0.95 },
     ],
+  },
+  // Land pattern from the Espressif datasheet (18 x 20 mm module, 1.5 mm pitch), checked
+  // against KiCad's RF_Module:ESP32-C3-WROOM-02 and LCSC C2934560 on 2026-12-30. The origin
+  // is the middle of the module, and the antenna is the 6.2 mm at the top (-Y in KiCad).
+  'BoardLab:ESP32-C3-WROOM-02': {
+    id: 'BoardLab:ESP32-C3-WROOM-02',
+    description: 'ESP32-C3-WROOM-02 module, 18 × 20 mm, 18 edge pads at 1.5 mm pitch and a ground pad',
+    // The lands reach 9.5 mm from the middle, half a millimetre outside the module.
+    courtyard_mm: [20, 20.5],
+    placement_hint: 'At 0° the antenna is the top 6 mm (+Y). Put that end on a board edge, pointing out. Its keepout reaches 5 mm past the module on three sides: no parts or copper there.',
+    // As the antenna area of KiCad's RF_Module:ESP32-C3-WROOM-02: 5 mm around the free end.
+    keepout_mm: { x: -14, y: -15, w: 28, h: 11.2, label: '2.4 GHz Antenna Keepout' },
+    pads: [
+      ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
+        { number: String(n), type: 'smd', shape: 'rect', x: -8.75, y: mm(-2.9 + (n - 1) * 1.5), w: 1.5, h: 0.9 }
+      )),
+      ...[10, 11, 12, 13, 14, 15, 16, 17, 18].map((n) => (
+        { number: String(n), type: 'smd', shape: 'rect', x: 8.75, y: mm(9.1 - (n - 10) * 1.5), w: 1.5, h: 0.9 }
+      )),
+      { number: '19', type: 'smd', shape: 'rect', x: 0.96, y: 3.3, w: 2.9, h: 2.9 },
+    ],
+  },
+  // XKB TS-1187A-B-A-B (LCSC C318884), land pattern as on LCSC, checked 2026-12-30. Only two
+  // diagonal lands carry the nets: whichever way the lands of such a switch are joined
+  // inside, opposite corners are never the same contact.
+  'BoardLab:SW_Push_SMD_5.1x5.1mm': {
+    id: 'BoardLab:SW_Push_SMD_5.1x5.1mm',
+    description: 'SMD tactile switch 5.1 × 5.1 mm, 4 lands (two diagonal lands are wired)',
+    courtyard_mm: [7.6, 5.6],
+    pads: [
+      { number: '1', type: 'smd', shape: 'rect', x: -3.0, y: -1.85, w: 1.0, h: 0.75 },
+      { number: '', type: 'smd', shape: 'rect', x: 3.0, y: -1.85, w: 1.0, h: 0.75 },
+      { number: '', type: 'smd', shape: 'rect', x: -3.0, y: 1.85, w: 1.0, h: 0.75 },
+      { number: '2', type: 'smd', shape: 'rect', x: 3.0, y: 1.85, w: 1.0, h: 0.75 },
+    ],
+  },
+  'BoardLab:PinHeader_1x06_P2.54mm': {
+    id: 'BoardLab:PinHeader_1x06_P2.54mm',
+    description: '6-pin 2.54 mm through-hole header, single row',
+    courtyard_mm: [16.2, 3.5],
+    placement_hint: 'At 0° pin 1 is on the left (-X) and the row runs along X.',
+    pads: [1, 2, 3, 4, 5, 6].map((n) => (
+      { number: String(n), type: 'thru_hole', shape: n === 1 ? 'rect' : 'circle', x: mm(-6.35 + (n - 1) * 2.54), y: 0, w: 1.7, h: 1.7, drill: 1.0 }
+    )),
   },
   // Intentionally 3-pin SOT-23 footprint to demonstrate ERC pin_map_mismatch detection when mis-bound.
   'BoardLab:SOT-23-3_MismatchTest': {
@@ -612,14 +720,114 @@ export const PARTS_CATALOG = Object.freeze([
     datasheet_url: 'https://www.lcsc.com/product-detail/C492401.html',
     specs: { pitch_mm: 2.54, pins: 4 },
   },
+  // The four parts below were read from lcsc.com on 2026-12-30 (stock and price breaks).
+  {
+    id: 'esp32_c3_wroom_02',
+    lcsc: 'C2934560',
+    mpn: 'ESP32-C3-WROOM-02-N4',
+    manufacturer: 'Espressif',
+    title: 'ESP32-C3 Wi-Fi + Bluetooth LE Module (4 MB flash, PCB antenna)',
+    category: 'mcu_module',
+    symbol_id: 'esp32_c3_module',
+    footprint_id: 'BoardLab:ESP32-C3-WROOM-02',
+    package: 'SMD Module 18×20 mm',
+    jlc_type: 'Extended',
+    stock: 17932,
+    stock_status: 'in_stock',
+    unit_price_usd: 3.0645,
+    price_breaks: [
+      { qty: 1, unit_usd: 3.0645 },
+      { qty: 10, unit_usd: 2.6703 },
+      { qty: 30, unit_usd: 2.4691 },
+      { qty: 100, unit_usd: 2.2003 },
+    ],
+    datasheet_url: 'https://www.lcsc.com/product-detail/C2934560.html',
+    snapshot_date: '2026-12-30',
+    specs: {
+      supply_v: 3.3,
+      antenna: 'PCB trace (keepout required)',
+      strapping: 'EN needs a pull-up. IO9 low at reset enters the bootloader, IO8 must be high then. IO2 is a strapping pin too.',
+      usb: 'IO18 is USB D-, IO19 is USB D+',
+    },
+  },
+  {
+    id: 'tact_switch_5x5',
+    lcsc: 'C318884',
+    mpn: 'TS-1187A-B-A-B',
+    manufacturer: 'XKB Connection',
+    title: 'Tactile Push Button SPST 5.1 × 5.1 mm SMD (160 gf)',
+    category: 'switch',
+    symbol_id: 'push_button',
+    footprint_id: 'BoardLab:SW_Push_SMD_5.1x5.1mm',
+    package: 'SMD-4P 5.1×5.1 mm',
+    jlc_type: 'Basic',
+    stock: 745520,
+    stock_status: 'in_stock',
+    unit_price_usd: 0.0198,
+    price_breaks: [
+      { qty: 20, unit_usd: 0.0198 },
+      { qty: 200, unit_usd: 0.0151 },
+      { qty: 600, unit_usd: 0.013 },
+    ],
+    datasheet_url: 'https://www.lcsc.com/product-detail/C318884.html',
+    snapshot_date: '2026-12-30',
+    specs: { contact: 'SPST, normally open', force_gf: 160 },
+  },
+  {
+    id: 'pin_hdr_1x06',
+    lcsc: 'C492405',
+    mpn: 'PZ254V-11-06P',
+    manufacturer: 'XFCN',
+    title: '6-Pin 2.54 mm Pitch Single-Row Header (through hole)',
+    category: 'header',
+    symbol_id: 'pin_header_1x06',
+    footprint_id: 'BoardLab:PinHeader_1x06_P2.54mm',
+    package: 'PinHeader 1x6 2.54mm',
+    jlc_type: 'Extended',
+    stock: 88460,
+    stock_status: 'in_stock',
+    unit_price_usd: 0.0442,
+    price_breaks: [
+      { qty: 20, unit_usd: 0.0442 },
+      { qty: 200, unit_usd: 0.0359 },
+      { qty: 1000, unit_usd: 0.0288 },
+    ],
+    datasheet_url: 'https://www.lcsc.com/product-detail/C492405.html',
+    snapshot_date: '2026-12-30',
+    specs: { pitch_mm: 2.54, pins: 6 },
+  },
+  {
+    id: 'res_10k',
+    lcsc: 'C17414',
+    mpn: '0805W8F1002T5E',
+    manufacturer: 'UNI-ROYAL',
+    title: '10 kΩ ±1% 0805 Resistor (pull-up, Basic)',
+    category: 'resistor',
+    symbol_id: 'resistor',
+    footprint_id: 'BoardLab:R_0805_2012Metric',
+    package: '0805',
+    jlc_type: 'Basic',
+    stock: 22756000,
+    stock_status: 'in_stock',
+    unit_price_usd: 0.0032,
+    price_breaks: [
+      { qty: 100, unit_usd: 0.0032 },
+      { qty: 1000, unit_usd: 0.0024 },
+      { qty: 5000, unit_usd: 0.0016 },
+    ],
+    datasheet_url: 'https://www.lcsc.com/product-detail/C17414.html',
+    snapshot_date: '2026-12-30',
+    specs: { resistance: '10k', tolerance: '1%', power_w: 0.125 },
+  },
 ]);
 
+// Own keys only: "constructor" is not a symbol.
 export function getSymbol(symbolId) {
-  return SYMBOLS[symbolId] || null;
+  return Object.hasOwn(SYMBOLS, String(symbolId)) ? SYMBOLS[symbolId] : null;
 }
 
 export function getFootprint(footprintId) {
-  return FOOTPRINTS[footprintId] || null;
+  return Object.hasOwn(FOOTPRINTS, String(footprintId)) ? FOOTPRINTS[footprintId] : null;
 }
 
 export function getPart(idOrLcsc) {
@@ -672,6 +880,7 @@ export function searchParts({
     return true;
   });
 
+  const categories = [...new Set(PARTS_CATALOG.map((p) => p.category))];
   return {
     provider: CATALOG_META.provider,
     snapshot_date: CATALOG_META.snapshot_date,
@@ -679,8 +888,17 @@ export function searchParts({
     stock_disclaimer: CATALOG_META.stock_disclaimer,
     quantity: qty,
     total_matches: matches.length,
+    catalog_size: PARTS_CATALOG.length,
+    // The catalog is small and fixed, so a miss should say what there is instead.
+    ...(matches.length ? {} : {
+      hint: `Nothing matches. The catalog has ${PARTS_CATALOG.length} parts in these categories: ${categories.join(', ')}. ` +
+        'Search with no query to list them all. A part that is not in the catalog cannot be placed, so tell the user if the design needs one.',
+    }),
     parts: matches.slice(0, lim).map((p) => ({
       ...p,
+      // What add_symbol({ part }) gives: the pins to wire, by number and name.
+      pins: (getSymbol(p.symbol_id)?.pins || []).map((pin) => `${pin.number} ${pin.name}`).join(', '),
+      courtyard_mm: getFootprint(p.footprint_id)?.courtyard_mm,
       unit_price_at_qty_usd: Number(unitPriceForQty(p, qty).toFixed(4)),
       extended_total_usd: Number((unitPriceForQty(p, qty) * qty).toFixed(3)),
     })),

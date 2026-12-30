@@ -820,6 +820,82 @@ non-obvious facts here in the same commit as the work.
   `Fit`/`−`/`+` always fit inside 390 px without clipping `+` even when
   `USB-C · ERC PASS` is shown with wide fonts, and `#sch-status-group` is
   hidden in PCB mode so it leaves no empty flex gap.
+- **A board from scratch over MCP (blind agent rounds, t1519, 2026-12-30):**
+  Two agents that had only the MCP address and an assignment (ESP32-C3 module,
+  USB-C power, 3.3 V regulator, two buttons, LED, 1 × 6 header on 30 × 40 mm,
+  routed, checked, panelized 2 × 2, with Gerber, drill and BOM) both handed in
+  a routed Zigbee dongle. Nothing said that the catalog is all there is, no
+  project could start empty, and a part could only be moved by editing a saved
+  project file. What the fixes rest on:
+  - Only catalog parts can be placed, and an agent must hear that at the first
+    miss. `add_symbol`, `bind_part` and `search_parts` answer an unknown id or
+    an empty search with what exists. The enums and lists in `schema.js` come
+    from `SYMBOLS` and `PARTS_CATALOG`, so a new part needs no schema edit. A
+    new category still needs its `<option>` in `index.html`. Look symbols and
+    footprints up with `getSymbol` and `getFootprint`, which take own keys
+    only: `constructor` passed a plain `SYMBOLS[id]` check.
+    `blank-project.test.js` checks every catalog part for a symbol, a land for
+    each pin and an offered category.
+  - `load_project({ preset: "blank" })` (`createBlankProject`) has no blocks, no
+    `usb_connector` requirement and no new project field. Its outline is the
+    `enclosure_size` requirement, which is also how an agent changes it later.
+    Symbols added without a position take the first free place in the
+    schematic, and the view follows them only in a project without blocks.
+  - `place_component` is the one new tool. Without it the only way to say
+    where a part goes was to export the project file, edit `placement_mm` and
+    load it again, which drops the history and which one of two agents never
+    found. It takes PCB millimetres with Y up like every other tool, while
+    `placement_mm` in the project stays KiCad's Y down. It refuses a position
+    that the compiler would clamp to the edge or reject for overlap, with the
+    range or distance that works. The figures in the message are rounded away
+    from the limit, so sending them back is accepted: 13.7 − 10 is less than
+    3.7 in binary. It also refuses a part in another part's antenna keepout,
+    where nothing can be routed and the nets stay open without a reason given.
+    Placement compares courtyards only, so every land must lie inside its own
+    (the module's reach 0.5 mm outside its body). The keepout follows a module
+    that the compiler places, too. Parts never placed are arranged again at each
+    compile and are not written back, since compile shares the unchanged
+    schematic with the history. `placement_hint` on a footprint says which way
+    an opening or antenna faces at 0°. Angles are counterclockwise from above.
+  - The compiler writes the footprint's angle on every pad, since KiCad saves a
+    pad's angle on the board. Before, a turned footprint kept unturned lands:
+    a USB-C connector at 90° had 1.6 mm lands at a 1.5 mm pitch. DRC said
+    nothing, and still would: it does not compare the pads of a board with
+    each other.
+  - `export_files` kinds `bom` and `cpl` use `bomCsv` and `cplCsv`, as the
+    buttons do. The BOM needs no PCB. Pick & place is for the approved,
+    up-to-date PCB only. A routed 30 × 40 mm board with the module is already
+    66 KiB of Gerber, over the inline limit, and on the published page
+    `download: true` saves to the user's browser where the agent cannot read
+    it. `files` with kind `fab` returns the named files only, and the error
+    lists the names and sizes to choose from.
+  - `usb_connector` swaps the connector only in a project that already has that
+    requirement (the demo). In one made from scratch it is a note, and the
+    USB-C/USB-A buttons in Parts are hidden: one tap there replaced a hand-wired
+    connector with the USB-A plug and dropped its nets.
+  - `plan_panel` adds `how_to_order` to its reply only, not to the drawing.
+    Agents asked to panelize expected panel Gerbers and reported the task as
+    failed. Manufacturers build the panel from the single-board files, and
+    JLCPCB's own option is “Panel by JLCPCB” with Edge Rails (its panelization
+    help page, read 2026-12-30).
+  - The ESP32-C3-WROOM-02 land pattern follows the Espressif datasheet and was
+    compared with KiCad's `RF_Module:ESP32-C3-WROOM-02` and LCSC C2934560. Its
+    origin is the middle of the module, and the antenna is the 6.2 mm at −Y in
+    KiCad. The keepout is KiCad's: 5 mm past the module on the three free
+    sides. The push button (LCSC C318884) wires two diagonal lands only, which
+    holds whichever pairs are joined inside. Stock and prices of the four parts
+    added were read from lcsc.com on 2026-12-30.
+  - Left as it is: there is no `remove_symbol` (undo, or start blank again), no
+    panel Gerbers, no tool for copper pours, and only two layers. The router
+    can leave a short stub that DRC reports as a warning (“ends without
+    terminating”), which an agent removes with `remove_copper`. The Zigbee
+    demo's catalog entries are representative, not exact: LCSC C2838502 is an
+    ESP32-C3-MINI-1 and not the E18 module, and the QFN-28 CP2102N is bound to
+    an eight-land footprint. Correct them before anyone orders from that BOM.
+  - A round is run with one headless Chrome per tab on the published page, two
+    probes of different model families that get the address in a private file
+    and a small MCP command line, and counts taken from the tab's WebSocket
+    frames. Never write the address anywhere else.
 - **Step 2 schematic, parts, and ERC (`src/eda/`):**
   - Requirements explicitly separate `confirmed`, `assumed` (defaults), and
     `open` (unanswered) entries. Requirement swaps (such as `USB-C` ↔ `USB-A`)

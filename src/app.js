@@ -1311,6 +1311,8 @@ function renderPartsTab(proj, s, cost, act, pcbStale) {
   if (content.hidden) return;
 
   // USB-C / USB-A live toggle
+  // The swap belongs to a project with that requirement: the demo, not a board made from scratch.
+  $('swap-usbc-btn').parentElement.hidden = !proj.requirements?.usb_connector;
   const usbVal = proj.requirements?.usb_connector?.value || 'USB-C';
   $('swap-usbc-btn').setAttribute('aria-pressed', String(usbVal === 'USB-C'));
   $('swap-usba-btn').setAttribute('aria-pressed', String(usbVal === 'USB-A'));
@@ -1358,8 +1360,10 @@ function renderPartsTab(proj, s, cost, act, pcbStale) {
           const matchSym =
             symbols.find((sy) => sy.symbol_id === p.symbol_id && (p.id === 'res_5k1' || sy.role !== 'usb_cc_pulldown')) ||
             symbols.find((sy) => sy.symbol_id === p.symbol_id) ||
+            // The other connector is offered where the swap exists: not on a board made from scratch.
             (p.category === 'usb_connector'
-              ? symbols.find((sy) => sy.role === 'usb_connector' || sy.symbol_id === 'usb_c_6p' || sy.symbol_id === 'usb_a_4p')
+              ? symbols.find((sy) => sy.role === 'usb_connector'
+                || (proj.requirements?.usb_connector && (sy.symbol_id === 'usb_c_6p' || sy.symbol_id === 'usb_a_4p')))
               : null);
           const safeRef = matchSym ? escapeHtml(matchSym.ref) : '';
           let bindBtn = '';
@@ -2142,7 +2146,7 @@ function renderAll() {
         : isPcbMode && act
           ? `Rev ${rev?.revision ?? 0}${s.proposal ? '→Prev' : ''} · ${act.inspect.design_name} · ${act.inspect.stats.open_connections} open · ${fmtVias(act.inspect.stats.total_vias)}`
           : proj
-            ? `Rev ${rev?.revision ?? 0} · ${proj.meta.name} · ${proj.requirements.usb_connector?.value || ''} · ERC ${proj.erc?.passed ? 'PASS' : `${proj.erc?.error_count} err`}`
+            ? `Rev ${rev?.revision ?? 0} · ${proj.meta.name}${proj.requirements.usb_connector?.value ? ` · ${proj.requirements.usb_connector.value}` : ''} · ERC ${proj.erc?.passed ? 'PASS' : `${proj.erc?.error_count} err`}`
             : 'Ready';
   $('engine-badge').textContent = s.serverAvailable ? 'WASM + Server fallback' : 'WASM · offline ready';
 

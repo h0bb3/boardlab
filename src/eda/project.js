@@ -3,8 +3,9 @@
 // Bound LCSC/JLCPCB Parts -> Schematic -> Impact Propagation.
 // Pure ES module shared identically by the browser tab and headless MCP server.
 
-import { estimateProjectCost, getPart, getSymbol } from './library.js';
+import { FOOTPRINTS, SYMBOLS, estimateProjectCost, getFootprint, getPart, getSymbol } from './library.js';
 import { runErc } from './erc.js';
+import { EDGE_MARGIN_MM, boxesOverlap, keepoutBox, rotatedBounds } from './pcb-compiler.js';
 
 export const REF_RE = /^[A-Za-z][A-Za-z0-9_]{0,15}$/;
 const USB_SYMBOL_IDS = new Set(['usb_c_6p', 'usb_a_4p']);
@@ -20,6 +21,10 @@ export function requireCurrentPcb(project) {
   }
 }
 
+const CATALOG_HINT =
+  'search_parts with no query lists the whole catalog, which is all that can be placed: give a part by its id, LCSC code or MPN.';
+const symbolList = () => Object.values(SYMBOLS).map((d) => `${d.id} (${d.name})`).join(', ');
+
 function fmtUsdDelta(d) {
   return `${d < 0 ? '-' : '+'}$${Math.abs(d).toFixed(2)}`;
 }
@@ -28,6 +33,57 @@ function nextUnusedRef(symbols, prefix) {
   let n = 1;
   while (symbols.some((s) => s.ref === `${prefix}${n}`)) n += 1;
   return `${prefix}${n}`;
+}
+
+/** The outline sizes the compiler and the project file accept, in mm. */
+export const BOARD_LIMITS_MM = Object.freeze({ width: [30, 200], height: [18, 150] });
+
+const mm = (v) => Number(Number(v).toFixed(4));
+
+/** The pins of a symbol as an agent wires them: "U1.3" with its name and electrical type. */
+export function symbolPins(ref, symbolId) {
+  return (getSymbol(symbolId)?.pins || []).map((p) => ({ pin: `${ref}.${p.number}`, name: p.name, type: p.type }));
+}
+
+/**
+ * Creates an empty project with only a board outline, for a design made from scratch.
+ * @param {{ name?: string, width_mm?: number, height_mm?: number }} [opts]
+ */
+export function createBlankProject({ name, width_mm, height_mm } = {}) {
+  const title = String(name ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 80) || 'Untitled board';
+  const size = (v, fallback, [lo, hi], what) => {
+    if (v === undefined || v === null) return fallback;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi) {
+      throw new Error(`${what} must be a number from ${lo} to ${hi} mm.`);
+    }
+    return mm(v);
+  };
+  const width = size(width_mm, 50, BOARD_LIMITS_MM.width, 'width_mm');
+  const height = size(height_mm, 40, BOARD_LIMITS_MM.height, 'height_mm');
+  const project = {
+    version: 1,
+    meta: {
+      id: title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'board',
+      name: title,
+      description: '',
+      board_mm: { width, height, layers: 2 },
+    },
+    requirements: {
+      enclosure_size: {
+        key: 'enclosure_size',
+        label: 'Board outline',
+        value: `${width} × ${height} mm · 2-layer FR-4`,
+        status: 'confirmed',
+        note: '',
+      },
+    },
+    blocks: [],
+    schematic: { symbols: [], nets: [], no_connects: [] },
+    stale: { erc: false, pcb: true, drc: true, fab: true },
+    erc: null,
+  };
+  project.erc = runErc(project);
+  return project;
 }
 
 /**
@@ -588,8 +644,11 @@ export function setRequirement(project, { key, label, value, status = 'confirmed
   let impactedParts = [];
   let addedRefs = [];
   let removedRefs = [];
+  let outline = '';
 
-  if (k === 'usb_connector' && /usb-?[ac]/i.test(valStr)) {
+  // A project made from scratch has no such requirement until now, and its connector
+  // is wired by hand: a note about it must not rewire the board.
+  if (k === 'usb_connector' && prev && /usb-?[ac]/i.test(valStr)) {
     const swap = propagateUsbConnectorSwap(next, valStr);
     next.requirements[k].value = swap.nextVal;
     if (note === undefined && swap.changed) {
@@ -608,10 +667,18 @@ export function setRequirement(project, { key, label, value, status = 'confirmed
   if (k === 'enclosure_size') {
     const m = valStr.match(/(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)/i);
     if (m) {
-      const w = Math.max(30, Math.min(200, Number(m[1])));
-      const h = Math.max(18, Math.min(150, Number(m[2])));
+      const [[wLo, wHi], [hLo, hHi]] = [BOARD_LIMITS_MM.width, BOARD_LIMITS_MM.height];
+      const w = Math.max(wLo, Math.min(wHi, Number(m[1])));
+      const h = Math.max(hLo, Math.min(hHi, Number(m[2])));
       next.meta.board_mm.width = w;
       next.meta.board_mm.height = h;
+      outline = `Board outline is now ${w} × ${h} mm`;
+      if (w !== Number(m[1]) || h !== Number(m[2])) {
+        outline += ` (${m[1]} × ${m[2]} mm is outside the supported ${wLo}..${wHi} × ${hLo}..${hHi} mm)`;
+      }
+      outline += '. Parts keep their positions: move them with place_component if they no longer fit. ';
+    } else {
+      outline = 'The board outline is unchanged: give the value as "W × H mm", e.g. "30 × 40 mm". ';
     }
   }
 
@@ -632,6 +699,7 @@ export function setRequirement(project, { key, label, value, status = 'confirmed
       added_refs: addedRefs,
       removed_refs: removedRefs,
       invalidated: ['pcb', 'drc', 'fab'],
+      ...(k === 'enclosure_size' ? { board_mm: { ...next.meta.board_mm } } : {}),
       erc_after: {
         passed: next.erc.passed,
         error_count: next.erc.error_count,
@@ -644,6 +712,7 @@ export function setRequirement(project, { key, label, value, status = 'confirmed
       cost_delta_batch5_usd: deltaBatch,
       summary:
         `Updated requirement "${k}" (${prev?.value || 'unset'} → ${next.requirements[k].value}, ${status}). ` +
+        outline +
         `Impacted blocks: ${impactedBlocks.join(', ') || 'none'}. ` +
         `${impactedParts.length ? `Swapped parts: ${impactedParts.map((p) => `${p.ref}→${p.lcsc}`).join(', ')}. ` : ''}` +
         `${addedRefs.length ? `Added ${addedRefs.join(', ')}. ` : ''}` +
@@ -709,7 +778,12 @@ export function bindPart(project, { ref, part, footprint_id = null } = {}) {
   let catPart = null;
   if (part) {
     catPart = getPart(part);
-    if (!catPart) throw new Error(`Catalog part "${part}" not found. Call search_parts first.`);
+    if (!catPart) throw new Error(`Catalog part "${part}" not found. ${CATALOG_HINT}`);
+  }
+  if (footprint_id && !getFootprint(footprint_id)) {
+    throw new Error(
+      `Unknown footprint_id "${footprint_id}". Leave footprint_id out to use the part's own footprint. Footprints: ${Object.keys(FOOTPRINTS).join(', ')}.`
+    );
   }
 
   const prevPartId = sym.part_id;
@@ -720,7 +794,8 @@ export function bindPart(project, { ref, part, footprint_id = null } = {}) {
 
   // Only the project's primary port owns the USB requirement and CC resistors.
   const isUsbConnectorSwap =
-    catPart && USB_SYMBOL_IDS.has(catPart.symbol_id) && sym === findUsbConnectorSymbol(next);
+    catPart && USB_SYMBOL_IDS.has(catPart.symbol_id) && sym === findUsbConnectorSymbol(next)
+    && (Boolean(next.requirements.usb_connector) || sym.role === 'usb_connector');
 
   if (isUsbConnectorSwap) {
     const targetUsb = catPart.id === 'usb_a_4p' ? 'USB-A' : 'USB-C';
@@ -797,10 +872,15 @@ export function bindPart(project, { ref, part, footprint_id = null } = {}) {
 export function addSymbol(project, { ref, symbol_id, part = null, value = '', block_id = null, x, y } = {}) {
   const next = cloneProject(project);
   const catPart = part ? getPart(part) : null;
-  if (part && !catPart) throw new Error(`Catalog part "${part}" not found.`);
+  if (part && !catPart) throw new Error(`Catalog part "${part}" not found. ${CATALOG_HINT}`);
   const symId = symbol_id || catPart?.symbol_id;
+  if (!symId) throw new Error(`Give "part" (a catalog part, which also sets the footprint) or "symbol_id". Symbols: ${symbolList()}.`);
   const def = getSymbol(symId);
-  if (!def) throw new Error(`Unknown symbol_id "${symId}".`);
+  if (!def) {
+    throw new Error(
+      `Unknown symbol_id "${symId}". Symbols: ${symbolList()}. Nothing else can be placed: tell the user if the design needs a part that is missing.`
+    );
+  }
   if (catPart && catPart.symbol_id !== def.id) {
     throw new Error(`Catalog part "${catPart.mpn}" (${catPart.lcsc}) does not match symbol "${def.id}".`);
   }
@@ -821,6 +901,23 @@ export function addSymbol(project, { ref, symbol_id, part = null, value = '', bl
 
   const count = next.schematic.symbols.length;
   const finiteOr = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+  // The usual slot is a grid of small symbols. When something is already there, as beside a
+  // large module, take the first free place below instead of drawing symbols over each other.
+  const slot = { x: 10 + (count % 4) * 22, y: 40 + Math.floor(count / 4) * 10 };
+  const taken = ({ x: sx, y: sy }) => next.schematic.symbols.some((other) => {
+    const box = getSymbol(other.symbol_id);
+    return box && sx < other.x + box.width + 10 && other.x < sx + def.width + 10
+      && sy < other.y + box.height + 6 && other.y < sy + def.height + 6;
+  });
+  if (taken(slot)) {
+    scan: for (let sy = 40; sy <= 400; sy += 2) {
+      for (let sx = 10; sx <= 76; sx += 2) {
+        if (taken({ x: sx, y: sy })) continue;
+        Object.assign(slot, { x: sx, y: sy });
+        break scan;
+      }
+    }
+  }
   const sym = {
     ref: chosenRef,
     symbol_id: def.id,
@@ -828,8 +925,8 @@ export function addSymbol(project, { ref, symbol_id, part = null, value = '', bl
     footprint_id: catPart?.footprint_id || null,
     value: value || catPart?.mpn || def.name,
     block_id: block_id || null,
-    x: finiteOr(x, 10 + (count % 4) * 22),
-    y: finiteOr(y, 40 + Math.floor(count / 4) * 10),
+    x: finiteOr(x, slot.x),
+    y: finiteOr(y, slot.y),
     placement_mm: null,
   };
   next.schematic.symbols.push(sym);
@@ -904,6 +1001,146 @@ export function setNoConnect(project, { pin, no_connect = true } = {}) {
   return { project: next, pin: key, no_connect: !!no_connect };
 }
 
+const PLACE_KEYS = ['ref', 'at', 'rotation_deg', 'auto'];
+const GAP = 0.1; // Between courtyards, as the compiler asks of placed parts.
+const SLACK = 1e-6;
+// A bound to four decimals that lies on the allowed side of the exact one.
+const inward = (v, sign) => (sign > 0 ? Math.ceil(v * 1e4 - SLACK) : Math.floor(v * 1e4 + SLACK)) / 1e4;
+
+/** Where each part stands on the PCB: PCB millimetres with Y up, null while the compiler chooses. */
+export function placementReport(project) {
+  return project.schematic.symbols.map((sym) => {
+    const fp = getFootprint(sym.footprint_id);
+    const at = sym.placement_mm;
+    const rot = at ? Number(at.rot) || 0 : 0;
+    const [w, h] = fp ? rotatedBounds(...fp.courtyard_mm, rot) : [null, null];
+    return {
+      ref: sym.ref,
+      at: at ? [mm(at.x), mm(-at.y)] : null,
+      rotation_deg: mm(rot),
+      size_mm: fp ? [mm(w), mm(h)] : null,
+      auto: !at,
+      ...(fp?.placement_hint ? { hint: fp.placement_hint } : {}),
+    };
+  });
+}
+
+/**
+ * Sets where parts go on the PCB, or hands them back to automatic placement.
+ * Positions are PCB millimetres with Y up: the board spans x 0..width and y -height..0.
+ */
+export function placeComponents(project, args = {}) {
+  const many = Array.isArray(args.placements) && args.placements.length > 0;
+  if (many) {
+    const extra = PLACE_KEYS.filter((key) => args[key] !== undefined);
+    if (extra.length) throw new Error(`Give either "placements" or ${extra.join(', ')}, not both.`);
+  }
+  const items = many ? args.placements : [args];
+  const next = cloneProject(project);
+  const { width, height } = next.meta.board_mm;
+  const symbols = next.schematic.symbols;
+  if (!symbols.length) throw new Error('The schematic has no parts yet. Add them with add_symbol first.');
+  const span = `The board is ${width} × ${height} mm and spans x 0..${width} and y −${height}..0 (Y up)`;
+  const touched = new Set();
+  let all = false;
+
+  for (const item of items) {
+    const it = item && typeof item === 'object' && !Array.isArray(item) ? item : {};
+    if (many) {
+      const unknown = Object.keys(it).filter((key) => !PLACE_KEYS.includes(key));
+      if (unknown.length) throw new Error(`Unknown key "${unknown[0]}" in placements. Each entry takes ${PLACE_KEYS.join(', ')}.`);
+    }
+    const ref = typeof it.ref === 'string' ? it.ref.trim() : '';
+    if (!ref) {
+      if (it.auto !== true) {
+        throw new Error('Give "ref" and "at" for a part, or auto: true without ref to let BoardLab arrange every part.');
+      }
+      for (const sym of symbols) sym.placement_mm = null;
+      all = true;
+      continue;
+    }
+    const sym = symbols.find((s) => s.ref === ref);
+    if (!sym) throw new Error(`Component "${ref}" not found. The schematic has: ${symbols.map((s) => s.ref).join(', ')}.`);
+    touched.add(ref);
+    if (it.auto === true) {
+      sym.placement_mm = null;
+      continue;
+    }
+    const fp = getFootprint(sym.footprint_id);
+    if (!fp) throw new Error(`${ref} has no footprint yet. Bind a catalog part to it with bind_part first.`);
+    const xy = it.at;
+    if (!Array.isArray(xy) || xy.length !== 2 || !xy.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+      throw new Error(`Give "at" for ${ref} as [x, y] in PCB millimetres. ${span}.`);
+    }
+    const given = it.rotation_deg;
+    if (given !== undefined && (typeof given !== 'number' || !Number.isFinite(given))) {
+      throw new Error(`rotation_deg for ${ref} must be a number of degrees, counterclockwise seen from the top.`);
+    }
+    const rot = mm((((given ?? sym.placement_mm?.rot ?? 0) % 360) + 360) % 360);
+    const [bw, bh] = rotatedBounds(...fp.courtyard_mm, rot);
+    const [x0, x1] = [bw / 2 + EDGE_MARGIN_MM, width - bw / 2 - EDGE_MARGIN_MM];
+    const [y0, y1] = [bh / 2 + EDGE_MARGIN_MM, height - bh / 2 - EDGE_MARGIN_MM];
+    const what = `${ref} (${mm(bw)} × ${mm(bh)} mm at ${rot}°)`;
+    if (x1 < x0 || y1 < y0) {
+      throw new Error(`${what} does not fit on the ${width} × ${height} mm board at this angle. Turn it, or set a larger outline with set_requirement({ key: "enclosure_size", value: "W × H mm" }).`);
+    }
+    const [x, y] = [xy[0], -xy[1]];
+    if (x < x0 - SLACK || x > x1 + SLACK || y < y0 - SLACK || y > y1 + SLACK) {
+      // Rounded inwards, so that the ends of the range it names are themselves accepted.
+      throw new Error(
+        `${what} does not fit at [${xy[0]}, ${xy[1]}]: with ${EDGE_MARGIN_MM} mm to the edge its centre must be within x ${inward(x0, 1)}..${inward(x1, -1)} and y ${inward(-y1, 1)}..${inward(-y0, -1)}. ${span}.`
+      );
+    }
+    sym.placement_mm = { x: mm(x), y: mm(y), rot };
+  }
+
+  // The compiler refuses courtyards that overlap, so say it here, where it can still be changed.
+  const placed = symbols.filter((s) => s.placement_mm && getFootprint(s.footprint_id));
+  const boxes = placed.map((s) => {
+    const [w, h] = rotatedBounds(...getFootprint(s.footprint_id).courtyard_mm, s.placement_mm.rot);
+    return { ref: s.ref, x: s.placement_mm.x, y: s.placement_mm.y, w, h };
+  });
+  const describe = (b) => `${b.ref} (${mm(b.w)} × ${mm(b.h)} mm at [${mm(b.x)}, ${mm(-b.y)}])`;
+  // A distance that is enough also after rounding: just past the limit, in hundredths.
+  const clear = (v) => Math.ceil((v + GAP) * 100 - 1e-9 + 1) / 100;
+  for (const a of boxes) {
+    if (!touched.has(a.ref)) continue;
+    const b = boxes.find((other) => other !== a && boxesOverlap(a, other, GAP));
+    if (b) {
+      throw new Error(
+        `${describe(a)} would overlap ${describe(b)}. Move it at least ${clear((a.w + b.w) / 2)} mm away in x or ${clear((a.h + b.h) / 2)} mm in y, or move both in one call with "placements".`
+      );
+    }
+  }
+  // The compiler places nothing in an antenna keepout by itself, and the router leaves
+  // the nets of a part that stands in one open. Keep placed parts out as well.
+  const zones = placed.map((s) => {
+    const { x, y, rot } = s.placement_mm;
+    return keepoutBox(s.ref, getFootprint(s.footprint_id), x, y, rot, width, height);
+  }).filter(Boolean);
+  for (const zone of zones) {
+    const part = boxes.find((b) => b.ref !== zone.ref && (touched.has(b.ref) || touched.has(zone.ref)) && boxesOverlap(b, zone, GAP));
+    if (part) {
+      const [left, right] = [mm(zone.x - zone.w / 2), mm(zone.x + zone.w / 2)];
+      const [low, high] = [mm(-(zone.y + zone.h / 2)), mm(-(zone.y - zone.h / 2))];
+      throw new Error(
+        `${describe(part)} would stand in the ${zone.label.toLowerCase()} of ${zone.ref}, which covers x ${left}..${right} and y ${low}..${high}. ` +
+        'Nothing can be routed there, so its nets would stay open. Move one of the two, or turn the antenna towards a board edge.'
+      );
+    }
+  }
+
+  next.stale = { erc: false, pcb: true, drc: true, fab: true };
+  const placements = placementReport(next);
+  return {
+    project: next,
+    all,
+    refs: [...touched],
+    placements,
+    board: { width_mm: width, height_mm: height, x: [0, width], y: [-height, 0] },
+  };
+}
+
 /**
  * Summarizes project status: requirement breakdown (confirmed/assumed/open), blocks, parts, ERC, and staleness.
  */
@@ -953,6 +1190,9 @@ export function summarizeProjectStatus(project) {
           jlc_type: part?.jlc_type || null,
           footprint_id: s.footprint_id,
           block_id: s.block_id,
+          // PCB millimetres with Y up. null: BoardLab places it at compile_to_pcb.
+          at: s.placement_mm ? [mm(s.placement_mm.x), mm(-s.placement_mm.y)] : null,
+          rotation_deg: s.placement_mm ? mm(Number(s.placement_mm.rot) || 0) : 0,
         };
       }),
     },

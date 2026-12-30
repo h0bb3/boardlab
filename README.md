@@ -22,6 +22,13 @@ and RS-274X Gerber + Excellon drill export.
   LCSC/JLCPCB snapshot with stock, Basic/Extended feeder tiers, unit price
   breaks, and BOM + bare 2-layer PCB cost estimates. **Read-only: BoardLab
   never places orders.**
+- **A board from scratch over MCP:** `load_project({ preset: "blank" })` starts
+  an empty board of the size you give. An agent adds catalog parts (an
+  ESP32-C3 module, push buttons, pin headers, a regulator and passives beside
+  the Zigbee demo's parts), wires them, sets where each part goes with
+  `place_component` (PCB millimetres, Y up), compiles, routes and exports
+  Gerber and drill files, a BOM and pick & place data. Only catalog parts can
+  be placed.
 - **Schematic editor & deterministic ERC (`src/eda/erc.js`):**
   Interactive 2D schematic canvas with orthogonal wires, local power flags,
   no-connect markers, and ERC detecting output conflicts (TX↔TX), undriven
@@ -197,7 +204,8 @@ and RS-274X Gerber + Excellon drill export.
   paste layers. A pad can override its footprint or board clearance and
   percentage separately. Check the manifest for missing artwork or closed
   openings. MCP clients get the same files with `export_files` (`kind: "fab"`)
-  and the list and notes with `kind: "manifest"`.
+  and the list and notes with `kind: "manifest"`. A package over the 64 KiB
+  reply limit is fetched a few files at a time with `files: [...]`.
   Pads and vias that remove unused layers have copper only where something
   connects, as in KiCad.
   Text and drawings on copper layers are included, with KiCad's own stroke font
@@ -281,9 +289,9 @@ and RS-274X Gerber + Excellon drill export.
   - Standalone local server (`bridge/server.js`): adds headless native MCP
     (`POST /BoardLab/mcp`), read-only `GET /BoardLab/api/parts`, and
     UI-consented multi-threaded routing (`POST /BoardLab/api/route`).
-  - 40 canonical MCP tools: `project_status`, `load_project`,
+  - 41 canonical MCP tools: `project_status`, `load_project`,
     `set_requirement`, `add_block`, `search_parts`, `bind_part`, `add_symbol`,
-    `connect_pins`, `set_no_connect`, `check_schematic`, `compile_to_pcb`,
+    `connect_pins`, `set_no_connect`, `place_component`, `check_schematic`, `compile_to_pcb`,
     `estimate_cost`, `get_board_state`, `inspect_pinout`, `get_selection`, `load_board`,
     `route_board`, `reroute_selection`, `get_copper`, `calculate_trace_current`, `trace_impedance`, `length_match`, `add_track`, `add_via`,
     `move_copper`, `remove_copper`, `inspect_diff`, `apply_proposal`, `discard_proposal`,

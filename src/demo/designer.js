@@ -60,7 +60,7 @@ export function createDesigner({ store, commands }) {
       }
       if (cur.inspect.stats.open_connections > 0) {
         return {
-          label: '5. Autoroute Zigbee PCB locally in WASM',
+          label: proj.requirements?.usb_connector ? '5. Autoroute Zigbee PCB locally in WASM' : '5. Autoroute PCB locally in WASM',
           action: () => stepRoute(store.state.enginePref),
         };
       }
@@ -69,6 +69,10 @@ export function createDesigner({ store, commands }) {
           label: '7. Export RS-274X Gerbers & drill file',
           action: () => stepFab(),
         };
+      }
+      // Only the demo has a connector to swap. A board made from scratch is done here.
+      if (!proj.requirements?.usb_connector) {
+        return { label: '7. Export RS-274X Gerbers & drill file', action: () => stepFab() };
       }
       const altUsb = proj.requirements?.usb_connector?.value === 'USB-C' ? 'USB-A' : 'USB-C';
       return {

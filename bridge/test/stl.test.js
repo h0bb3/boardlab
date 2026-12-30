@@ -7,6 +7,7 @@ import { asciiStl, binaryStl, buildSolids, exportStl, measureStl } from '../../s
 import { ringArea, triangulate } from '../../src/doc/triangulate.js';
 import { createZigbeeProject } from '../../src/eda/project.js';
 import { compileProjectToKicad } from '../../src/eda/pcb-compiler.js';
+import { esp32Project } from './fixtures/esp32-c3-board.js';
 
 const near = (a, b, tolerance = 1e-3) => assert.ok(Math.abs(a - b) <= tolerance, `${a} ≈ ${b}`);
 
@@ -204,6 +205,21 @@ test('Binary and ASCII describe the same closed Zigbee assembly in millimetres',
     assert.equal(numbers.length, 4 * facets.length);
     numbers.forEach((p, i) => p.forEach((v, k) => near(v, facets[i >> 2][i % 4][k], 1e-4)));
   }
+});
+
+test('The module, push buttons and 1 × 6 header of a board made from scratch are closed solids', async () => {
+  const project = esp32Project();
+  const { filename, kicadPcbText } = compileProjectToKicad(project);
+  const boardBytes = Buffer.from(kicadPcbText);
+  const { inspect } = await inspectNative({ filename, boardBytes });
+  const full = buildSolids({ filename, boardBytes, inspect }, project.schematic.symbols);
+  assert.equal(full.components, 15);
+  // Each lead, body, can and antenna strip is a solid of its own, which solids() checks one by one.
+  assert.ok(solids(full.triangles).length > 60);
+  assert.deepEqual(full.board_mm, [30, 40, 1.6]);
+  // The header pins are the tallest part, as on the Zigbee board, and the module's can is 3.1 mm.
+  near(full.size_mm[2], 9.75);
+  checkNormals(readBinary(binaryStl(full.triangles)));
 });
 
 test('Every demo gives closed solids with parts on both sides, routed or not', async () => {

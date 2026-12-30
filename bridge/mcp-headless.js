@@ -5,7 +5,7 @@
 
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { DEMO_BOARDS, INSTRUCTIONS, TOOLS } from '../src/api/schema.js';
+import { BLANK_NEXT, DEMO_BOARDS, EXPORT_KINDS, EXPORT_KINDS_ERROR, FAB_TOO_LARGE, INSTRUCTIONS, TOOLS, fabFiles } from '../src/api/schema.js';
 import {
   computeBoardDiff,
   displayPcbText,
@@ -31,6 +31,9 @@ import { exportStl } from '../src/doc/stl.js';
 import { exportFabDrawing, fabDrawingForBoard } from '../src/view/fab-drawing.js';
 import { appendRevision, requirementLabel, routingLabel } from '../src/doc/revisions.js';
 import { explainErcIssue, explainErcSummary, runErc } from '../src/eda/erc.js';
+import { bomCsv } from '../src/eda/bom.js';
+import { cplCsv } from '../src/doc/cpl.js';
+import { fileSlug } from '../src/doc/project-file.js';
 import { estimateProjectCost, searchParts } from '../src/eda/library.js';
 import { compileProjectToKicad } from '../src/eda/pcb-compiler.js';
 import {
@@ -38,11 +41,14 @@ import {
   addSymbol,
   bindPart,
   connectPins,
+  createBlankProject,
   createZigbeeProject,
+  placeComponents,
   requireCurrentPcb,
   setNoConnect,
   setRequirement,
   summarizeProjectStatus,
+  symbolPins,
 } from '../src/eda/project.js';
 import {
   exportFabNative,
@@ -120,7 +126,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
 
   function requireProject() {
     const proj = currentProject();
-    if (!proj) throw new Error('No schematic project is open. Call load_project({ preset: "zigbee_dongle" }) first.');
+    if (!proj) throw new Error('No schematic project is open. Call load_project({ preset: "blank" }) for a new design, or load_project({ preset: "zigbee_dongle" }) for the demo.');
     return proj;
   }
 
@@ -224,22 +230,26 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
       if (name === 'load_project') {
         const saved = a.content === undefined ? null : openProjectFile(a.content);
         const preset = a.preset || 'zigbee_dongle';
-        if (!saved && preset !== 'zigbee_dongle') return errText(`Unknown project preset "${preset}".`);
-        const proj = saved ?? createZigbeeProject({
+        const blank = !saved && preset === 'blank';
+        if (!saved && !blank && preset !== 'zigbee_dongle') {
+          return errText(`Unknown project preset "${preset}". Supported: "blank" (an empty board for a new design) and "zigbee_dongle" (the demo).`);
+        }
+        const proj = saved ?? (blank ? createBlankProject(a) : createZigbeeProject({
           usbConnector: a.usb_connector || 'USB-C',
           injectUartConflict: a.inject_uart_conflict === true,
-        });
+        }));
         history = [
           {
             revision: 1,
-            label: saved ? openedLabel(proj) : `Started ${proj.meta.name} (${proj.requirements.usb_connector.value})`,
+            label: saved ? openedLabel(proj) : blank ? `Started ${proj.meta.name}`
+              : `Started ${proj.meta.name} (${proj.requirements.usb_connector.value})`,
             project: proj,
             board: null,
           },
         ];
         cursor = 0;
         proposal = null;
-        viewMode = saved ? 'schematic' : 'blocks';
+        viewMode = saved || blank ? 'schematic' : 'blocks';
         view.highlight_net = '';
         view.highlight_component = '';
         view.focus_issue = '';
@@ -248,6 +258,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           revision: 1,
           view_mode: viewMode,
           status: summarizeProjectStatus(proj),
+          ...(blank ? { next: BLANK_NEXT } : {}),
         });
       }
       if (name === 'set_requirement') {
@@ -287,11 +298,27 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         return okJson({
           revision: rev.revision,
           symbol,
+          pins: symbolPins(symbol.ref, symbol.symbol_id),
           erc: {
             passed: next.erc.passed,
             error_count: next.erc.error_count,
             warning_count: next.erc.warning_count,
           },
+        });
+      }
+      if (name === 'place_component') {
+        requireKnownArgs(name, a);
+        const placed = placeComponents(requireProject(), a);
+        const rev = commitRev({
+          label: placed.all ? 'Automatic placement' : `Placed ${placed.refs.join(', ')}`,
+          project: placed.project,
+        });
+        return okJson({
+          revision: rev.revision,
+          board: placed.board,
+          placements: placed.placements,
+          pcb_stale: true,
+          next: 'Call compile_to_pcb to build the PCB with these positions. Routing is discarded by a new compile, so place before you route.',
         });
       }
       if (name === 'connect_pins') {
@@ -377,6 +404,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           pro_filename: compiled.proFilename,
           ms: Math.round(ms),
           compile_summary: compiled.summary,
+          placements: compiled.placements,
           board: summaryOf(current()),
           summary: explainBoardSummary(inspect),
           drc_summary: explainDrcSummary(drc),
@@ -878,9 +906,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         };
       }
       if (name === 'export_files') {
-        if (!['project', 'board', 'fab', 'manifest', 'drills', 'fab_drawing', 'stl'].includes(a.kind)) {
-          return errText('export_files kind must be "project", "board", "fab", "manifest", "drills", "fab_drawing", or "stl".');
-        }
+        if (!EXPORT_KINDS.includes(a.kind)) return errText(EXPORT_KINDS_ERROR);
         const target = a.target ?? 'current';
         if (target !== 'current' && target !== 'proposal') {
           return errText('export_files target must be "current" or "proposal".');
@@ -910,9 +936,42 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           }
           return okJson({ ...saved, text });
         }
+        if (a.kind === 'bom') {
+          const project = requireProject();
+          const estimate = estimateProjectCost(project, a.quantity ?? 5);
+          const filename = `${fileSlug(project.meta.id)}-bom-${estimate.quantity}x.csv`;
+          const text = bomCsv(estimate);
+          const bytes = Buffer.from(text, 'utf8');
+          const saved = {
+            kind: 'bom', revision: currentRev().revision, filename, bytes: bytes.length,
+            sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+            quantity: estimate.quantity, lines: estimate.bom_lines.length, unbound_refs: estimate.unbound_refs,
+          };
+          if (!a.download) return okJson({ ...saved, text });
+          const { fileId } = downloads.put(filename, bytes, 'text/csv; charset=utf-8');
+          return okJson({ ...saved, downloaded: true, fileId, header: 'X-BoardLab-File' });
+        }
         const entry = activeState(target);
         const kind = a.kind;
         const { open_connections } = entry.inspect.stats;
+        if (kind === 'cpl') {
+          // Assembly data follows the approved board, as the Export tab's button does.
+          if (target !== 'current') return errText('Pick & place is exported for the approved PCB only. Apply the proposal first.');
+          requireCurrentPcb(currentProject());
+          const design = entry.filename.split(/[/\\]/).pop().replace(/\.(kicad_pcb|dsn)$/i, '');
+          const filename = `${fileSlug(design)}-cpl.csv`;
+          const text = cplCsv(entry, currentProject()?.schematic.symbols);
+          const bytes = Buffer.from(text, 'utf8');
+          const saved = { kind: 'cpl', target, filename, bytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+          if (a.download) {
+            const { fileId } = downloads.put(filename, bytes, 'text/csv; charset=utf-8');
+            return okJson({ ...saved, downloaded: true, fileId, header: 'X-BoardLab-File' });
+          }
+          if (bytes.length > INLINE_LIMIT_BYTES) {
+            return errText(`The inline export limit is 64 KiB (${filename} is ${bytes.length} bytes). Call export_files with download: true.`);
+          }
+          return okJson({ ...saved, text });
+        }
         if (kind === 'board') {
           const outName = safeDownloadFilename(entry.routedOutputName || entry.filename);
           const bytes = entry.routedOutputBytes || entry.boardBytes;
@@ -1027,8 +1086,9 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         if (kind === 'manifest') {
           return okJson({ kind: 'manifest', open_connections, manifest: fab.manifest, ms: Math.round(fab.ms) });
         }
+        const files = fabFiles(fab, a.files);
         const bundleJson = Buffer.from(
-          JSON.stringify({ manifest: fab.manifest, files: fab.files }),
+          JSON.stringify({ manifest: fab.manifest, files }),
           'utf8'
         );
         const sha256 = crypto.createHash('sha256').update(bundleJson).digest('hex');
@@ -1050,9 +1110,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           });
         }
         if (bundleJson.length > INLINE_LIMIT_BYTES) {
-          return errText(
-            `The inline export limit is 64 KiB (fab package is ${bundleJson.length} bytes across ${fab.files.length} files). Call export_files with download: true or kind: "manifest".`
-          );
+          return errText(`The inline export limit is 64 KiB (${FAB_TOO_LARGE(bundleJson.length, files, fab.files)}`);
         }
         return okJson({
           kind: 'fab',
@@ -1061,7 +1119,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           bytes: bundleJson.length,
           sha256,
           manifest: fab.manifest,
-          files: fab.files,
+          files,
         });
       }
       if (name === 'undo') {

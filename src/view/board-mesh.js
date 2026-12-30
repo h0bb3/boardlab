@@ -145,7 +145,23 @@ function drawPart(part, face, shadows) {
       box(4.45, -3.6 + i * 1.2, 0.8, 2.95, 0.3, 0.05, gold);
       if (i < 6) box(i % 2 ? 3.125 : 5.775, -3 + i * 1.2, 0.8, 0.28, 1, 0.05, gold);
     }
-  } else if (kind === 'swd_header' || kind === 'terminal') {
+  } else if (kind === 'esp32_c3_module') {
+    // 18 x 20 mm carrier, shield can and a meandering antenna on the free end (+Y).
+    shadow(0, 0, 18, 20);
+    box(0, 0, 0.08, 18, 20, 0.72, [0x20262c, 0.14], 0.14);
+    for (const [u, v] of pins) if (Math.abs(u) > 5) box(u, v, 0, 1, 0.7, 0.83, gold, 0.06);
+    box(0, -3.3, 0.8, 15.8, 12.6, 2.3, tin, 0.24);
+    for (let i = 0; i < 6; i++) {
+      box(-6 + i * 2.4, 6.9, 0.8, 0.4, 4.4, 0.05, gold);
+      if (i < 5) box(-4.8 + i * 2.4, i % 2 ? 4.95 : 8.85, 0.8, 2.1, 0.4, 0.05, gold);
+    }
+  } else if (kind === 'push_button') {
+    shadow(0, 0, 5.1, 5.1);
+    for (const [u, v] of leads) box(u, v, 0, 1, 0.6, 0.4, tin);
+    box(0, 0, 0, 5.1, 5.1, 1.2, plastic, 0.2);
+    box(0, 0, 1.2, 4.6, 4.6, 0.3, tin, 0.1);
+    prism(0, 0, 1.5, circle(1.5), 0.6, dark);
+  } else if (kind === 'swd_header' || kind === 'pin_header_1x06' || kind === 'terminal') {
     for (const [u, v] of leads) {
       if (kind === 'terminal') {
         const w = Math.min(4.95, pitch * 0.99);
