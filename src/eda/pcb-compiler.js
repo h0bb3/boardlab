@@ -4,7 +4,7 @@
 // autoroute, DRC-check, and export to RS-274X Gerbers + Excellon drill files.
 
 import { runErc } from './erc.js';
-import { getFootprint, getSymbol } from './library.js';
+import { footprintWarning, getFootprint, getSymbol } from './library.js';
 
 function num(v) {
   return Number((Number(v) || 0).toFixed(4));
@@ -206,7 +206,11 @@ export function compileProjectToKicad(project, { allowErcErrors = false } = {}) 
     if (!found) {
       throw new Error(
         `No collision-free board space remaining on ${width}×${height} mm outline to auto-place ${sym.ref} (${cw}×${ch} mm). ` +
-        `Make room by moving parts with place_component, ${REARRANGE}, ` +
+        (explicitSyms.length
+          ? `Make room by moving parts with place_component, ${REARRANGE}, `
+          // Nothing was placed by hand, so arranging again would end the same way.
+          : 'Automatic placement spreads parts out and cannot pack a board this full. Place the parts yourself with place_component ' +
+            '(search_parts gives each courtyard_mm and lands_mm; turn long parts along an edge), ') +
         `or enlarge the outline with set_requirement({ key: "enclosure_size", value: "W × H mm" }).`
       );
     }
@@ -393,6 +397,8 @@ export function compileProjectToKicad(project, { allowErcErrors = false } = {}) 
       auto,
       ...(fp.placement_hint ? { hint: fp.placement_hint } : {}),
     })),
+    // Stand-in footprints, said before anyone routes and exports: null when all are real.
+    footprintWarning: footprintWarning(placements.map(({ sym }) => sym)),
     summary: {
       board_mm: { width, height, layers: 2 },
       footprints: placements.length,

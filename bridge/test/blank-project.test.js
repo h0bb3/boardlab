@@ -67,6 +67,22 @@ test('Every catalog part has a symbol, a footprint with a land for each pin, and
   for (const query of ['ESP32-C3', 'button', '1x6', '10k']) assert.equal(searchParts({ query }).total_matches > 0, true, query);
 });
 
+test('The catalog says which footprints are stand-ins, and where the lands of each part are', () => {
+  const parts = new Map(searchParts({}).parts.map(part => [part.id, part]));
+  // The demo's connector, regulators, bridge ICs and Zigbee modules are drawn with a few lands each.
+  assert.deepEqual([...parts.values()].filter(part => part.footprint_note).map(part => part.id).sort(),
+    ['ams1117_3v3', 'ap2112k_3v3', 'ch340c', 'cp2102n', 'usb_a_4p', 'usb_c_6p', 'zigbee_e18', 'zigbee_efr32']);
+  assert.match(parts.get('ap2112k_3v3').footprint_note, /^Simplified footprint, not for ordering\. Four corner lands stand in for the package\. A real SOT-23-5 has three leads/);
+  // Lands are given as place_component counts: Y up, from the origin, at 0°.
+  const module = parts.get('esp32_c3_wroom_02');
+  assert.match(module.lands_mm, /^1 \[-8\.75, 2\.9\], 2 \[-8\.75, 1\.4\], .* 18 \[8\.75, 2\.9\], 19 \[0\.96, -3\.3\]$/);
+  assert.deepEqual(module.keepout_mm, { x: [-14, 14], y: [3.8, 15] });
+  assert.match(module.placement_hint, /antenna is the top 6 mm \(\+Y\)/);
+  assert.equal(parts.get('tact_switch_5x5').lands_mm, '1 [-3, 1.85], - [3, 1.85], - [-3, -1.85], 2 [3, -1.85]');
+  assert.equal(parts.get('usb_c_6p').placement_hint, 'At 0° the opening faces left (-X). Put it on a board edge with the opening pointing out.');
+  for (const id of ['res_10k', 'pin_hdr_1x06', 'esp32_c3_wroom_02', 'tact_switch_5x5']) assert.equal(parts.get(id).footprint_note, undefined);
+});
+
 test('A search without a match says what the catalog holds', () => {
   const miss = searchParts({ query: 'stm32' });
   assert.equal(miss.total_matches, 0);
@@ -279,11 +295,19 @@ test('A turned footprint turns its lands too', () => {
   }]);
 });
 
+const esp32Unplaced = () => placeComponents(esp32Project(), { auto: true }).project;
+
 test('Compile errors name the tool that moves a part', () => {
   let project = createBlankProject({ width_mm: 30, height_mm: 18 });
   project = addSymbol(project, { part: 'C2934560' }).project;
   assert.throws(() => compileProjectToKicad(project, { allowErcErrors: true }),
     /No collision-free board space remaining on 30×18 mm outline to auto-place U1 .*place_component.*set_requirement\(\{ key: "enclosure_size"/);
+  // With nothing placed by hand, arranging again would end the same way: the message does not offer it.
+  assert.throws(() => compileProjectToKicad(esp32Unplaced(), { allowErcErrors: true }),
+    /to auto-place \w+ .*Automatic placement spreads parts out and cannot pack a board this full\. Place the parts yourself with place_component \(search_parts gives each courtyard_mm and lands_mm/);
+  // With one part placed, it does.
+  const one = placeComponents(esp32Unplaced(), { ref: 'U1', at: [15, -11.1] }).project;
+  assert.throws(() => compileProjectToKicad(one, { allowErcErrors: true }), /Make room by moving parts with place_component, or call place_component\(\{ auto: true \}\)/);
   // A saved file can hold positions that placeComponents would refuse.
   let crowded = createBlankProject({ width_mm: 30, height_mm: 40 });
   for (const part of ['res_1k', 'res_10k']) crowded = addSymbol(crowded, { part }).project;
@@ -301,6 +325,9 @@ async function design(run) {
   for (const [ref, part] of PARTS) {
     const added = await call('add_symbol', { ref, part });
     assert.equal(added.pins[0].pin, `${ref}.1`);
+    // What placing it takes is in the reply, and whether its footprint is the real one.
+    assert.ok(added.courtyard_mm.length === 2 && added.lands_mm.startsWith('1 ['), ref);
+    assert.equal(Boolean(added.footprint_note), ['J1', 'U2'].includes(ref), ref);
   }
   await call('connect_pins', { wires: WIRES });
   for (const pin of UNUSED) await call('set_no_connect', { pin });
@@ -346,6 +373,15 @@ for (const [queue, make] of [['headless', headless], ['browser', browser]]) {
     const kinds = manifest.manifest.files.map(f => f.name.replace('esp32-c3-dev-board-', ''));
     assert.deepEqual(kinds, ['F_Cu.gtl', 'B_Cu.gbl', 'F_Mask.gts', 'B_Mask.gbs', 'F_SilkS.gto', 'F_Paste.gtp', 'Edge_Cuts.gm1', 'PTH.drl']);
 
+    // The connector and the regulator are stand-ins, which no check can see: the replies say it.
+    const stand = /^Do not order boards from this design as it is: J1, U2 have simplified footprints that do not fit the real parts\. ERC, DRC and DFM compare the board with its own footprints and do not see this\. Tell the user\.$/;
+    assert.match(compiled.footprint_warning.warning, stand);
+    assert.deepEqual(compiled.footprint_warning.parts.map(part => [part.refs, part.footprint]),
+      [[['J1'], 'BoardLab:USB_C_Receptacle_6P_SMD'], [['U2'], 'BoardLab:SOT-23-5_LDO_4P']]);
+    assert.match(manifest.footprint_warning.warning, stand);
+    // The manifest itself is the router's and is not touched.
+    assert.equal(JSON.stringify(manifest.manifest).includes('simplified'), false);
+
     // This board's package is over the inline limit, and the answer says how to get it anyway.
     const whole = await run('export_files', { kind: 'fab' });
     assert.match(whole.error, /^The inline export limit is 64 KiB \(the fab package is \d+ bytes across 9 files\)\. Ask for a few files at a time with files: \[\.\.\.\], which returns the same text\. The files are esp32-c3-dev-board-F_Cu\.gtl \(\d+ bytes\), /);
@@ -353,6 +389,7 @@ for (const [queue, make] of [['headless', headless], ['browser', browser]]) {
     const texts = new Map();
     for (const group of [names.slice(0, 2), names.slice(2, 3), names.slice(3, 4), names.slice(4)]) {
       const part = await call('export_files', { kind: 'fab', files: group });
+      assert.match(part.footprint_warning.warning, stand);
       assert.deepEqual(part.files.map(f => f.name), group);
       for (const file of part.files) texts.set(file.name, file.text);
     }
@@ -364,6 +401,7 @@ for (const [queue, make] of [['headless', headless], ['browser', browser]]) {
     assert.match((await run('export_files', { kind: 'fab', files: [] })).error, /files must be a list of file names from the manifest/);
 
     const bom = await call('export_files', { kind: 'bom', quantity: 4 });
+    assert.match(bom.footprint_warning.warning, stand);
     assert.equal(bom.filename, 'esp32-c3-dev-board-bom-4x.csv');
     assert.deepEqual([bom.quantity, bom.lines, bom.unbound_refs], [4, 11, []]);
     const rows = bom.text.trim().split('\r\n');

@@ -28,7 +28,10 @@ and RS-274X Gerber + Excellon drill export.
   the Zigbee demo's parts), wires them, sets where each part goes with
   `place_component` (PCB millimetres, Y up), compiles, routes and exports
   Gerber and drill files, a BOM and pick & place data. Only catalog parts can
-  be placed.
+  be placed. Several of the demo's parts (the USB connectors, regulators,
+  bridge ICs and Zigbee modules) have simplified stand-in footprints: the
+  replies say so (`footprint_note`, `footprint_warning`), and such a board is
+  not for ordering.
 - **Schematic editor & deterministic ERC (`src/eda/erc.js`):**
   Interactive 2D schematic canvas with orthogonal wires, local power flags,
   no-connect markers, and ERC detecting output conflicts (TX↔TX), undriven

@@ -34,7 +34,7 @@ import { explainErcIssue, explainErcSummary, runErc } from '../src/eda/erc.js';
 import { bomCsv } from '../src/eda/bom.js';
 import { cplCsv } from '../src/doc/cpl.js';
 import { fileSlug } from '../src/doc/project-file.js';
-import { estimateProjectCost, searchParts } from '../src/eda/library.js';
+import { estimateProjectCost, footprintFacts, footprintWarning, getFootprint, searchParts } from '../src/eda/library.js';
 import { compileProjectToKicad } from '../src/eda/pcb-compiler.js';
 import {
   addBlock,
@@ -122,6 +122,12 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
     const cur = current();
     if (!cur) throw new Error('No board is loaded. Call compile_to_pcb or load_board first.');
     return cur;
+  };
+
+  // Stand-in footprints of the open project, for replies that hand over files to order from.
+  const orderWarning = (project) => {
+    const warning = footprintWarning(project?.schematic?.symbols);
+    return warning ? { footprint_warning: warning } : {};
   };
 
   function requireProject() {
@@ -299,6 +305,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           revision: rev.revision,
           symbol,
           pins: symbolPins(symbol.ref, symbol.symbol_id),
+          ...footprintFacts(getFootprint(symbol.footprint_id)),
           erc: {
             passed: next.erc.passed,
             error_count: next.erc.error_count,
@@ -405,6 +412,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           ms: Math.round(ms),
           compile_summary: compiled.summary,
           placements: compiled.placements,
+          ...(compiled.footprintWarning && { footprint_warning: compiled.footprintWarning }),
           board: summaryOf(current()),
           summary: explainBoardSummary(inspect),
           drc_summary: explainDrcSummary(drc),
@@ -946,6 +954,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
             kind: 'bom', revision: currentRev().revision, filename, bytes: bytes.length,
             sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
             quantity: estimate.quantity, lines: estimate.bom_lines.length, unbound_refs: estimate.unbound_refs,
+            ...orderWarning(project),
           };
           if (!a.download) return okJson({ ...saved, text });
           const { fileId } = downloads.put(filename, bytes, 'text/csv; charset=utf-8');
@@ -1084,7 +1093,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
           routerBin,
         });
         if (kind === 'manifest') {
-          return okJson({ kind: 'manifest', open_connections, manifest: fab.manifest, ms: Math.round(fab.ms) });
+          return okJson({ kind: 'manifest', open_connections, ...orderWarning(currentProject()), manifest: fab.manifest, ms: Math.round(fab.ms) });
         }
         const files = fabFiles(fab, a.files);
         const bundleJson = Buffer.from(
@@ -1115,6 +1124,7 @@ export function createHeadlessSession({ routerBin = null, fileStore = null } = {
         return okJson({
           kind: 'fab',
           open_connections,
+          ...orderWarning(currentProject()),
           filename: bundleName,
           bytes: bundleJson.length,
           sha256,

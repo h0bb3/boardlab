@@ -31,7 +31,7 @@ import { explainErcIssue, explainErcSummary, runErc } from '../eda/erc.js';
 import { bomCsv } from '../eda/bom.js';
 import { cplCsv } from '../doc/cpl.js';
 import { fileSlug } from '../doc/project-file.js';
-import { estimateProjectCost, searchParts } from '../eda/library.js';
+import { estimateProjectCost, footprintFacts, footprintWarning, getFootprint, searchParts } from '../eda/library.js';
 import { compileProjectToKicad } from '../eda/pcb-compiler.js';
 import {
   addBlock,
@@ -103,6 +103,12 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
     store.setView(patch);
     syncCanvases();
   }
+
+  // Stand-in footprints of the open project, for replies that hand over files to order from.
+  const orderWarning = (project) => {
+    const warning = footprintWarning(project?.schematic?.symbols);
+    return warning ? { footprint_warning: warning } : {};
+  };
 
   function requireProject() {
     const proj = store.currentProject();
@@ -336,6 +342,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         revision: rev.revision,
         symbol,
         pins: symbolPins(symbol.ref, symbol.symbol_id),
+          ...footprintFacts(getFootprint(symbol.footprint_id)),
         erc: {
           passed: next.erc.passed,
           error_count: next.erc.error_count,
@@ -468,6 +475,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
           ms: Math.round(res.ms),
           compile_summary: compiled.summary,
           placements: compiled.placements,
+          ...(compiled.footprintWarning && { footprint_warning: compiled.footprintWarning }),
           board: summaryOf(store.current()),
           summary: explainBoardSummary(res.inspect),
           drc_summary: explainDrcSummary(res.drc),
@@ -1023,6 +1031,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         const saved = {
           kind: 'bom', revision: store.currentRev().revision, filename, bytes: bytes.length, sha256: await sha256Hex(bytes),
           quantity: estimate.quantity, lines: estimate.bom_lines.length, unbound_refs: estimate.unbound_refs,
+            ...orderWarning(project),
         };
         if (a.download !== true) return { ...saved, text };
         triggerDownload(filename, bytes, 'text/csv; charset=utf-8');
@@ -1135,7 +1144,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
         // The Export tab offers individual downloads for the approved PCB.
         if (target === 'current') store.setFabCache(fab);
         if (a.kind === 'manifest') {
-          return { kind: 'manifest', open_connections, manifest: fab.manifest, ms: Math.round(fab.ms) };
+          return { kind: 'manifest', open_connections, ...orderWarning(store.currentProject()), manifest: fab.manifest, ms: Math.round(fab.ms) };
         }
         const files = fabFiles(fab, a.files);
         const bundleText = JSON.stringify({ manifest: fab.manifest, files });
@@ -1151,7 +1160,7 @@ export function createCommands({ store, routerClient, board2d, schematic2d = nul
             `The inline export limit is 64 KiB (${FAB_TOO_LARGE(bytes.length, files, fab.files)}`
           );
         }
-        return { kind: 'fab', open_connections, filename: outName, bytes: bytes.length, sha256, manifest: fab.manifest, files };
+        return { kind: 'fab', open_connections, ...orderWarning(store.currentProject()), filename: outName, bytes: bytes.length, sha256, manifest: fab.manifest, files };
       } finally {
         store.setBusy(false);
       }

@@ -218,6 +218,7 @@ export const FOOTPRINTS = Object.freeze({
   'BoardLab:USB_C_Receptacle_6P_SMD': {
     id: 'BoardLab:USB_C_Receptacle_6P_SMD',
     description: '6-pin USB-C 2.0 edge-mount receptacle (1.5 mm pad pitch)',
+    simplified: 'Six lands at 1.5 mm pitch stand in for the receptacle. The real 16-contact part has finer pitch and shell tabs in holes.',
     courtyard_mm: [7.6, 9.6],
     placement_hint: 'At 0° the opening faces left (-X). Put it on a board edge with the opening pointing out.',
     pads: [
@@ -232,6 +233,7 @@ export const FOOTPRINTS = Object.freeze({
   'BoardLab:USB_A_Plug_4P_TH': {
     id: 'BoardLab:USB_A_Plug_4P_TH',
     description: '4-pin USB-A edge-mount male plug (2.5 mm pad pitch)',
+    simplified: 'The four signal pins only, without holes for the shell. Not compared with the part’s datasheet.',
     courtyard_mm: [8.0, 12.2],
     placement_hint: 'At 0° the plug points left (-X). Put it on a board edge with the plug pointing out.',
     pads: [
@@ -244,6 +246,7 @@ export const FOOTPRINTS = Object.freeze({
   'BoardLab:SOT-23-5_LDO_4P': {
     id: 'BoardLab:SOT-23-5_LDO_4P',
     description: 'Compact 4-active-pin 3.3V LDO SMD footprint (1.5 mm pitch)',
+    simplified: 'Four corner lands stand in for the package. A real SOT-23-5 has three leads on one side and two on the other, with ground in the middle of the three.',
     courtyard_mm: [5.4, 4.6],
     pads: [
       { number: '1', type: 'smd', shape: 'rect', x: -1.6, y: -1.2, w: 1.2, h: 0.8 },
@@ -255,6 +258,7 @@ export const FOOTPRINTS = Object.freeze({
   'BoardLab:SOT-223_LDO_4P': {
     id: 'BoardLab:SOT-223_LDO_4P',
     description: 'Higher-current SOT-223 3.3V LDO footprint (2.3 mm pitch)',
+    simplified: 'Four corner lands stand in for the package. A real SOT-223 has three leads on one side and a wide tab on the other.',
     courtyard_mm: [7.0, 6.8],
     pads: [
       { number: '1', type: 'smd', shape: 'rect', x: -2.3, y: -2.0, w: 1.3, h: 1.5 },
@@ -266,6 +270,7 @@ export const FOOTPRINTS = Object.freeze({
   'BoardLab:SOIC-8_Bridge_P1.5mm': {
     id: 'BoardLab:SOIC-8_Bridge_P1.5mm',
     description: '8-pin USB-to-UART bridge SMD footprint (1.5 mm pitch)',
+    simplified: 'Eight lands stand in for the bridge IC. The real parts are a QFN-28 and a SOP-16.',
     courtyard_mm: [7.6, 7.2],
     pads: [
       { number: '1', type: 'smd', shape: 'rect', x: -2.6, y: -2.25, w: 1.5, h: 0.75 },
@@ -281,6 +286,7 @@ export const FOOTPRINTS = Object.freeze({
   'BoardLab:Zigbee_Module_8P_AntennaKeepout': {
     id: 'BoardLab:Zigbee_Module_8P_AntennaKeepout',
     description: '2.4 GHz Zigbee castellated module with PCB-edge antenna copper keepout',
+    simplified: 'Eight lands stand in for the module’s castellated pads. Not the datasheet land pattern.',
     courtyard_mm: [14.0, 11.4],
     placement_hint: 'At 0° the antenna is on the right (+X). Put that end on a board edge and route nothing in its keepout.',
     keepout_mm: { x: 2.4, y: -5.4, w: 8.4, h: 10.8, label: '2.4 GHz Antenna Keepout' },
@@ -298,6 +304,7 @@ export const FOOTPRINTS = Object.freeze({
   'BoardLab:Zigbee_Module_Pro_8P_AntennaKeepout': {
     id: 'BoardLab:Zigbee_Module_Pro_8P_AntennaKeepout',
     description: 'High-stock Zigbee 3.0 EFR32 module with PCB-edge antenna keepout',
+    simplified: 'Eight lands stand in for the module’s castellated pads. Not the datasheet land pattern.',
     courtyard_mm: [14.4, 11.6],
     placement_hint: 'At 0° the antenna is on the right (+X). Put that end on a board edge and route nothing in its keepout.',
     keepout_mm: { x: 2.4, y: -5.5, w: 8.6, h: 11.0, label: '2.4 GHz RF Keepout (Pro)' },
@@ -898,10 +905,50 @@ export function searchParts({
       ...p,
       // What add_symbol({ part }) gives: the pins to wire, by number and name.
       pins: (getSymbol(p.symbol_id)?.pins || []).map((pin) => `${pin.number} ${pin.name}`).join(', '),
-      courtyard_mm: getFootprint(p.footprint_id)?.courtyard_mm,
+      ...footprintFacts(getFootprint(p.footprint_id)),
       unit_price_at_qty_usd: Number(unitPriceForQty(p, qty).toFixed(4)),
       extended_total_usd: Number((unitPriceForQty(p, qty) * qty).toFixed(3)),
     })),
+  };
+}
+
+/**
+ * What an agent needs of a footprint to plan a placement before the first compile: its
+ * courtyard, where each land lies from the origin at 0° (PCB millimetres, Y up, as
+ * place_component takes them), which way it faces, and whether it is the real land pattern.
+ */
+export function footprintFacts(fp) {
+  if (!fp) return {};
+  const ko = fp.keepout_mm;
+  return {
+    courtyard_mm: fp.courtyard_mm,
+    lands_mm: fp.pads.map((pad) => `${pad.number || '-'} [${pad.x}, ${pad.y ? -pad.y : 0}]`).join(', '),
+    ...(fp.placement_hint && { placement_hint: fp.placement_hint }),
+    ...(ko && { keepout_mm: { x: [mm(ko.x), mm(ko.x + ko.w)], y: [mm(-(ko.y + ko.h)), mm(-ko.y)] } }),
+    ...(fp.simplified && { footprint_note: `Simplified footprint, not for ordering. ${fp.simplified}` }),
+  };
+}
+
+/**
+ * The parts of a schematic whose footprint is a stand-in and not the real land pattern.
+ * The checks compare a board with its own footprints, so only this says it. null without any.
+ */
+export function footprintWarning(symbols) {
+  const groups = new Map();
+  for (const sym of symbols || []) {
+    const fp = getFootprint(sym.footprint_id);
+    if (!fp?.simplified) continue;
+    if (!groups.has(fp.id)) groups.set(fp.id, { refs: [], footprint: fp.id, differs: fp.simplified });
+    groups.get(fp.id).refs.push(sym.ref);
+  }
+  if (!groups.size) return null;
+  const parts = [...groups.values()];
+  const refs = parts.flatMap((g) => g.refs);
+  return {
+    warning: `Do not order boards from this design as it is: ${refs.join(', ')} ` +
+      `${refs.length === 1 ? 'has a simplified footprint that does not fit the real part' : 'have simplified footprints that do not fit the real parts'}. ` +
+      'ERC, DRC and DFM compare the board with its own footprints and do not see this. Tell the user.',
+    parts,
   };
 }
 

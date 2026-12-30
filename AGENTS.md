@@ -885,13 +885,43 @@ non-obvious facts here in the same commit as the work.
     sides. The push button (LCSC C318884) wires two diagonal lands only, which
     holds whichever pairs are joined inside. Stock and prices of the four parts
     added were read from lcsc.com on 2026-12-30.
-  - Left as it is: there is no `remove_symbol` (undo, or start blank again), no
-    panel Gerbers, no tool for copper pours, and only two layers. The router
-    can leave a short stub that DRC reports as a warning (“ends without
-    terminating”), which an agent removes with `remove_copper`. The Zigbee
-    demo's catalog entries are representative, not exact: LCSC C2838502 is an
-    ESP32-C3-MINI-1 and not the E18 module, and the QFN-28 CP2102N is bound to
-    an eight-land footprint. Correct them before anyone orders from that BOM.
+  - Eight catalog parts have stand-in footprints from the demo (`simplified` on
+    the footprint): both USB connectors, both regulators, both bridge ICs and
+    both Zigbee modules. The AP2112K's four corner lands leave a real SOT-23-5
+    without a ground lead, and every check passes all the same, since they
+    compare a board with its own footprints. `search_parts` and `add_symbol`
+    say `footprint_note`, and `compile_to_pcb` and the fab, manifest and BOM
+    exports carry `footprint_warning`, in the reply only. A new footprint that
+    is not the real land pattern must set `simplified`. Symbols keep logical
+    pin numbers (the LDO's VOUT is 4, the package lead is 5), so a real land
+    pattern carries the symbol's number on the right land and no number on an
+    unused one. LCSC C2838502 is also an ESP32-C3-MINI-1, not the E18 module.
+  - `search_parts` and `add_symbol` give `courtyard_mm`, `lands_mm`,
+    `placement_hint` and `keepout_mm`, at 0° with Y up. Without them the first
+    placement was made blind and compiled once just to read the pads.
+    Automatic placement spreads parts out and cannot pack the assignment's 19
+    parts on 30 × 40 mm. With nothing placed by hand, the error no longer
+    offers `auto: true`, which would end the same way.
+  - The two rounds, same assignment, counted from the tab's frames:
+
+    | | Round 1 (`afb2a1ebe0`) | Round 2 (`b87029d480`) |
+    |---|---|---|
+    | Claude Opus 5.6 | 66 calls, 12 refused, 46 × 30 mm Zigbee dongle | 101 calls, 16 refused, the board asked for |
+    | Gemini 4 Neon | 73 calls, 6 refused, Zigbee module on 30 × 40 mm | 89 calls, 3 refused, the board asked for |
+
+    Both round 2 boards have 19 parts on 30 × 40 mm, 0 open connections, clean
+    ERC, DRC and DFM, eight fabrication files, a BOM and a panel plan. Calls
+    went up because the work now exists: 19 `add_symbol` calls each. Of
+    Claude's 16 refusals, three hit the demo through its own script error and
+    two were sent to see the list in the error.
+  - Left as it is: real land patterns for the eight parts above, no
+    `remove_symbol` (undo, or start blank again), no panel Gerbers, no tool for
+    copper pours, only two layers, and one call per `add_symbol` and
+    `set_no_connect`. The router's own edge rule (0.35 mm) lets copper come
+    closer to the edge than V-score allows (0.4 mm), which only `plan_panel`
+    says, after routing. The router can leave a short stub that DRC reports as
+    a warning (“ends without terminating”), which an agent removes with
+    `remove_copper`.
   - A round is run with one headless Chrome per tab on the published page, two
     probes of different model families that get the address in a private file
     and a small MCP command line, and counts taken from the tab's WebSocket
