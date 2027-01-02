@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // A saved project must open as the same schematic in both command queues.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 import { createCommands } from '../../src/api/commands.js';
 import { MAX_PROJECT_FILE_BYTES, openProjectFile, projectFile } from '../../src/doc/project-file.js';
@@ -127,4 +128,60 @@ test('Both queues save the current revision and open it in a new session', async
     assert.ok((await next('set_requirement', { key: 'usb_connector', value: 'USB-C' })).ok);
   }
   assert.deepEqual(files[0], files[1]);
+});
+
+test('Legacy pre-t1525 .boardlab.json files saved by eb7e79b migrate cleanly and compile', () => {
+  const legacy = JSON.parse(
+    fs.readFileSync(new URL('./fixtures/legacy-projects-eb7e79b.json', import.meta.url), 'utf8')
+  );
+
+  // 1) USB-C legacy Zigbee (saved verbatim by eb7e79b)
+  const usbc = openProjectFile(JSON.stringify(legacy.usbc));
+  assert.equal(usbc.erc.passed, true, JSON.stringify(usbc.erc.issues));
+  assert.equal(usbc.schematic.symbols.find(s => s.ref === 'J1').footprint_id, 'BoardLab:USB_C_Receptacle_HRO_TYPE-C-31-M-12');
+  assert.equal(usbc.schematic.symbols.find(s => s.ref === 'U1').footprint_id, 'BoardLab:QFN-28-1EP_5x5mm_P0.5mm_EP3.35x3.35mm');
+  assert.equal(compileProjectToKicad(usbc).footprintWarning, null);
+
+  // 2) USB-A legacy Zigbee (saved verbatim by eb7e79b)
+  const usba = openProjectFile(JSON.stringify(legacy.usba));
+  assert.equal(usba.erc.passed, true, JSON.stringify(usba.erc.issues));
+  assert.equal(usba.schematic.symbols.find(s => s.ref === 'J1').footprint_id, 'BoardLab:USB_A_Molex_48037-2200_Horizontal');
+  assert.equal(compileProjectToKicad(usba).footprintWarning, null);
+
+  // 3) AMS1117 legacy Zigbee (saved verbatim by eb7e79b with 4-pin ldo_3v3 + SOT-223_LDO_4P)
+  const ams = openProjectFile(JSON.stringify(legacy.ams1117));
+  const amsU2 = ams.schematic.symbols.find(s => s.ref === 'U2');
+  assert.deepEqual([amsU2.symbol_id, amsU2.footprint_id], ['ldo_3v3_3p', 'BoardLab:SOT-223-3_TabPin2']);
+  assert.ok(ams.schematic.nets.find(n => n.name === 'VBUS').pins.includes('U2.3'));
+  assert.ok(!ams.schematic.nets.find(n => n.name === 'VBUS').pins.includes('U2.1'));
+  assert.ok(ams.schematic.nets.find(n => n.name === 'GND').pins.includes('U2.1'));
+  assert.ok(ams.schematic.nets.find(n => n.name === '3V3').pins.includes('U2.2'));
+  assert.equal(ams.erc.passed, true, JSON.stringify(ams.erc.issues));
+  assert.equal(compileProjectToKicad(ams).footprintWarning, null);
+
+  // 4) E180-ZG120B legacy Zigbee (saved verbatim by eb7e79b)
+  const e180 = openProjectFile(JSON.stringify(legacy.e180));
+  assert.equal(e180.schematic.symbols.find(s => s.ref === 'U3').footprint_id, 'BoardLab:E180-ZG120B');
+  assert.equal(e180.erc.passed, true, JSON.stringify(e180.erc.issues));
+  assert.equal(compileProjectToKicad(e180).footprintWarning, null);
+
+  // 5) CH340C legacy Zigbee (migrates to SOIC-16, flags 5V/3.3V V3 contention until U1.1 moves to 3V3)
+  const ch = openProjectFile(JSON.stringify(legacy.ch340c));
+  assert.equal(ch.schematic.symbols.find(s => s.ref === 'U1').footprint_id, 'BoardLab:SOIC-16_3.9x9.9mm_P1.27mm');
+  assert.equal(ch.erc.passed, false);
+  assert.ok(ch.erc.issues.some(i => i.code === 'output_conflict' && /CH340C/.test(i.title)));
+  const chFixed = connectPins(ch, { net: '3V3', pins: ['U1.1'], disconnect_from_other_nets: true }).project;
+  assert.equal(chFixed.erc.passed, true, JSON.stringify(chFixed.erc.issues));
+  assert.equal(compileProjectToKicad(chFixed).footprintWarning, null);
+
+  // 6) Custom non-Zigbee placement is preserved untouched during footprint migration, and damaged files are still refused
+  const customRaw = structuredClone(legacy.usbc);
+  customRaw.project.meta.board_mm = { width: 80, height: 60, layers: 2 };
+  customRaw.project.schematic.symbols.find(s => s.ref === 'U1').placement_mm = { x: 40, y: 30, rot: 90 };
+  const custom = openProjectFile(JSON.stringify(customRaw));
+  assert.deepEqual(custom.schematic.symbols.find(s => s.ref === 'U1').placement_mm, { x: 40, y: 30, rot: 90 });
+
+  const damagedRaw = structuredClone(legacy.usbc);
+  damagedRaw.project.extra_unknown = 1;
+  assert.throws(() => openProjectFile(JSON.stringify(damagedRaw)), /fields are missing or damaged/);
 });

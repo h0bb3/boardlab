@@ -1,0 +1,2435 @@
+{
+  "usbc": {
+    "format": "boardlab-project",
+    "version": 1,
+    "project": {
+      "version": 1,
+      "meta": {
+        "id": "zigbee-dongle",
+        "name": "Zigbee 3.0 USB Dongle",
+        "description": "Compact 2-layer USB-to-Zigbee 3.0 coordinator dongle with CP2102N bridge, 3.3V LDO, status LED, SWD debug header, and PCB-edge antenna copper keepout.",
+        "board_mm": {
+          "width": 52,
+          "height": 24,
+          "layers": 2
+        }
+      },
+      "requirements": {
+        "power_source": {
+          "key": "power_source",
+          "label": "Power source",
+          "value": "USB 5V bus-powered → 3.3V LDO",
+          "status": "confirmed",
+          "note": "5V VBUS regulated to clean 3.3V rail for UART bridge & Zigbee radio."
+        },
+        "usb_connector": {
+          "key": "usb_connector",
+          "label": "USB connector",
+          "value": "USB-C",
+          "status": "confirmed",
+          "options": [
+            "USB-C",
+            "USB-A"
+          ],
+          "note": "USB-C receptacle with dual 5.1 kΩ CC1/CC2 pull-downs for host 5V."
+        },
+        "radio_protocol": {
+          "key": "radio_protocol",
+          "label": "Wireless protocol",
+          "value": "Zigbee 3.0 (2.4 GHz)",
+          "status": "confirmed",
+          "note": "Castellated 2.4 GHz module placed at board edge with full copper keepout under PCB antenna."
+        },
+        "enclosure_size": {
+          "key": "enclosure_size",
+          "label": "Board outline",
+          "value": "52 × 24 mm · 2-layer FR-4",
+          "status": "assumed",
+          "note": "Defaulted to slim USB dongle form factor; confirm if mounting holes or larger shell needed."
+        },
+        "debug_header": {
+          "key": "debug_header",
+          "label": "Debug / flash header",
+          "value": "4-pin 2.54 mm SWD header",
+          "status": "assumed",
+          "note": "Defaulted to 2.54 mm SWD header for firmware flashing."
+        },
+        "status_led": {
+          "key": "status_led",
+          "label": "Status LED",
+          "value": "Green 0805 LED + 1 kΩ resistor",
+          "status": "assumed",
+          "note": "Driven by Zigbee module GPIO pin 6."
+        },
+        "cert_target": {
+          "key": "cert_target",
+          "label": "EMC / regulatory target",
+          "value": "",
+          "status": "open",
+          "note": "Open question: personal prototype or pre-certified module target for CE/FCC?"
+        }
+      },
+      "blocks": [
+        {
+          "id": "blk_usb",
+          "name": "USB Interface",
+          "role": "USB-C receptacle + 5.1k CC1/CC2",
+          "x": 4,
+          "y": 12,
+          "w": 23,
+          "h": 13,
+          "requirements": [
+            "usb_connector",
+            "power_source"
+          ],
+          "refs": [
+            "J1",
+            "R1",
+            "R2"
+          ],
+          "links": [
+            {
+              "to": "blk_power",
+              "label": "VBUS 5V"
+            },
+            {
+              "to": "blk_uart",
+              "label": "USB D+/D-"
+            }
+          ]
+        },
+        {
+          "id": "blk_power",
+          "name": "3.3V LDO Regulator",
+          "role": "5V → 3.3V (600 mA) + 10 µF bulk caps",
+          "x": 38,
+          "y": 3,
+          "w": 23,
+          "h": 12,
+          "requirements": [
+            "power_source"
+          ],
+          "refs": [
+            "U2",
+            "C1",
+            "C2"
+          ],
+          "links": [
+            {
+              "to": "blk_uart",
+              "label": "3V3 rail"
+            },
+            {
+              "to": "blk_radio",
+              "label": "3V3 rail"
+            }
+          ]
+        },
+        {
+          "id": "blk_uart",
+          "name": "USB–UART Bridge",
+          "role": "CP2102N serial bridge + 100 nF decoupling",
+          "x": 38,
+          "y": 21,
+          "w": 23,
+          "h": 12,
+          "requirements": [
+            "usb_connector"
+          ],
+          "refs": [
+            "U1",
+            "C3"
+          ],
+          "links": [
+            {
+              "to": "blk_radio",
+              "label": "UART + nRST"
+            }
+          ]
+        },
+        {
+          "id": "blk_radio",
+          "name": "Zigbee 2.4 GHz Radio",
+          "role": "Radio module + antenna keepout + status LED",
+          "x": 73,
+          "y": 7,
+          "w": 24,
+          "h": 14,
+          "requirements": [
+            "radio_protocol",
+            "status_led"
+          ],
+          "refs": [
+            "U3",
+            "R3",
+            "D1"
+          ],
+          "links": [
+            {
+              "to": "blk_debug",
+              "label": "SWD"
+            }
+          ]
+        },
+        {
+          "id": "blk_debug",
+          "name": "SWD Debug Header",
+          "role": "4-pin 2.54 mm programming interface",
+          "x": 73,
+          "y": 26,
+          "w": 24,
+          "h": 10,
+          "requirements": [
+            "debug_header"
+          ],
+          "refs": [
+            "J2"
+          ],
+          "links": []
+        }
+      ],
+      "schematic": {
+        "symbols": [
+          {
+            "ref": "J1",
+            "symbol_id": "usb_c_6p",
+            "part_id": "usb_c_6p",
+            "footprint_id": "BoardLab:USB_C_Receptacle_6P_SMD",
+            "value": "USB-C 2.0",
+            "block_id": "blk_usb",
+            "role": "usb_connector",
+            "x": 4,
+            "y": 14,
+            "placement_mm": {
+              "x": 4.8,
+              "y": 12,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "R1",
+            "symbol_id": "resistor",
+            "part_id": "res_5k1",
+            "footprint_id": "BoardLab:R_0805_2012Metric",
+            "value": "5.1k",
+            "block_id": "blk_usb",
+            "role": "usb_cc_pulldown",
+            "cc_channel": "CC1",
+            "x": 20,
+            "y": 30,
+            "placement_mm": {
+              "x": 11.6,
+              "y": 16,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "R2",
+            "symbol_id": "resistor",
+            "part_id": "res_5k1",
+            "footprint_id": "BoardLab:R_0805_2012Metric",
+            "value": "5.1k",
+            "block_id": "blk_usb",
+            "role": "usb_cc_pulldown",
+            "cc_channel": "CC2",
+            "x": 20,
+            "y": 36,
+            "placement_mm": {
+              "x": 11.6,
+              "y": 20,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "U2",
+            "symbol_id": "ldo_3v3",
+            "part_id": "ap2112k_3v3",
+            "footprint_id": "BoardLab:SOT-23-5_LDO_4P",
+            "value": "AP2112K-3.3",
+            "block_id": "blk_power",
+            "x": 37,
+            "y": 2,
+            "placement_mm": {
+              "x": 18,
+              "y": 6.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "C1",
+            "symbol_id": "capacitor",
+            "part_id": "cap_10u",
+            "footprint_id": "BoardLab:C_0805_2012Metric",
+            "value": "10uF",
+            "block_id": "blk_power",
+            "x": 18,
+            "y": 3,
+            "placement_mm": {
+              "x": 11.6,
+              "y": 5.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "C2",
+            "symbol_id": "capacitor",
+            "part_id": "cap_10u",
+            "footprint_id": "BoardLab:C_0805_2012Metric",
+            "value": "10uF",
+            "block_id": "blk_power",
+            "x": 59,
+            "y": 3,
+            "placement_mm": {
+              "x": 24.8,
+              "y": 5.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "U1",
+            "symbol_id": "usb_uart_bridge",
+            "part_id": "cp2102n",
+            "footprint_id": "BoardLab:SOIC-8_Bridge_P1.5mm",
+            "value": "CP2102N",
+            "block_id": "blk_uart",
+            "x": 36,
+            "y": 17,
+            "placement_mm": {
+              "x": 20.8,
+              "y": 15,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "C3",
+            "symbol_id": "capacitor",
+            "part_id": "cap_100n",
+            "footprint_id": "BoardLab:C_0805_2012Metric",
+            "value": "100nF",
+            "block_id": "blk_uart",
+            "x": 39,
+            "y": 34,
+            "placement_mm": {
+              "x": 28.4,
+              "y": 11.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "U3",
+            "symbol_id": "zigbee_module",
+            "part_id": "zigbee_e18",
+            "footprint_id": "BoardLab:Zigbee_Module_8P_AntennaKeepout",
+            "value": "E18-MS1-PCB",
+            "block_id": "blk_radio",
+            "x": 72,
+            "y": 14,
+            "placement_mm": {
+              "x": 39.2,
+              "y": 12,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "R3",
+            "symbol_id": "resistor",
+            "part_id": "res_1k",
+            "footprint_id": "BoardLab:R_0805_2012Metric",
+            "value": "1k",
+            "block_id": "blk_radio",
+            "x": 99,
+            "y": 6,
+            "placement_mm": {
+              "x": 32,
+              "y": 4.5,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "D1",
+            "symbol_id": "led",
+            "part_id": "led_green",
+            "footprint_id": "BoardLab:LED_0805_2012Metric",
+            "value": "Green LED",
+            "block_id": "blk_radio",
+            "x": 99,
+            "y": 14,
+            "placement_mm": {
+              "x": 37.8,
+              "y": 4.5,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "J2",
+            "symbol_id": "swd_header",
+            "part_id": "swd_hdr_4p",
+            "footprint_id": "BoardLab:PinHeader_1x04_P2.54mm",
+            "value": "SWD 1x4",
+            "block_id": "blk_debug",
+            "x": 99,
+            "y": 25,
+            "placement_mm": {
+              "x": 29.8,
+              "y": 20.6,
+              "rot": 0
+            }
+          }
+        ],
+        "nets": [
+          {
+            "name": "VBUS",
+            "pins": [
+              "J1.1",
+              "U2.1",
+              "U2.3",
+              "U1.1",
+              "C1.1"
+            ]
+          },
+          {
+            "name": "GND",
+            "pins": [
+              "J1.2",
+              "R1.2",
+              "R2.2",
+              "C1.2",
+              "U2.2",
+              "C2.2",
+              "U1.2",
+              "C3.2",
+              "U3.2",
+              "D1.2",
+              "J2.4"
+            ]
+          },
+          {
+            "name": "3V3",
+            "pins": [
+              "U2.4",
+              "C2.1",
+              "U1.7",
+              "C3.1",
+              "U3.1",
+              "J2.1"
+            ]
+          },
+          {
+            "name": "USB_DP",
+            "pins": [
+              "J1.3",
+              "U1.3"
+            ]
+          },
+          {
+            "name": "USB_DM",
+            "pins": [
+              "J1.4",
+              "U1.4"
+            ]
+          },
+          {
+            "name": "CC1",
+            "pins": [
+              "J1.5",
+              "R1.1"
+            ]
+          },
+          {
+            "name": "CC2",
+            "pins": [
+              "J1.6",
+              "R2.1"
+            ]
+          },
+          {
+            "name": "UART_HOST_TX",
+            "pins": [
+              "U1.5",
+              "U3.4"
+            ]
+          },
+          {
+            "name": "UART_HOST_RX",
+            "pins": [
+              "U3.3",
+              "U1.6"
+            ]
+          },
+          {
+            "name": "RADIO_nRST",
+            "pins": [
+              "U1.8",
+              "U3.5"
+            ]
+          },
+          {
+            "name": "LED_DRIVE",
+            "pins": [
+              "U3.6",
+              "R3.1"
+            ]
+          },
+          {
+            "name": "LED_ANODE",
+            "pins": [
+              "R3.2",
+              "D1.1"
+            ]
+          },
+          {
+            "name": "SWDIO",
+            "pins": [
+              "U3.7",
+              "J2.2"
+            ]
+          },
+          {
+            "name": "SWCLK",
+            "pins": [
+              "U3.8",
+              "J2.3"
+            ]
+          }
+        ],
+        "no_connects": []
+      }
+    }
+  },
+  "usba": {
+    "format": "boardlab-project",
+    "version": 1,
+    "project": {
+      "version": 1,
+      "meta": {
+        "id": "zigbee-dongle",
+        "name": "Zigbee 3.0 USB Dongle",
+        "description": "Compact 2-layer USB-to-Zigbee 3.0 coordinator dongle with CP2102N bridge, 3.3V LDO, status LED, SWD debug header, and PCB-edge antenna copper keepout.",
+        "board_mm": {
+          "width": 52,
+          "height": 24,
+          "layers": 2
+        }
+      },
+      "requirements": {
+        "power_source": {
+          "key": "power_source",
+          "label": "Power source",
+          "value": "USB 5V bus-powered → 3.3V LDO",
+          "status": "confirmed",
+          "note": "5V VBUS regulated to clean 3.3V rail for UART bridge & Zigbee radio."
+        },
+        "usb_connector": {
+          "key": "usb_connector",
+          "label": "USB connector",
+          "value": "USB-A",
+          "status": "confirmed",
+          "options": [
+            "USB-C",
+            "USB-A"
+          ],
+          "note": "Direct USB-A male plug (CC1/CC2 pull-downs removed)."
+        },
+        "radio_protocol": {
+          "key": "radio_protocol",
+          "label": "Wireless protocol",
+          "value": "Zigbee 3.0 (2.4 GHz)",
+          "status": "confirmed",
+          "note": "Castellated 2.4 GHz module placed at board edge with full copper keepout under PCB antenna."
+        },
+        "enclosure_size": {
+          "key": "enclosure_size",
+          "label": "Board outline",
+          "value": "52 × 24 mm · 2-layer FR-4",
+          "status": "assumed",
+          "note": "Defaulted to slim USB dongle form factor; confirm if mounting holes or larger shell needed."
+        },
+        "debug_header": {
+          "key": "debug_header",
+          "label": "Debug / flash header",
+          "value": "4-pin 2.54 mm SWD header",
+          "status": "assumed",
+          "note": "Defaulted to 2.54 mm SWD header for firmware flashing."
+        },
+        "status_led": {
+          "key": "status_led",
+          "label": "Status LED",
+          "value": "Green 0805 LED + 1 kΩ resistor",
+          "status": "assumed",
+          "note": "Driven by Zigbee module GPIO pin 6."
+        },
+        "cert_target": {
+          "key": "cert_target",
+          "label": "EMC / regulatory target",
+          "value": "",
+          "status": "open",
+          "note": "Open question: personal prototype or pre-certified module target for CE/FCC?"
+        }
+      },
+      "blocks": [
+        {
+          "id": "blk_usb",
+          "name": "USB Interface",
+          "role": "USB-A 4-pin plug (5V + D+/D-)",
+          "x": 4,
+          "y": 12,
+          "w": 23,
+          "h": 13,
+          "requirements": [
+            "usb_connector",
+            "power_source"
+          ],
+          "refs": [
+            "J1"
+          ],
+          "links": [
+            {
+              "to": "blk_power",
+              "label": "VBUS 5V"
+            },
+            {
+              "to": "blk_uart",
+              "label": "USB D+/D-"
+            }
+          ]
+        },
+        {
+          "id": "blk_power",
+          "name": "3.3V LDO Regulator",
+          "role": "5V → 3.3V (600 mA) + 10 µF bulk caps",
+          "x": 38,
+          "y": 3,
+          "w": 23,
+          "h": 12,
+          "requirements": [
+            "power_source"
+          ],
+          "refs": [
+            "U2",
+            "C1",
+            "C2"
+          ],
+          "links": [
+            {
+              "to": "blk_uart",
+              "label": "3V3 rail"
+            },
+            {
+              "to": "blk_radio",
+              "label": "3V3 rail"
+            }
+          ]
+        },
+        {
+          "id": "blk_uart",
+          "name": "USB–UART Bridge",
+          "role": "CP2102N serial bridge + 100 nF decoupling",
+          "x": 38,
+          "y": 21,
+          "w": 23,
+          "h": 12,
+          "requirements": [
+            "usb_connector"
+          ],
+          "refs": [
+            "U1",
+            "C3"
+          ],
+          "links": [
+            {
+              "to": "blk_radio",
+              "label": "UART + nRST"
+            }
+          ]
+        },
+        {
+          "id": "blk_radio",
+          "name": "Zigbee 2.4 GHz Radio",
+          "role": "Radio module + antenna keepout + status LED",
+          "x": 73,
+          "y": 7,
+          "w": 24,
+          "h": 14,
+          "requirements": [
+            "radio_protocol",
+            "status_led"
+          ],
+          "refs": [
+            "U3",
+            "R3",
+            "D1"
+          ],
+          "links": [
+            {
+              "to": "blk_debug",
+              "label": "SWD"
+            }
+          ]
+        },
+        {
+          "id": "blk_debug",
+          "name": "SWD Debug Header",
+          "role": "4-pin 2.54 mm programming interface",
+          "x": 73,
+          "y": 26,
+          "w": 24,
+          "h": 10,
+          "requirements": [
+            "debug_header"
+          ],
+          "refs": [
+            "J2"
+          ],
+          "links": []
+        }
+      ],
+      "schematic": {
+        "symbols": [
+          {
+            "ref": "J1",
+            "symbol_id": "usb_a_4p",
+            "part_id": "usb_a_4p",
+            "footprint_id": "BoardLab:USB_A_Plug_4P_TH",
+            "value": "USB-A Plug",
+            "block_id": "blk_usb",
+            "role": "usb_connector",
+            "x": 4,
+            "y": 14,
+            "placement_mm": {
+              "x": 4.8,
+              "y": 12,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "U2",
+            "symbol_id": "ldo_3v3",
+            "part_id": "ap2112k_3v3",
+            "footprint_id": "BoardLab:SOT-23-5_LDO_4P",
+            "value": "AP2112K-3.3",
+            "block_id": "blk_power",
+            "x": 37,
+            "y": 2,
+            "placement_mm": {
+              "x": 18,
+              "y": 6.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "C1",
+            "symbol_id": "capacitor",
+            "part_id": "cap_10u",
+            "footprint_id": "BoardLab:C_0805_2012Metric",
+            "value": "10uF",
+            "block_id": "blk_power",
+            "x": 18,
+            "y": 3,
+            "placement_mm": {
+              "x": 11.6,
+              "y": 5.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "C2",
+            "symbol_id": "capacitor",
+            "part_id": "cap_10u",
+            "footprint_id": "BoardLab:C_0805_2012Metric",
+            "value": "10uF",
+            "block_id": "blk_power",
+            "x": 59,
+            "y": 3,
+            "placement_mm": {
+              "x": 24.8,
+              "y": 5.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "U1",
+            "symbol_id": "usb_uart_bridge",
+            "part_id": "cp2102n",
+            "footprint_id": "BoardLab:SOIC-8_Bridge_P1.5mm",
+            "value": "CP2102N",
+            "block_id": "blk_uart",
+            "x": 36,
+            "y": 17,
+            "placement_mm": {
+              "x": 20.8,
+              "y": 15,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "C3",
+            "symbol_id": "capacitor",
+            "part_id": "cap_100n",
+            "footprint_id": "BoardLab:C_0805_2012Metric",
+            "value": "100nF",
+            "block_id": "blk_uart",
+            "x": 39,
+            "y": 34,
+            "placement_mm": {
+              "x": 28.4,
+              "y": 11.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "U3",
+            "symbol_id": "zigbee_module",
+            "part_id": "zigbee_e18",
+            "footprint_id": "BoardLab:Zigbee_Module_8P_AntennaKeepout",
+            "value": "E18-MS1-PCB",
+            "block_id": "blk_radio",
+            "x": 72,
+            "y": 14,
+            "placement_mm": {
+              "x": 39.2,
+              "y": 12,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "R3",
+            "symbol_id": "resistor",
+            "part_id": "res_1k",
+            "footprint_id": "BoardLab:R_0805_2012Metric",
+            "value": "1k",
+            "block_id": "blk_radio",
+            "x": 99,
+            "y": 6,
+            "placement_mm": {
+              "x": 32,
+              "y": 4.5,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "D1",
+            "symbol_id": "led",
+            "part_id": "led_green",
+            "footprint_id": "BoardLab:LED_0805_2012Metric",
+            "value": "Green LED",
+            "block_id": "blk_radio",
+            "x": 99,
+            "y": 14,
+            "placement_mm": {
+              "x": 37.8,
+              "y": 4.5,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "J2",
+            "symbol_id": "swd_header",
+            "part_id": "swd_hdr_4p",
+            "footprint_id": "BoardLab:PinHeader_1x04_P2.54mm",
+            "value": "SWD 1x4",
+            "block_id": "blk_debug",
+            "x": 99,
+            "y": 25,
+            "placement_mm": {
+              "x": 29.8,
+              "y": 20.6,
+              "rot": 0
+            }
+          }
+        ],
+        "nets": [
+          {
+            "name": "VBUS",
+            "pins": [
+              "U2.1",
+              "U2.3",
+              "U1.1",
+              "C1.1",
+              "J1.1"
+            ]
+          },
+          {
+            "name": "GND",
+            "pins": [
+              "C1.2",
+              "U2.2",
+              "C2.2",
+              "U1.2",
+              "C3.2",
+              "U3.2",
+              "D1.2",
+              "J2.4",
+              "J1.4"
+            ]
+          },
+          {
+            "name": "3V3",
+            "pins": [
+              "U2.4",
+              "C2.1",
+              "U1.7",
+              "C3.1",
+              "U3.1",
+              "J2.1"
+            ]
+          },
+          {
+            "name": "USB_DP",
+            "pins": [
+              "U1.3",
+              "J1.3"
+            ]
+          },
+          {
+            "name": "USB_DM",
+            "pins": [
+              "U1.4",
+              "J1.2"
+            ]
+          },
+          {
+            "name": "UART_HOST_TX",
+            "pins": [
+              "U1.5",
+              "U3.4"
+            ]
+          },
+          {
+            "name": "UART_HOST_RX",
+            "pins": [
+              "U3.3",
+              "U1.6"
+            ]
+          },
+          {
+            "name": "RADIO_nRST",
+            "pins": [
+              "U1.8",
+              "U3.5"
+            ]
+          },
+          {
+            "name": "LED_DRIVE",
+            "pins": [
+              "U3.6",
+              "R3.1"
+            ]
+          },
+          {
+            "name": "LED_ANODE",
+            "pins": [
+              "R3.2",
+              "D1.1"
+            ]
+          },
+          {
+            "name": "SWDIO",
+            "pins": [
+              "U3.7",
+              "J2.2"
+            ]
+          },
+          {
+            "name": "SWCLK",
+            "pins": [
+              "U3.8",
+              "J2.3"
+            ]
+          }
+        ],
+        "no_connects": []
+      }
+    }
+  },
+  "ams1117": {
+    "format": "boardlab-project",
+    "version": 1,
+    "project": {
+      "version": 1,
+      "meta": {
+        "id": "zigbee-dongle",
+        "name": "Zigbee 3.0 USB Dongle",
+        "description": "Compact 2-layer USB-to-Zigbee 3.0 coordinator dongle with CP2102N bridge, 3.3V LDO, status LED, SWD debug header, and PCB-edge antenna copper keepout.",
+        "board_mm": {
+          "width": 52,
+          "height": 24,
+          "layers": 2
+        }
+      },
+      "requirements": {
+        "power_source": {
+          "key": "power_source",
+          "label": "Power source",
+          "value": "USB 5V bus-powered → 3.3V LDO",
+          "status": "confirmed",
+          "note": "5V VBUS regulated to clean 3.3V rail for UART bridge & Zigbee radio."
+        },
+        "usb_connector": {
+          "key": "usb_connector",
+          "label": "USB connector",
+          "value": "USB-C",
+          "status": "confirmed",
+          "options": [
+            "USB-C",
+            "USB-A"
+          ],
+          "note": "USB-C receptacle with dual 5.1 kΩ CC1/CC2 pull-downs for host 5V."
+        },
+        "radio_protocol": {
+          "key": "radio_protocol",
+          "label": "Wireless protocol",
+          "value": "Zigbee 3.0 (2.4 GHz)",
+          "status": "confirmed",
+          "note": "Castellated 2.4 GHz module placed at board edge with full copper keepout under PCB antenna."
+        },
+        "enclosure_size": {
+          "key": "enclosure_size",
+          "label": "Board outline",
+          "value": "52 × 24 mm · 2-layer FR-4",
+          "status": "assumed",
+          "note": "Defaulted to slim USB dongle form factor; confirm if mounting holes or larger shell needed."
+        },
+        "debug_header": {
+          "key": "debug_header",
+          "label": "Debug / flash header",
+          "value": "4-pin 2.54 mm SWD header",
+          "status": "assumed",
+          "note": "Defaulted to 2.54 mm SWD header for firmware flashing."
+        },
+        "status_led": {
+          "key": "status_led",
+          "label": "Status LED",
+          "value": "Green 0805 LED + 1 kΩ resistor",
+          "status": "assumed",
+          "note": "Driven by Zigbee module GPIO pin 6."
+        },
+        "cert_target": {
+          "key": "cert_target",
+          "label": "EMC / regulatory target",
+          "value": "",
+          "status": "open",
+          "note": "Open question: personal prototype or pre-certified module target for CE/FCC?"
+        }
+      },
+      "blocks": [
+        {
+          "id": "blk_usb",
+          "name": "USB Interface",
+          "role": "USB-C receptacle + 5.1k CC1/CC2",
+          "x": 4,
+          "y": 12,
+          "w": 23,
+          "h": 13,
+          "requirements": [
+            "usb_connector",
+            "power_source"
+          ],
+          "refs": [
+            "J1",
+            "R1",
+            "R2"
+          ],
+          "links": [
+            {
+              "to": "blk_power",
+              "label": "VBUS 5V"
+            },
+            {
+              "to": "blk_uart",
+              "label": "USB D+/D-"
+            }
+          ]
+        },
+        {
+          "id": "blk_power",
+          "name": "3.3V LDO Regulator",
+          "role": "5V → 3.3V (600 mA) + 10 µF bulk caps",
+          "x": 38,
+          "y": 3,
+          "w": 23,
+          "h": 12,
+          "requirements": [
+            "power_source"
+          ],
+          "refs": [
+            "U2",
+            "C1",
+            "C2"
+          ],
+          "links": [
+            {
+              "to": "blk_uart",
+              "label": "3V3 rail"
+            },
+            {
+              "to": "blk_radio",
+              "label": "3V3 rail"
+            }
+          ]
+        },
+        {
+          "id": "blk_uart",
+          "name": "USB–UART Bridge",
+          "role": "CP2102N serial bridge + 100 nF decoupling",
+          "x": 38,
+          "y": 21,
+          "w": 23,
+          "h": 12,
+          "requirements": [
+            "usb_connector"
+          ],
+          "refs": [
+            "U1",
+            "C3"
+          ],
+          "links": [
+            {
+              "to": "blk_radio",
+              "label": "UART + nRST"
+            }
+          ]
+        },
+        {
+          "id": "blk_radio",
+          "name": "Zigbee 2.4 GHz Radio",
+          "role": "Radio module + antenna keepout + status LED",
+          "x": 73,
+          "y": 7,
+          "w": 24,
+          "h": 14,
+          "requirements": [
+            "radio_protocol",
+            "status_led"
+          ],
+          "refs": [
+            "U3",
+            "R3",
+            "D1"
+          ],
+          "links": [
+            {
+              "to": "blk_debug",
+              "label": "SWD"
+            }
+          ]
+        },
+        {
+          "id": "blk_debug",
+          "name": "SWD Debug Header",
+          "role": "4-pin 2.54 mm programming interface",
+          "x": 73,
+          "y": 26,
+          "w": 24,
+          "h": 10,
+          "requirements": [
+            "debug_header"
+          ],
+          "refs": [
+            "J2"
+          ],
+          "links": []
+        }
+      ],
+      "schematic": {
+        "symbols": [
+          {
+            "ref": "J1",
+            "symbol_id": "usb_c_6p",
+            "part_id": "usb_c_6p",
+            "footprint_id": "BoardLab:USB_C_Receptacle_6P_SMD",
+            "value": "USB-C 2.0",
+            "block_id": "blk_usb",
+            "role": "usb_connector",
+            "x": 4,
+            "y": 14,
+            "placement_mm": {
+              "x": 4.8,
+              "y": 12,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "R1",
+            "symbol_id": "resistor",
+            "part_id": "res_5k1",
+            "footprint_id": "BoardLab:R_0805_2012Metric",
+            "value": "5.1k",
+            "block_id": "blk_usb",
+            "role": "usb_cc_pulldown",
+            "cc_channel": "CC1",
+            "x": 20,
+            "y": 30,
+            "placement_mm": {
+              "x": 11.6,
+              "y": 16,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "R2",
+            "symbol_id": "resistor",
+            "part_id": "res_5k1",
+            "footprint_id": "BoardLab:R_0805_2012Metric",
+            "value": "5.1k",
+            "block_id": "blk_usb",
+            "role": "usb_cc_pulldown",
+            "cc_channel": "CC2",
+            "x": 20,
+            "y": 36,
+            "placement_mm": {
+              "x": 11.6,
+              "y": 20,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "U2",
+            "symbol_id": "ldo_3v3",
+            "part_id": "ams1117_3v3",
+            "footprint_id": "BoardLab:SOT-223_LDO_4P",
+            "value": "AMS1117-3.3",
+            "block_id": "blk_power",
+            "x": 37,
+            "y": 2,
+            "placement_mm": {
+              "x": 18,
+              "y": 6.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "C1",
+            "symbol_id": "capacitor",
+            "part_id": "cap_10u",
+            "footprint_id": "BoardLab:C_0805_2012Metric",
+            "value": "10uF",
+            "block_id": "blk_power",
+            "x": 18,
+            "y": 3,
+            "placement_mm": {
+              "x": 11.6,
+              "y": 5.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "C2",
+            "symbol_id": "capacitor",
+            "part_id": "cap_10u",
+            "footprint_id": "BoardLab:C_0805_2012Metric",
+            "value": "10uF",
+            "block_id": "blk_power",
+            "x": 59,
+            "y": 3,
+            "placement_mm": {
+              "x": 24.8,
+              "y": 5.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "U1",
+            "symbol_id": "usb_uart_bridge",
+            "part_id": "cp2102n",
+            "footprint_id": "BoardLab:SOIC-8_Bridge_P1.5mm",
+            "value": "CP2102N",
+            "block_id": "blk_uart",
+            "x": 36,
+            "y": 17,
+            "placement_mm": {
+              "x": 20.8,
+              "y": 15,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "C3",
+            "symbol_id": "capacitor",
+            "part_id": "cap_100n",
+            "footprint_id": "BoardLab:C_0805_2012Metric",
+            "value": "100nF",
+            "block_id": "blk_uart",
+            "x": 39,
+            "y": 34,
+            "placement_mm": {
+              "x": 28.4,
+              "y": 11.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "U3",
+            "symbol_id": "zigbee_module",
+            "part_id": "zigbee_e18",
+            "footprint_id": "BoardLab:Zigbee_Module_8P_AntennaKeepout",
+            "value": "E18-MS1-PCB",
+            "block_id": "blk_radio",
+            "x": 72,
+            "y": 14,
+            "placement_mm": {
+              "x": 39.2,
+              "y": 12,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "R3",
+            "symbol_id": "resistor",
+            "part_id": "res_1k",
+            "footprint_id": "BoardLab:R_0805_2012Metric",
+            "value": "1k",
+            "block_id": "blk_radio",
+            "x": 99,
+            "y": 6,
+            "placement_mm": {
+              "x": 32,
+              "y": 4.5,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "D1",
+            "symbol_id": "led",
+            "part_id": "led_green",
+            "footprint_id": "BoardLab:LED_0805_2012Metric",
+            "value": "Green LED",
+            "block_id": "blk_radio",
+            "x": 99,
+            "y": 14,
+            "placement_mm": {
+              "x": 37.8,
+              "y": 4.5,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "J2",
+            "symbol_id": "swd_header",
+            "part_id": "swd_hdr_4p",
+            "footprint_id": "BoardLab:PinHeader_1x04_P2.54mm",
+            "value": "SWD 1x4",
+            "block_id": "blk_debug",
+            "x": 99,
+            "y": 25,
+            "placement_mm": {
+              "x": 29.8,
+              "y": 20.6,
+              "rot": 0
+            }
+          }
+        ],
+        "nets": [
+          {
+            "name": "VBUS",
+            "pins": [
+              "J1.1",
+              "U2.1",
+              "U2.3",
+              "U1.1",
+              "C1.1"
+            ]
+          },
+          {
+            "name": "GND",
+            "pins": [
+              "J1.2",
+              "R1.2",
+              "R2.2",
+              "C1.2",
+              "U2.2",
+              "C2.2",
+              "U1.2",
+              "C3.2",
+              "U3.2",
+              "D1.2",
+              "J2.4"
+            ]
+          },
+          {
+            "name": "3V3",
+            "pins": [
+              "U2.4",
+              "C2.1",
+              "U1.7",
+              "C3.1",
+              "U3.1",
+              "J2.1"
+            ]
+          },
+          {
+            "name": "USB_DP",
+            "pins": [
+              "J1.3",
+              "U1.3"
+            ]
+          },
+          {
+            "name": "USB_DM",
+            "pins": [
+              "J1.4",
+              "U1.4"
+            ]
+          },
+          {
+            "name": "CC1",
+            "pins": [
+              "J1.5",
+              "R1.1"
+            ]
+          },
+          {
+            "name": "CC2",
+            "pins": [
+              "J1.6",
+              "R2.1"
+            ]
+          },
+          {
+            "name": "UART_HOST_TX",
+            "pins": [
+              "U1.5",
+              "U3.4"
+            ]
+          },
+          {
+            "name": "UART_HOST_RX",
+            "pins": [
+              "U3.3",
+              "U1.6"
+            ]
+          },
+          {
+            "name": "RADIO_nRST",
+            "pins": [
+              "U1.8",
+              "U3.5"
+            ]
+          },
+          {
+            "name": "LED_DRIVE",
+            "pins": [
+              "U3.6",
+              "R3.1"
+            ]
+          },
+          {
+            "name": "LED_ANODE",
+            "pins": [
+              "R3.2",
+              "D1.1"
+            ]
+          },
+          {
+            "name": "SWDIO",
+            "pins": [
+              "U3.7",
+              "J2.2"
+            ]
+          },
+          {
+            "name": "SWCLK",
+            "pins": [
+              "U3.8",
+              "J2.3"
+            ]
+          }
+        ],
+        "no_connects": []
+      }
+    }
+  },
+  "ch340c": {
+    "format": "boardlab-project",
+    "version": 1,
+    "project": {
+      "version": 1,
+      "meta": {
+        "id": "zigbee-dongle",
+        "name": "Zigbee 3.0 USB Dongle",
+        "description": "Compact 2-layer USB-to-Zigbee 3.0 coordinator dongle with CP2102N bridge, 3.3V LDO, status LED, SWD debug header, and PCB-edge antenna copper keepout.",
+        "board_mm": {
+          "width": 52,
+          "height": 24,
+          "layers": 2
+        }
+      },
+      "requirements": {
+        "power_source": {
+          "key": "power_source",
+          "label": "Power source",
+          "value": "USB 5V bus-powered → 3.3V LDO",
+          "status": "confirmed",
+          "note": "5V VBUS regulated to clean 3.3V rail for UART bridge & Zigbee radio."
+        },
+        "usb_connector": {
+          "key": "usb_connector",
+          "label": "USB connector",
+          "value": "USB-C",
+          "status": "confirmed",
+          "options": [
+            "USB-C",
+            "USB-A"
+          ],
+          "note": "USB-C receptacle with dual 5.1 kΩ CC1/CC2 pull-downs for host 5V."
+        },
+        "radio_protocol": {
+          "key": "radio_protocol",
+          "label": "Wireless protocol",
+          "value": "Zigbee 3.0 (2.4 GHz)",
+          "status": "confirmed",
+          "note": "Castellated 2.4 GHz module placed at board edge with full copper keepout under PCB antenna."
+        },
+        "enclosure_size": {
+          "key": "enclosure_size",
+          "label": "Board outline",
+          "value": "52 × 24 mm · 2-layer FR-4",
+          "status": "assumed",
+          "note": "Defaulted to slim USB dongle form factor; confirm if mounting holes or larger shell needed."
+        },
+        "debug_header": {
+          "key": "debug_header",
+          "label": "Debug / flash header",
+          "value": "4-pin 2.54 mm SWD header",
+          "status": "assumed",
+          "note": "Defaulted to 2.54 mm SWD header for firmware flashing."
+        },
+        "status_led": {
+          "key": "status_led",
+          "label": "Status LED",
+          "value": "Green 0805 LED + 1 kΩ resistor",
+          "status": "assumed",
+          "note": "Driven by Zigbee module GPIO pin 6."
+        },
+        "cert_target": {
+          "key": "cert_target",
+          "label": "EMC / regulatory target",
+          "value": "",
+          "status": "open",
+          "note": "Open question: personal prototype or pre-certified module target for CE/FCC?"
+        }
+      },
+      "blocks": [
+        {
+          "id": "blk_usb",
+          "name": "USB Interface",
+          "role": "USB-C receptacle + 5.1k CC1/CC2",
+          "x": 4,
+          "y": 12,
+          "w": 23,
+          "h": 13,
+          "requirements": [
+            "usb_connector",
+            "power_source"
+          ],
+          "refs": [
+            "J1",
+            "R1",
+            "R2"
+          ],
+          "links": [
+            {
+              "to": "blk_power",
+              "label": "VBUS 5V"
+            },
+            {
+              "to": "blk_uart",
+              "label": "USB D+/D-"
+            }
+          ]
+        },
+        {
+          "id": "blk_power",
+          "name": "3.3V LDO Regulator",
+          "role": "5V → 3.3V (600 mA) + 10 µF bulk caps",
+          "x": 38,
+          "y": 3,
+          "w": 23,
+          "h": 12,
+          "requirements": [
+            "power_source"
+          ],
+          "refs": [
+            "U2",
+            "C1",
+            "C2"
+          ],
+          "links": [
+            {
+              "to": "blk_uart",
+              "label": "3V3 rail"
+            },
+            {
+              "to": "blk_radio",
+              "label": "3V3 rail"
+            }
+          ]
+        },
+        {
+          "id": "blk_uart",
+          "name": "USB–UART Bridge",
+          "role": "CP2102N serial bridge + 100 nF decoupling",
+          "x": 38,
+          "y": 21,
+          "w": 23,
+          "h": 12,
+          "requirements": [
+            "usb_connector"
+          ],
+          "refs": [
+            "U1",
+            "C3"
+          ],
+          "links": [
+            {
+              "to": "blk_radio",
+              "label": "UART + nRST"
+            }
+          ]
+        },
+        {
+          "id": "blk_radio",
+          "name": "Zigbee 2.4 GHz Radio",
+          "role": "Radio module + antenna keepout + status LED",
+          "x": 73,
+          "y": 7,
+          "w": 24,
+          "h": 14,
+          "requirements": [
+            "radio_protocol",
+            "status_led"
+          ],
+          "refs": [
+            "U3",
+            "R3",
+            "D1"
+          ],
+          "links": [
+            {
+              "to": "blk_debug",
+              "label": "SWD"
+            }
+          ]
+        },
+        {
+          "id": "blk_debug",
+          "name": "SWD Debug Header",
+          "role": "4-pin 2.54 mm programming interface",
+          "x": 73,
+          "y": 26,
+          "w": 24,
+          "h": 10,
+          "requirements": [
+            "debug_header"
+          ],
+          "refs": [
+            "J2"
+          ],
+          "links": []
+        }
+      ],
+      "schematic": {
+        "symbols": [
+          {
+            "ref": "J1",
+            "symbol_id": "usb_c_6p",
+            "part_id": "usb_c_6p",
+            "footprint_id": "BoardLab:USB_C_Receptacle_6P_SMD",
+            "value": "USB-C 2.0",
+            "block_id": "blk_usb",
+            "role": "usb_connector",
+            "x": 4,
+            "y": 14,
+            "placement_mm": {
+              "x": 4.8,
+              "y": 12,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "R1",
+            "symbol_id": "resistor",
+            "part_id": "res_5k1",
+            "footprint_id": "BoardLab:R_0805_2012Metric",
+            "value": "5.1k",
+            "block_id": "blk_usb",
+            "role": "usb_cc_pulldown",
+            "cc_channel": "CC1",
+            "x": 20,
+            "y": 30,
+            "placement_mm": {
+              "x": 11.6,
+              "y": 16,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "R2",
+            "symbol_id": "resistor",
+            "part_id": "res_5k1",
+            "footprint_id": "BoardLab:R_0805_2012Metric",
+            "value": "5.1k",
+            "block_id": "blk_usb",
+            "role": "usb_cc_pulldown",
+            "cc_channel": "CC2",
+            "x": 20,
+            "y": 36,
+            "placement_mm": {
+              "x": 11.6,
+              "y": 20,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "U2",
+            "symbol_id": "ldo_3v3",
+            "part_id": "ap2112k_3v3",
+            "footprint_id": "BoardLab:SOT-23-5_LDO_4P",
+            "value": "AP2112K-3.3",
+            "block_id": "blk_power",
+            "x": 37,
+            "y": 2,
+            "placement_mm": {
+              "x": 18,
+              "y": 6.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "C1",
+            "symbol_id": "capacitor",
+            "part_id": "cap_10u",
+            "footprint_id": "BoardLab:C_0805_2012Metric",
+            "value": "10uF",
+            "block_id": "blk_power",
+            "x": 18,
+            "y": 3,
+            "placement_mm": {
+              "x": 11.6,
+              "y": 5.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "C2",
+            "symbol_id": "capacitor",
+            "part_id": "cap_10u",
+            "footprint_id": "BoardLab:C_0805_2012Metric",
+            "value": "10uF",
+            "block_id": "blk_power",
+            "x": 59,
+            "y": 3,
+            "placement_mm": {
+              "x": 24.8,
+              "y": 5.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "U1",
+            "symbol_id": "usb_uart_bridge",
+            "part_id": "ch340c",
+            "footprint_id": "BoardLab:SOIC-8_Bridge_P1.5mm",
+            "value": "CH340C",
+            "block_id": "blk_uart",
+            "x": 36,
+            "y": 17,
+            "placement_mm": {
+              "x": 20.8,
+              "y": 15,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "C3",
+            "symbol_id": "capacitor",
+            "part_id": "cap_100n",
+            "footprint_id": "BoardLab:C_0805_2012Metric",
+            "value": "100nF",
+            "block_id": "blk_uart",
+            "x": 39,
+            "y": 34,
+            "placement_mm": {
+              "x": 28.4,
+              "y": 11.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "U3",
+            "symbol_id": "zigbee_module",
+            "part_id": "zigbee_e18",
+            "footprint_id": "BoardLab:Zigbee_Module_8P_AntennaKeepout",
+            "value": "E18-MS1-PCB",
+            "block_id": "blk_radio",
+            "x": 72,
+            "y": 14,
+            "placement_mm": {
+              "x": 39.2,
+              "y": 12,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "R3",
+            "symbol_id": "resistor",
+            "part_id": "res_1k",
+            "footprint_id": "BoardLab:R_0805_2012Metric",
+            "value": "1k",
+            "block_id": "blk_radio",
+            "x": 99,
+            "y": 6,
+            "placement_mm": {
+              "x": 32,
+              "y": 4.5,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "D1",
+            "symbol_id": "led",
+            "part_id": "led_green",
+            "footprint_id": "BoardLab:LED_0805_2012Metric",
+            "value": "Green LED",
+            "block_id": "blk_radio",
+            "x": 99,
+            "y": 14,
+            "placement_mm": {
+              "x": 37.8,
+              "y": 4.5,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "J2",
+            "symbol_id": "swd_header",
+            "part_id": "swd_hdr_4p",
+            "footprint_id": "BoardLab:PinHeader_1x04_P2.54mm",
+            "value": "SWD 1x4",
+            "block_id": "blk_debug",
+            "x": 99,
+            "y": 25,
+            "placement_mm": {
+              "x": 29.8,
+              "y": 20.6,
+              "rot": 0
+            }
+          }
+        ],
+        "nets": [
+          {
+            "name": "VBUS",
+            "pins": [
+              "J1.1",
+              "U2.1",
+              "U2.3",
+              "U1.1",
+              "C1.1"
+            ]
+          },
+          {
+            "name": "GND",
+            "pins": [
+              "J1.2",
+              "R1.2",
+              "R2.2",
+              "C1.2",
+              "U2.2",
+              "C2.2",
+              "U1.2",
+              "C3.2",
+              "U3.2",
+              "D1.2",
+              "J2.4"
+            ]
+          },
+          {
+            "name": "3V3",
+            "pins": [
+              "U2.4",
+              "C2.1",
+              "U1.7",
+              "C3.1",
+              "U3.1",
+              "J2.1"
+            ]
+          },
+          {
+            "name": "USB_DP",
+            "pins": [
+              "J1.3",
+              "U1.3"
+            ]
+          },
+          {
+            "name": "USB_DM",
+            "pins": [
+              "J1.4",
+              "U1.4"
+            ]
+          },
+          {
+            "name": "CC1",
+            "pins": [
+              "J1.5",
+              "R1.1"
+            ]
+          },
+          {
+            "name": "CC2",
+            "pins": [
+              "J1.6",
+              "R2.1"
+            ]
+          },
+          {
+            "name": "UART_HOST_TX",
+            "pins": [
+              "U1.5",
+              "U3.4"
+            ]
+          },
+          {
+            "name": "UART_HOST_RX",
+            "pins": [
+              "U3.3",
+              "U1.6"
+            ]
+          },
+          {
+            "name": "RADIO_nRST",
+            "pins": [
+              "U1.8",
+              "U3.5"
+            ]
+          },
+          {
+            "name": "LED_DRIVE",
+            "pins": [
+              "U3.6",
+              "R3.1"
+            ]
+          },
+          {
+            "name": "LED_ANODE",
+            "pins": [
+              "R3.2",
+              "D1.1"
+            ]
+          },
+          {
+            "name": "SWDIO",
+            "pins": [
+              "U3.7",
+              "J2.2"
+            ]
+          },
+          {
+            "name": "SWCLK",
+            "pins": [
+              "U3.8",
+              "J2.3"
+            ]
+          }
+        ],
+        "no_connects": []
+      }
+    }
+  },
+  "e180": {
+    "format": "boardlab-project",
+    "version": 1,
+    "project": {
+      "version": 1,
+      "meta": {
+        "id": "zigbee-dongle",
+        "name": "Zigbee 3.0 USB Dongle",
+        "description": "Compact 2-layer USB-to-Zigbee 3.0 coordinator dongle with CP2102N bridge, 3.3V LDO, status LED, SWD debug header, and PCB-edge antenna copper keepout.",
+        "board_mm": {
+          "width": 52,
+          "height": 24,
+          "layers": 2
+        }
+      },
+      "requirements": {
+        "power_source": {
+          "key": "power_source",
+          "label": "Power source",
+          "value": "USB 5V bus-powered → 3.3V LDO",
+          "status": "confirmed",
+          "note": "5V VBUS regulated to clean 3.3V rail for UART bridge & Zigbee radio."
+        },
+        "usb_connector": {
+          "key": "usb_connector",
+          "label": "USB connector",
+          "value": "USB-C",
+          "status": "confirmed",
+          "options": [
+            "USB-C",
+            "USB-A"
+          ],
+          "note": "USB-C receptacle with dual 5.1 kΩ CC1/CC2 pull-downs for host 5V."
+        },
+        "radio_protocol": {
+          "key": "radio_protocol",
+          "label": "Wireless protocol",
+          "value": "Zigbee 3.0 (2.4 GHz)",
+          "status": "confirmed",
+          "note": "Castellated 2.4 GHz module placed at board edge with full copper keepout under PCB antenna."
+        },
+        "enclosure_size": {
+          "key": "enclosure_size",
+          "label": "Board outline",
+          "value": "52 × 24 mm · 2-layer FR-4",
+          "status": "assumed",
+          "note": "Defaulted to slim USB dongle form factor; confirm if mounting holes or larger shell needed."
+        },
+        "debug_header": {
+          "key": "debug_header",
+          "label": "Debug / flash header",
+          "value": "4-pin 2.54 mm SWD header",
+          "status": "assumed",
+          "note": "Defaulted to 2.54 mm SWD header for firmware flashing."
+        },
+        "status_led": {
+          "key": "status_led",
+          "label": "Status LED",
+          "value": "Green 0805 LED + 1 kΩ resistor",
+          "status": "assumed",
+          "note": "Driven by Zigbee module GPIO pin 6."
+        },
+        "cert_target": {
+          "key": "cert_target",
+          "label": "EMC / regulatory target",
+          "value": "",
+          "status": "open",
+          "note": "Open question: personal prototype or pre-certified module target for CE/FCC?"
+        }
+      },
+      "blocks": [
+        {
+          "id": "blk_usb",
+          "name": "USB Interface",
+          "role": "USB-C receptacle + 5.1k CC1/CC2",
+          "x": 4,
+          "y": 12,
+          "w": 23,
+          "h": 13,
+          "requirements": [
+            "usb_connector",
+            "power_source"
+          ],
+          "refs": [
+            "J1",
+            "R1",
+            "R2"
+          ],
+          "links": [
+            {
+              "to": "blk_power",
+              "label": "VBUS 5V"
+            },
+            {
+              "to": "blk_uart",
+              "label": "USB D+/D-"
+            }
+          ]
+        },
+        {
+          "id": "blk_power",
+          "name": "3.3V LDO Regulator",
+          "role": "5V → 3.3V (600 mA) + 10 µF bulk caps",
+          "x": 38,
+          "y": 3,
+          "w": 23,
+          "h": 12,
+          "requirements": [
+            "power_source"
+          ],
+          "refs": [
+            "U2",
+            "C1",
+            "C2"
+          ],
+          "links": [
+            {
+              "to": "blk_uart",
+              "label": "3V3 rail"
+            },
+            {
+              "to": "blk_radio",
+              "label": "3V3 rail"
+            }
+          ]
+        },
+        {
+          "id": "blk_uart",
+          "name": "USB–UART Bridge",
+          "role": "CP2102N serial bridge + 100 nF decoupling",
+          "x": 38,
+          "y": 21,
+          "w": 23,
+          "h": 12,
+          "requirements": [
+            "usb_connector"
+          ],
+          "refs": [
+            "U1",
+            "C3"
+          ],
+          "links": [
+            {
+              "to": "blk_radio",
+              "label": "UART + nRST"
+            }
+          ]
+        },
+        {
+          "id": "blk_radio",
+          "name": "Zigbee 2.4 GHz Radio",
+          "role": "Radio module + antenna keepout + status LED",
+          "x": 73,
+          "y": 7,
+          "w": 24,
+          "h": 14,
+          "requirements": [
+            "radio_protocol",
+            "status_led"
+          ],
+          "refs": [
+            "U3",
+            "R3",
+            "D1"
+          ],
+          "links": [
+            {
+              "to": "blk_debug",
+              "label": "SWD"
+            }
+          ]
+        },
+        {
+          "id": "blk_debug",
+          "name": "SWD Debug Header",
+          "role": "4-pin 2.54 mm programming interface",
+          "x": 73,
+          "y": 26,
+          "w": 24,
+          "h": 10,
+          "requirements": [
+            "debug_header"
+          ],
+          "refs": [
+            "J2"
+          ],
+          "links": []
+        }
+      ],
+      "schematic": {
+        "symbols": [
+          {
+            "ref": "J1",
+            "symbol_id": "usb_c_6p",
+            "part_id": "usb_c_6p",
+            "footprint_id": "BoardLab:USB_C_Receptacle_6P_SMD",
+            "value": "USB-C 2.0",
+            "block_id": "blk_usb",
+            "role": "usb_connector",
+            "x": 4,
+            "y": 14,
+            "placement_mm": {
+              "x": 4.8,
+              "y": 12,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "R1",
+            "symbol_id": "resistor",
+            "part_id": "res_5k1",
+            "footprint_id": "BoardLab:R_0805_2012Metric",
+            "value": "5.1k",
+            "block_id": "blk_usb",
+            "role": "usb_cc_pulldown",
+            "cc_channel": "CC1",
+            "x": 20,
+            "y": 30,
+            "placement_mm": {
+              "x": 11.6,
+              "y": 16,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "R2",
+            "symbol_id": "resistor",
+            "part_id": "res_5k1",
+            "footprint_id": "BoardLab:R_0805_2012Metric",
+            "value": "5.1k",
+            "block_id": "blk_usb",
+            "role": "usb_cc_pulldown",
+            "cc_channel": "CC2",
+            "x": 20,
+            "y": 36,
+            "placement_mm": {
+              "x": 11.6,
+              "y": 20,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "U2",
+            "symbol_id": "ldo_3v3",
+            "part_id": "ap2112k_3v3",
+            "footprint_id": "BoardLab:SOT-23-5_LDO_4P",
+            "value": "AP2112K-3.3",
+            "block_id": "blk_power",
+            "x": 37,
+            "y": 2,
+            "placement_mm": {
+              "x": 18,
+              "y": 6.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "C1",
+            "symbol_id": "capacitor",
+            "part_id": "cap_10u",
+            "footprint_id": "BoardLab:C_0805_2012Metric",
+            "value": "10uF",
+            "block_id": "blk_power",
+            "x": 18,
+            "y": 3,
+            "placement_mm": {
+              "x": 11.6,
+              "y": 5.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "C2",
+            "symbol_id": "capacitor",
+            "part_id": "cap_10u",
+            "footprint_id": "BoardLab:C_0805_2012Metric",
+            "value": "10uF",
+            "block_id": "blk_power",
+            "x": 59,
+            "y": 3,
+            "placement_mm": {
+              "x": 24.8,
+              "y": 5.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "U1",
+            "symbol_id": "usb_uart_bridge",
+            "part_id": "cp2102n",
+            "footprint_id": "BoardLab:SOIC-8_Bridge_P1.5mm",
+            "value": "CP2102N",
+            "block_id": "blk_uart",
+            "x": 36,
+            "y": 17,
+            "placement_mm": {
+              "x": 20.8,
+              "y": 15,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "C3",
+            "symbol_id": "capacitor",
+            "part_id": "cap_100n",
+            "footprint_id": "BoardLab:C_0805_2012Metric",
+            "value": "100nF",
+            "block_id": "blk_uart",
+            "x": 39,
+            "y": 34,
+            "placement_mm": {
+              "x": 28.4,
+              "y": 11.2,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "U3",
+            "symbol_id": "zigbee_module",
+            "part_id": "zigbee_efr32",
+            "footprint_id": "BoardLab:Zigbee_Module_Pro_8P_AntennaKeepout",
+            "value": "E180-ZG120B",
+            "block_id": "blk_radio",
+            "x": 72,
+            "y": 14,
+            "placement_mm": {
+              "x": 39.2,
+              "y": 12,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "R3",
+            "symbol_id": "resistor",
+            "part_id": "res_1k",
+            "footprint_id": "BoardLab:R_0805_2012Metric",
+            "value": "1k",
+            "block_id": "blk_radio",
+            "x": 99,
+            "y": 6,
+            "placement_mm": {
+              "x": 32,
+              "y": 4.5,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "D1",
+            "symbol_id": "led",
+            "part_id": "led_green",
+            "footprint_id": "BoardLab:LED_0805_2012Metric",
+            "value": "Green LED",
+            "block_id": "blk_radio",
+            "x": 99,
+            "y": 14,
+            "placement_mm": {
+              "x": 37.8,
+              "y": 4.5,
+              "rot": 0
+            }
+          },
+          {
+            "ref": "J2",
+            "symbol_id": "swd_header",
+            "part_id": "swd_hdr_4p",
+            "footprint_id": "BoardLab:PinHeader_1x04_P2.54mm",
+            "value": "SWD 1x4",
+            "block_id": "blk_debug",
+            "x": 99,
+            "y": 25,
+            "placement_mm": {
+              "x": 29.8,
+              "y": 20.6,
+              "rot": 0
+            }
+          }
+        ],
+        "nets": [
+          {
+            "name": "VBUS",
+            "pins": [
+              "J1.1",
+              "U2.1",
+              "U2.3",
+              "U1.1",
+              "C1.1"
+            ]
+          },
+          {
+            "name": "GND",
+            "pins": [
+              "J1.2",
+              "R1.2",
+              "R2.2",
+              "C1.2",
+              "U2.2",
+              "C2.2",
+              "U1.2",
+              "C3.2",
+              "U3.2",
+              "D1.2",
+              "J2.4"
+            ]
+          },
+          {
+            "name": "3V3",
+            "pins": [
+              "U2.4",
+              "C2.1",
+              "U1.7",
+              "C3.1",
+              "U3.1",
+              "J2.1"
+            ]
+          },
+          {
+            "name": "USB_DP",
+            "pins": [
+              "J1.3",
+              "U1.3"
+            ]
+          },
+          {
+            "name": "USB_DM",
+            "pins": [
+              "J1.4",
+              "U1.4"
+            ]
+          },
+          {
+            "name": "CC1",
+            "pins": [
+              "J1.5",
+              "R1.1"
+            ]
+          },
+          {
+            "name": "CC2",
+            "pins": [
+              "J1.6",
+              "R2.1"
+            ]
+          },
+          {
+            "name": "UART_HOST_TX",
+            "pins": [
+              "U1.5",
+              "U3.4"
+            ]
+          },
+          {
+            "name": "UART_HOST_RX",
+            "pins": [
+              "U3.3",
+              "U1.6"
+            ]
+          },
+          {
+            "name": "RADIO_nRST",
+            "pins": [
+              "U1.8",
+              "U3.5"
+            ]
+          },
+          {
+            "name": "LED_DRIVE",
+            "pins": [
+              "U3.6",
+              "R3.1"
+            ]
+          },
+          {
+            "name": "LED_ANODE",
+            "pins": [
+              "R3.2",
+              "D1.1"
+            ]
+          },
+          {
+            "name": "SWDIO",
+            "pins": [
+              "U3.7",
+              "J2.2"
+            ]
+          },
+          {
+            "name": "SWCLK",
+            "pins": [
+              "U3.8",
+              "J2.3"
+            ]
+          }
+        ],
+        "no_connects": []
+      }
+    }
+  }
+}

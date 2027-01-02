@@ -230,13 +230,13 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
           ref: 'J1',
           symbol_id: isUsbA ? 'usb_a_4p' : 'usb_c_6p',
           part_id: isUsbA ? 'usb_a_4p' : 'usb_c_6p',
-          footprint_id: isUsbA ? 'BoardLab:USB_A_Plug_4P_TH' : 'BoardLab:USB_C_Receptacle_6P_SMD',
+          footprint_id: isUsbA ? 'BoardLab:USB_A_Molex_48037-2200_Horizontal' : 'BoardLab:USB_C_Receptacle_HRO_TYPE-C-31-M-12',
           value: isUsbA ? 'USB-A Plug' : 'USB-C 2.0',
           block_id: 'blk_usb',
           role: 'usb_connector',
           x: 4,
           y: 14,
-          placement_mm: { x: 4.8, y: 12.0, rot: 0 },
+          placement_mm: { x: 4.4, y: 12.0, rot: 0 },
         },
         ...(isUsbA
           ? []
@@ -252,7 +252,7 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
                 cc_channel: 'CC1',
                 x: 20,
                 y: 30,
-                placement_mm: { x: 11.6, y: 16.0, rot: 0 },
+                placement_mm: { x: 13.2, y: 11.0, rot: 0 },
               },
               {
                 ref: 'R2',
@@ -265,19 +265,19 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
                 cc_channel: 'CC2',
                 x: 20,
                 y: 36,
-                placement_mm: { x: 11.6, y: 20.0, rot: 0 },
+                placement_mm: { x: 13.2, y: 14.5, rot: 0 },
               },
             ]),
         {
           ref: 'U2',
           symbol_id: 'ldo_3v3',
           part_id: 'ap2112k_3v3',
-          footprint_id: 'BoardLab:SOT-23-5_LDO_4P',
+          footprint_id: 'BoardLab:SOT-23-5',
           value: 'AP2112K-3.3',
           block_id: 'blk_power',
           x: 37,
           y: 2,
-          placement_mm: { x: 18.0, y: 6.2, rot: 0 },
+          placement_mm: { x: 18.5, y: 4.5, rot: 0 },
         },
         {
           ref: 'C1',
@@ -288,7 +288,7 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
           block_id: 'blk_power',
           x: 18,
           y: 3,
-          placement_mm: { x: 11.6, y: 5.2, rot: 0 },
+          placement_mm: { x: 13.5, y: 4.5, rot: 0 },
         },
         {
           ref: 'C2',
@@ -299,18 +299,18 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
           block_id: 'blk_power',
           x: 59,
           y: 3,
-          placement_mm: { x: 24.8, y: 5.2, rot: 0 },
+          placement_mm: { x: 23.2, y: 4.5, rot: 0 },
         },
         {
           ref: 'U1',
           symbol_id: 'usb_uart_bridge',
           part_id: 'cp2102n',
-          footprint_id: 'BoardLab:SOIC-8_Bridge_P1.5mm',
+          footprint_id: 'BoardLab:QFN-28-1EP_5x5mm_P0.5mm_EP3.35x3.35mm',
           value: 'CP2102N',
           block_id: 'blk_uart',
           x: 36,
           y: 17,
-          placement_mm: { x: 20.8, y: 15.0, rot: 0 },
+          placement_mm: { x: 20.0, y: 13.0, rot: 0 },
         },
         {
           ref: 'C3',
@@ -321,18 +321,18 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
           block_id: 'blk_uart',
           x: 39,
           y: 34,
-          placement_mm: { x: 28.4, y: 11.2, rot: 0 },
+          placement_mm: { x: 13.2, y: 18.0, rot: 0 },
         },
         {
           ref: 'U3',
           symbol_id: 'zigbee_module',
           part_id: 'zigbee_e18',
-          footprint_id: 'BoardLab:Zigbee_Module_8P_AntennaKeepout',
+          footprint_id: 'BoardLab:E18-MS1-PCB',
           value: 'E18-MS1-PCB',
           block_id: 'blk_radio',
           x: 72,
           y: 14,
-          placement_mm: { x: 39.2, y: 12.0, rot: 0 },
+          placement_mm: { x: 38.4, y: 12.0, rot: 0 },
         },
         {
           ref: 'R3',
@@ -343,7 +343,7 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
           block_id: 'blk_radio',
           x: 99,
           y: 6,
-          placement_mm: { x: 32.0, y: 4.5, rot: 0 },
+          placement_mm: { x: 29.0, y: 2.0, rot: 0 },
         },
         {
           ref: 'D1',
@@ -354,7 +354,7 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
           block_id: 'blk_radio',
           x: 99,
           y: 14,
-          placement_mm: { x: 37.8, y: 4.5, rot: 0 },
+          placement_mm: { x: 34.0, y: 2.0, rot: 0 },
         },
         {
           ref: 'J2',
@@ -365,7 +365,7 @@ export function createZigbeeProject({ usbConnector = 'USB-C', injectUartConflict
           block_id: 'blk_debug',
           x: 99,
           y: 25,
-          placement_mm: { x: 29.8, y: 20.6, rot: 0 },
+          placement_mm: { x: 18.5, y: 21.3, rot: 0 },
         },
       ],
       nets: [
@@ -557,8 +557,8 @@ function propagateUsbConnectorSwap(project, targetUsb, { footprintOverride = nul
   } else {
     // Ensure tagged CC1 and CC2 pull-down resistors exist (allocate fresh unused R* ref if R1/R2 occupied!)
     const ccDefs = [
-      { preferredRef: 'R1', channel: 'CC1', y: 30, py: 16.0, jPin: `${ref}.5` },
-      { preferredRef: 'R2', channel: 'CC2', y: 36, py: 20.0, jPin: `${ref}.6` },
+      { preferredRef: 'R1', channel: 'CC1', y: 30, py: 11.0, jPin: `${ref}.5` },
+      { preferredRef: 'R2', channel: 'CC2', y: 36, py: 14.5, jPin: `${ref}.6` },
     ];
     for (const cc of ccDefs) {
       let existingCc = project.schematic.symbols.find(
@@ -579,7 +579,7 @@ function propagateUsbConnectorSwap(project, targetUsb, { footprintOverride = nul
           cc_channel: cc.channel,
           x: 20,
           y: cc.y,
-          placement_mm: { x: 11.6, y: cc.py, rot: 0 },
+          placement_mm: { x: 13.2, y: cc.py, rot: 0 },
         };
         project.schematic.symbols.push(existingCc);
         addedRefs.push(chosenRef);
@@ -816,7 +816,7 @@ export function bindPart(project, { ref, part, footprint_id = null } = {}) {
   } else if (catPart) {
     if (catPart.symbol_id !== sym.symbol_id) {
       throw new Error(
-        `Part "${catPart.mpn}" (${catPart.lcsc}) uses symbol "${catPart.symbol_id}", which is incompatible with ${r} ("${sym.symbol_id}").`
+        `Part "${catPart.mpn}" (${catPart.lcsc}) uses symbol "${catPart.symbol_id}", which is incompatible with ${r} ("${sym.symbol_id}"). Add a "${catPart.symbol_id}" symbol with add_symbol instead.`
       );
     }
     sym.part_id = catPart.id;

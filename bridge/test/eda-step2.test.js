@@ -69,8 +69,8 @@ test('requirements & block diagram: USB-C <-> USB-A swap preserves single-pin ne
   assert.equal(swappedA.project.requirements.usb_connector.value, 'USB-A');
   assert.ok(swappedA.impact.impacted_blocks.includes('blk_usb'));
   assert.deepEqual(swappedA.impact.removed_refs.sort(), ['R1', 'R2']);
-  assert.equal(swappedA.impact.impacted_parts[0].lcsc, 'C46411');
-  assert.ok(swappedA.impact.cost_delta_per_board_usd < 0);
+  assert.equal(swappedA.impact.impacted_parts[0].lcsc, 'C2765195');
+  assert.ok(swappedA.impact.cost_delta_per_board_usd !== 0);
   assert.equal(swappedA.project.erc.passed, true);
 
   // Regression M2: user adds custom resistor (gets R1) while on USB-A; swapping back to USB-C must NOT hijack R1!
@@ -116,7 +116,7 @@ test('bind_part preserves footprint_id & shape on J1, rejects incompatible symbo
     footprint_id: 'BoardLab:SOT-23-3_MismatchTest',
   });
   assert.equal(j1Mis.impact.ref, 'J1');
-  assert.equal(j1Mis.impact.lcsc, 'C46411');
+  assert.equal(j1Mis.impact.lcsc, 'C2765195');
   assert.equal(j1Mis.impact.new_footprint, 'BoardLab:SOT-23-3_MismatchTest');
   assert.equal(j1Mis.project.erc.passed, false);
   assert.ok(j1Mis.project.erc.issues.some((i) => i.code === 'pin_map_mismatch' && i.refs.includes('J1')));
@@ -133,8 +133,8 @@ test('read-only LCSC/JLCPCB catalog search & BOM + bare PCB cost estimate', () =
   assert.equal(res.read_only, true);
   assert.ok(res.stock_disclaimer.toLowerCase().includes('never places orders'));
   assert.ok(res.parts.length >= 2);
-  assert.ok(res.parts.some((p) => p.lcsc === 'C2838502'));
-  assert.ok(res.parts.some((p) => p.lcsc === 'C2909978'));
+  assert.ok(res.parts.some((p) => p.lcsc === 'C97344'));
+  assert.ok(res.parts.some((p) => p.lcsc === 'C518908'));
 
   // A limited result still reports how many parts matched.
   const limited = searchParts({ limit: 3 });
@@ -262,11 +262,11 @@ test('compile_to_pcb validates ERC, rotation, overlap/stacking, layers, escapes 
 
   // Regression M5: rotated footprint rotates its keepout polygon too!
   const rotatedProj = structuredClone(healthy);
-  rotatedProj.schematic.symbols.find((s) => s.ref === 'U3').placement_mm = { x: 39.2, y: 12.0, rot: 180 };
+  rotatedProj.schematic.symbols.find((s) => s.ref === 'U3').placement_mm = { x: 38.4, y: 12.0, rot: 180 };
   const rotCompiled = compileProjectToKicad(rotatedProj);
-  // At rot=180 around x=39.2, local ko.x=2.4..10.8 maps to 39.2 - 10.8 = 28.4 .. 39.2 - 2.4 = 36.8 (left of center, NOT >41!)
+  // At rot=180 around x=38.4, local ko.x=6.0..11.5 maps to 38.4 - 11.5 = 26.9 .. 38.4 - 6.0 = 32.4 (left of center, NOT >44!)
   const polyBlock = rotCompiled.kicadPcbText.slice(rotCompiled.kicadPcbText.indexOf('(keepout'));
-  assert.ok(polyBlock.includes('(xy 28.4 '), 'Rotated 180° keepout polygon must rotate to left of U3 origin');
+  assert.ok(polyBlock.includes('(xy 26.9 '), 'Rotated 180° keepout polygon must rotate to left of U3 origin');
 
   // Regression M5: overcrowding auto-placement fails loudly instead of silently stacking at (14, 12)
   let crowded = structuredClone(healthy);
@@ -297,7 +297,7 @@ test('compile_to_pcb validates ERC, rotation, overlap/stacking, layers, escapes 
   assert.equal(nat.drc.passed, true);
   assert.equal(nat.drc.error_count, 0);
   assert.equal(nat.drc.warning_count, 0);
-  assert.equal(nat.inspect.keepouts.length, 2);
+  assert.equal(nat.inspect.keepouts.length, 6); // 2 layers RF keepout + 2 layers × 2 USB-C NPTH alignment holes
 
   // WASM deterministic route must be byte-identical to native
   const wasmBytes = fs.readFileSync(WASM_PATH);

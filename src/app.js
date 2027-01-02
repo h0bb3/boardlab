@@ -36,7 +36,7 @@ import { zipFiles } from './doc/zip.js';
 import { createStore } from './doc/state.js';
 import { bomCsv } from './eda/bom.js';
 import { explainErcIssue, explainErcSummary } from './eda/erc.js';
-import { estimateProjectCost, PARTS_CATALOG, searchParts } from './eda/library.js';
+import { estimateProjectCost, getSymbol, PARTS_CATALOG, searchParts } from './eda/library.js';
 import { createRouterClient } from './router/client.js';
 import { toggleTheme } from './theme.js';
 import { boardCaptionParts, drcSelection, ercSelection } from './view/issues.js';
@@ -1373,6 +1373,8 @@ function renderPartsTab(proj, s, cost, act, pcbStale) {
             bindBtn = `<button type="button" class="mini-btn" data-bind-ref="${safeRef}" data-bind-part="${escapeHtml(
               p.id
             )}" ${s.busy ? 'disabled' : ''}>Bind → ${safeRef}</button>`;
+          } else if (symbols.some((sy) => getSymbol(sy.symbol_id)?.category === p.category)) {
+            bindBtn = `<span class="hint">Needs ${escapeHtml(p.symbol_id)}</span>`;
           }
           return (
             `<div class="part-card">` +

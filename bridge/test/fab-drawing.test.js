@@ -40,7 +40,7 @@ test('every demo is drawn to scale with each hole of the Drills table at its pla
   });
   const zigbee = { filename: compiled.filename, boardBytes: routed.routedBytes, inspect: routed.inspect };
   for (const [board, size, counts, finish] of [
-    [zigbee, [52, 24], [2, 4], ['ENIG', 'default']],
+    [zigbee, [52, 24], [5, 3, 2, 2, 2, 4], ['ENIG', 'default']],
     [await demo('ecc83'), [52.07, 46.355], [10, 2, 9, 8, 4], ['ENIG', 'default']],
     [await demo('sonde_xilinx'), [80.4, 43.18], [64, 4, 6], ['Immersion tin', 'board file']],
     [await demo('pic_programmer'), [160.02, 99.06], [9, 156, 6, 49, 3, 4, 3, 2, 2, 2, 2, 1, 6], ['ENIG', 'default']],
@@ -228,17 +228,17 @@ test('fab_drawing over MCP needs a current PCB, changes nothing and matches the 
   await call('compile_to_pcb');
   const before = await call('get_board_state');
   const open = await call('fab_drawing', {});
-  assert.deepEqual([open.target, open.width_mm, open.height_mm, open.total_holes, open.open_connections], ['current', 52, 24, 4, 30]);
+  assert.deepEqual([open.target, open.width_mm, open.height_mm, open.total_holes, open.open_connections], ['current', 52, 24, 10, 40]);
   assert.equal(open.title, 'Zigbee 3.0 USB Dongle');
   assert.deepEqual(await call('get_board_state'), before);
   await assert.rejects(call('fab_drawing', { target: 'proposal' }), /no pending/);
   await call('route_board', {});
   const pending = await call('fab_drawing', { target: 'proposal' });
-  assert.equal(pending.total_holes, 6);
+  assert.equal(pending.total_holes, 18);
   assert.equal(pending.filename, 'zigbee-dongle-proposal-fab-drawing.svg');
   assert.match(pending.warnings[0], /^Unapproved routing proposal/);
   assert.ok(pending.svg.includes('Proposal, not approved') && pending.svg.includes('Unapproved routing proposal'));
-  assert.equal((await call('fab_drawing', {})).total_holes, 4);
+  assert.equal((await call('fab_drawing', {})).total_holes, 10);
   const options = { solder_mask: 'Blue', surface_finish: 'OSP' };
   const drawing = await call('fab_drawing', options);
   const file = await call('export_files', { kind: 'fab_drawing', ...options });

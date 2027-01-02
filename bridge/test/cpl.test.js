@@ -20,11 +20,11 @@ test('CPL uses the compiled inspection in Gerber mm, with one row per reference'
   const csv = cplCsv({ inspect, boardBytes }, symbols);
   assert.ok(csv.startsWith(header));
   assert.equal(csv.split('\r\n').length, 14);
-  assert.ok(csv.includes('J1,USB-C 2.0,USB-C SMD,4.8,-12,0,Top\r\n'));
-  assert.ok(csv.includes('U3,E18-MS1-PCB,SMD Module 14×11 mm,39.2,-12,0,Top\r\n'));
-  assert.ok(csv.includes('R1,5.1k,0805,11.6,-16,270,Top\r\n'));
-  assert.ok(csv.includes('R2,5.1k,0805,11.6,-20,0,Top\r\n'));
-  assert.ok(csv.includes('U1,CP2102N,QFN-28 / Bridge-8P,20.8,-15,0,Top\r\n'));
+  assert.ok(csv.includes('J1,USB-C 2.0,USB-C 16P SMD,4.4,-12,0,Top\r\n'));
+  assert.ok(csv.includes('U3,E18-MS1-PCB,SMD Module 23×14.1 mm,38.4,-12,0,Top\r\n'));
+  assert.ok(csv.includes('R1,5.1k,0805,13.2,-11,270,Top\r\n'));
+  assert.ok(csv.includes('R2,5.1k,0805,13.2,-14.5,0,Top\r\n'));
+  assert.ok(csv.includes('U1,CP2102N,QFN-28-EP (5×5 mm),20,-13,0,Top\r\n'));
 });
 
 test('ECC83 keeps real rotations, uses centres instead of pin 1 and omits the four mounting holes', async () => {

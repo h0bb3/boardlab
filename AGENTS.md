@@ -77,7 +77,7 @@ non-obvious facts here in the same commit as the work.
   it back under the same filter. Typing and Clear must leave catalog
   results, board totals and revision history alone.
   An exact reference takes priority over substring matches. `C2` also
-  matches three LCSC numbers. Show the shared C1/C2 row first and keep
+  matches two LCSC numbers (`C23186`, `C21190`). Show the shared C1/C2 row first and keep
   the other rows in estimate order. Short lists can clamp the Parts
   panel's scroll position as you type. Preserve up to one panel of
   results space, with the pricing disclaimer directly below the matches.
@@ -146,7 +146,7 @@ non-obvious facts here in the same commit as the work.
   for a proposal's files returns them directly. Check and copper IDs are local
   to an inspection and may be reused after a revision or preview change.
 - **Open connections in Export** come from the approved PCB's inspection.
-  A preview with zero open connections can sit above a package with 30.
+  A preview with zero open connections can sit above a package with 40.
   Keep the approved revision visible with the files when the first notice
   scrolls away. Warn before and after generation without blocking it.
   Copper zones may complete connections when refilled in KiCad.
@@ -161,7 +161,7 @@ non-obvious facts here in the same commit as the work.
   at 390 × 844. MCP has no ZIP and keeps the JSON bundle.
 - **PCB comparisons** use net names across both inspections. A USB-C to
   USB-A recompile removes CC1 and CC2 and reduces GND's pin count. The drop
-  from 30 to 26 open connections requires no copper. Keep revision summaries
+  from 40 to 30 open connections requires no copper. Keep revision summaries
   neutral and reserve engine details and review prompts in `inspect_diff`
   for pending proposals. Count all changed nets before applying the list limit.
 - **PCB history** in both command queues shares immutable board snapshots
@@ -259,8 +259,8 @@ non-obvious facts here in the same commit as the work.
 - **Pick & place (`src/doc/cpl.js`)** shares placement data with 3D, but
   exports only the approved, up-to-date KiCad board. Use the actual PCB
   footprint origins in absolute Gerber mm, Y up. Zigbee J1 and U3 have
-  pin centroids several mm away from their placements at (4.8, −12)
-  and (39.2, −12). When the origin is a through-hole lead, fall back
+  pin centroids several mm away from their placements at (4.4, −12)
+  and (38.4, −12). When the origin is a through-hole lead, fall back
   to the inspected pin centre, e.g. ECC83 R1 at (136.271, −111.76).
   KiCad inspections give a blank footprint, zero rotation and a side
   inferred from pads.
@@ -458,8 +458,8 @@ non-obvious facts here in the same commit as the work.
   90° until the user turns the board, and takes the smaller panel on a tie. For
   the Zigbee board it gives 1 × 4 (52 × 96 mm), which is too narrow for V-score
   at JLCPCB (70 × 70 mm), so the warning is correct. Copper and overhanging parts
-  count only on sides that face another board or a rail. J1 sticks out 0.75 mm
-  (USB-C) or 6.5 mm (USB-A) by the estimated 3D bodies, so tabs avoid it too.
+  count only on sides that face another board or a rail. J1 sticks out 0.63 mm
+  (USB-C) or 14.35 mm (USB-A) by the estimated 3D bodies, so tabs avoid it too.
   Tabs need a straight edge on both boards, and holes follow a curved outline.
   The board size is exact and unrounded until shown, since an error repeats
   across the panel and changes what fits. Take it from `extremes`
@@ -562,7 +562,7 @@ non-obvious facts here in the same commit as the work.
   The same 13 nonempty layers, with only edge pixel differences. For
   chamfered pads with different X and Y margins follow 9.0.9, which
   resizes both axes where 9.0.2 uses the X margin alone. Sonde has
-  17 paste openings per face and Zigbee 40 on the front. Focused Chromium
+  17 paste openings per face and Zigbee 84 on the front. Focused Chromium
   checks accept `--gerbers`, `--gerbers-live` and `--gerbers-mirror`.
 - **Solder mask openings (`Opening` in `router/src/fabsrc.rs`)** come from the
   board file alone. The margin is the pad's own, else the footprint's, else
@@ -885,17 +885,17 @@ non-obvious facts here in the same commit as the work.
     sides. The push button (LCSC C318884) wires two diagonal lands only, which
     holds whichever pairs are joined inside. Stock and prices of the four parts
     added were read from lcsc.com on 2026-12-30.
-  - Eight catalog parts have stand-in footprints from the demo (`simplified` on
-    the footprint): both USB connectors, both regulators, both bridge ICs and
-    both Zigbee modules. The AP2112K's four corner lands leave a real SOT-23-5
-    without a ground lead, and every check passes all the same, since they
-    compare a board with its own footprints. `search_parts` and `add_symbol`
-    say `footprint_note`, and `compile_to_pcb` and the fab, manifest and BOM
-    exports carry `footprint_warning`, in the reply only. A new footprint that
-    is not the real land pattern must set `simplified`. Symbols keep logical
+  - In t1519 eight catalog parts still had stand-in footprints from the demo
+    (`simplified` on the footprint): both USB connectors, both regulators, both
+    bridge ICs and both Zigbee modules (replaced with real land patterns in
+    t1525 below, along with correcting E18-MS1-PCB from `C2838502` to `C97344`).
+    `search_parts` and `add_symbol` still emit `footprint_note`, and
+    `compile_to_pcb` and the fab, manifest and BOM exports carry
+    `footprint_warning`, in the reply only: any future stand-in footprint that
+    is not a real land pattern must set `simplified`. Symbols keep logical
     pin numbers (the LDO's VOUT is 4, the package lead is 5), so a real land
     pattern carries the symbol's number on the right land and no number on an
-    unused one. LCSC C2838502 is also an ESP32-C3-MINI-1, not the E18 module.
+    unused one.
   - `search_parts` and `add_symbol` give `courtyard_mm`, `lands_mm`,
     `placement_hint` and `keepout_mm`, at 0° with Y up. Without them the first
     placement was made blind and compiled once just to read the pads.
@@ -914,18 +914,68 @@ non-obvious facts here in the same commit as the work.
     went up because the work now exists: 19 `add_symbol` calls each. Of
     Claude's 16 refusals, three hit the demo through its own script error and
     two were sent to see the list in the error.
-  - Left as it is: real land patterns for the eight parts above, no
+  - Left as it is after t1519: no
     `remove_symbol` (undo, or start blank again), no panel Gerbers, no tool for
     copper pours, only two layers, and one call per `add_symbol` and
-    `set_no_connect`. The router's own edge rule (0.35 mm) lets copper come
-    closer to the edge than V-score allows (0.4 mm), which only `plan_panel`
-    says, after routing. The router can leave a short stub that DRC reports as
+    `set_no_connect`. The router can leave a short stub that DRC reports as
     a warning (“ends without terminating”), which an agent removes with
     `remove_copper`.
   - A round is run with one headless Chrome per tab on the published page, two
     probes of different model families that get the address in a private file
     and a small MCP command line, and counts taken from the tab's WebSocket
     frames. Never write the address anywhere else.
+- **Real land patterns for all catalog parts (t1525, 2027-01-02):**
+  All eight previously simplified catalog footprints (`TYPE-C-31-M-12`,
+  `Molex 48037-2200`, `AP2112K-3.3`, `AMS1117-3.3`, `CP2102N`, `CH340C`,
+  `E18-MS1-PCB`, `E180-ZG120B`) now use real datasheet-verified land patterns
+  cross-checked against official manufacturer PDFs, KiCad 10 footprints, and
+  live LCSC/JLCPCB listings (`C165948`, `C2765195`, `C51118`, `C6186`,
+  `C964632`, `C84681`, `C97344`, `C518908`). No catalog footprint sets
+  `simplified` anymore, while `footprintWarning` / `footprintFacts` remain
+  active if a future stand-in footprint sets it.
+  - Keep existing schematic symbol logical pin numbers unchanged so saved
+    `.boardlab.json` files stay valid; unused/mechanical lands have `number: ''`
+    and multi-pad electrical pins repeat the logical pin number. Added
+    `SYMBOLS.ldo_3v3_3p` (`1=GND, 2=VOUT, 3=VIN`) for the 3-terminal SOT-223
+    `ams1117_3v3` (no fake `EN` pin that would short VBUS to VOUT), leaving
+    `SYMBOLS.ldo_3v3` untouched for `ap2112k_3v3` and existing project files.
+    `openProjectFile` (`src/doc/project-file.js`) validates saved files with
+    `sameData` first and then migrates the seven pre-t1525 simplified footprint
+    IDs (`LEGACY_FOOTPRINTS`), upgrades saved `ams1117_3v3` symbols from
+    `ldo_3v3` to `ldo_3v3_3p` (remapping pins `1→3`, `2→1`, `4→2` and dropping
+    `EN`), and updates untouched pre-t1525 Zigbee default coordinates so saved
+    projects still compile without courtyard collisions.
+  - Bridge IC power hygiene: `CP2102N` ties `VREGIN` (pin 7) to `VDD` (pin 6,
+    symbol pin `7`) in regulator-bypass mode per Silicon Labs Rev. 1.5 Fig. 2.3
+    so its internal 3.3 V LDO never fights `U2`, while physical pin 8 (`VBUS`
+    sense) stays on symbol pin `1`. `CH340C` keeps `VCC` on pin `1` and `V3` on
+    pin `7`, and `src/eda/erc.js` enforces its datasheet rule: flagging an
+    `output_conflict` error if `VCC` is on > 4 V while `V3` is tied to an
+    externally driven 3.3 V rail, and allowing 3.3 V single-supply operation
+    with both `VCC` and `V3` on `3V3`.
+  - Use rectangular (`rect`) SMD pads matching manufacturer datasheets rather
+    than KiCad `roundrect` polygons, which bloated `F_Mask.gts` past MCP's
+    64 KiB inline limit (`F_Cu.gtl` drops from 39.5 to 2.9 KiB). The compiler
+    (`src/eda/pcb-compiler.js`) supports `np_thru_hole`, oval drills
+    (`(drill oval w h)`), `roundrect`, and `paste_ratio`.
+  - `Power` netclass `track_width` is `0.3 mm` so adjacent 0.50 mm-pitch
+    QFN-28 VDD/VREGIN pads keep `0.20 mm` clearance; `min_copper_edge_clearance`
+    is `0.4 mm` so routed boards pass OSH Park (`0.381 mm`) and V-score edge
+    rules across all three DFM profiles (`jlcpcb_2l`, `pcbway_2l`, `oshpark_2l`).
+  - `USB_C_Receptacle_HRO_TYPE-C-31-M-12` shifts its origin `+1.38 mm` to the
+    PCB copper midpoint (`0.63 mm` front overhang) and uses `0.26 mm` annular
+    rings on its four plated oval shell slots (`1.7×0.6`, `1.4×0.6`) so every
+    DFM profile passes. `USB_A_Molex_48037-2200_Horizontal` puts its origin at
+    the rear of the `18.75 mm` plug (`-X` facing, pin 1 VBUS at `+Y` in KiCad
+    Y-down).
+  - Because `router/src/kicad.rs` reports `drill_mm = max(w, h)` on oval slots
+    and emits 8-point keepout octagons for `np_thru_hole` pads, `board2d.js`,
+    `board-mesh.js`, and `board3d.js` render oval slot drills as capsules/stadiums
+    and `board2d.js` applies `keepoutLabel` only to 4-point keepout zones.
+    `board-mesh.js` also resolves `BoardLab:` footprints from `placement.package`
+    when `symbols` is empty (imported standalone `.kicad_pcb`) and recovers
+    asymmetric/multi-pad origins from KiCad `placements()` before falling back
+    to a uniquely numbered land.
 - **Step 2 schematic, parts, and ERC (`src/eda/`):**
   - Requirements explicitly separate `confirmed`, `assumed` (defaults), and
     `open` (unanswered) entries. Requirement swaps (such as `USB-C` ↔ `USB-A`)
@@ -951,7 +1001,7 @@ non-obvious facts here in the same commit as the work.
   - Build quantity is a view preference and must preserve both undo and redo.
     Compare BOM plus bare PCB using the estimator's two totals independently.
     For example, the Zigbee USB-C demo at 3× includes the full $2 PCB minimum
-    and rounds to $6.14 per board but $18.43 for the batch. Unbound symbols
+    and rounds to $9.52 per board but $28.55 for the batch. Unbound symbols
     are omitted from both totals, so identify them next to the comparison.
   - Deterministic ERC (`src/eda/erc.js`) checks `output_conflict` (e.g. TX↔TX),
     `input_undriven` (e.g. RX↔RX), `missing_power`, `pin_map_mismatch` (symbol

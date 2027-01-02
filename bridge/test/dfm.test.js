@@ -514,7 +514,7 @@ test('check_dfm over MCP follows the proposal, the profile and a stale PCB, and 
   assert.equal(open.profile.id, 'jlcpcb_2l');
   assert.equal(open.profile.source, DFM_PROFILES[0].source);
   assert.match(open.disclaimer, /never places orders/);
-  assert.equal(rule(open, 'unrouted_nets').open_connections, 30);
+  assert.equal(rule(open, 'unrouted_nets').open_connections, 40);
   assert.ok(!('spot' in open.rules[0]));
   assert.deepEqual(await call('get_board_state'), before);
   await call('route_board', {});

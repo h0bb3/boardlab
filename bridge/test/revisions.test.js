@@ -37,7 +37,7 @@ test('Binding another USB port leaves the primary requirement and wiring alone',
   const added = addSymbol(createZigbeeProject(), { ref: 'J3', symbol_id: 'usb_a_4p' }).project;
   const { project, impact } = bindPart(added, { ref: 'J3', part: 'usb_a_4p' });
   assert.equal(impact.new_part, 'usb_a_4p');
-  assert.equal(impact.new_footprint, 'BoardLab:USB_A_Plug_4P_TH');
+  assert.equal(impact.new_footprint, 'BoardLab:USB_A_Molex_48037-2200_Horizontal');
   assert.deepEqual(project.requirements, added.requirements);
   assert.deepEqual(project.schematic.nets, added.schematic.nets);
   assert.throws(() => bindPart(project, { ref: 'J3', part: 'usb_c_6p' }), /incompatible/i);
@@ -90,7 +90,7 @@ test('Demo export warns about the approved board until the routed proposal is ap
   await call('compile_to_pcb');
   const preview = await call('route_board');
   await designer.stepFab();
-  assert.match(store.state.messages.at(-1).text, /30 open connections.*before ordering/);
+  assert.match(store.state.messages.at(-1).text, /40 open connections.*before ordering/);
   await call('apply_proposal', { base_revision: preview.base_revision });
   await designer.stepFab();
   assert.doesNotMatch(store.state.messages.at(-1).text, /open connection/);
@@ -176,9 +176,10 @@ for (const makeCommands of [browserCommands, headlessCommands]) {
     await call('compile_to_pcb');
     const preview = await call('route_board');
     for (const kind of ['manifest', 'fab', 'board']) {
-      const approved = await call('export_files', { kind });
-      const proposed = await call('export_files', { kind, target: 'proposal' });
-      assert.equal(approved.open_connections, 30, kind);
+      const fabFiles = kind === 'fab' ? { files: ['zigbee-dongle-F_SilkS.gto', 'zigbee-dongle-F_Paste.gtp'] } : {};
+      const approved = await call('export_files', { kind, ...fabFiles });
+      const proposed = await call('export_files', { kind, target: 'proposal', ...fabFiles });
+      assert.equal(approved.open_connections, 40, kind);
       assert.equal(proposed.open_connections, 0, kind);
       if (kind === 'board') continue;
       for (const result of [approved, proposed]) {
@@ -192,7 +193,7 @@ for (const makeCommands of [browserCommands, headlessCommands]) {
     await call('apply_proposal', { base_revision: preview.base_revision });
     assert.equal((await call('export_files', { kind: 'manifest' })).open_connections, 0);
     await call('undo');
-    assert.equal((await call('export_files', { kind: 'manifest' })).open_connections, 30);
+    assert.equal((await call('export_files', { kind: 'manifest' })).open_connections, 40);
   });
 
   test(`${makeCommands.name}: revision labels use the requirement name and routed via count`, async () => {
@@ -205,13 +206,13 @@ for (const makeCommands of [browserCommands, headlessCommands]) {
     const preview = await call('route_board');
     await call('apply_proposal', { base_revision: preview.base_revision });
     await call('undo');
-    assert.equal((await call('redo')).label, 'Routed (1 via, 0 open)');
+    assert.equal((await call('redo')).label, 'Routed (5 vias, 0 open)');
 
     await call('set_requirement', { key: 'usb_connector', label: 'Host port', value: 'USB-C' });
     assert.equal((await call('get_board_state')).label, 'Host port → USB-C');
     await call('compile_to_pcb');
     await call('route_board', { apply: true });
-    assert.equal((await call('get_board_state')).label, 'Routed (2 vias, 0 open)');
+    assert.equal((await call('get_board_state')).label, 'Routed (8 vias, 0 open)');
   });
 
   test(`${makeCommands.name}: inspect_diff distinguishes schematic changes, proposals and committed copper`, async () => {
@@ -221,7 +222,7 @@ for (const makeCommands of [browserCommands, headlessCommands]) {
     await call('compile_to_pcb');
     assert.equal((await call('inspect_diff')).comparing, 'none');
 
-    for (const [value, change, before, after] of [['USB-A', 'removed', 30, 26], ['USB-C', 'added', 26, 30]]) {
+    for (const [value, change, before, after] of [['USB-A', 'removed', 40, 30], ['USB-C', 'added', 30, 40]]) {
       const { revision } = await call('set_requirement', { key: 'usb_connector', value });
       const stale = await call('inspect_diff');
       assert.equal(stale.diff.changed_net_count, 0);
@@ -233,18 +234,19 @@ for (const makeCommands of [browserCommands, headlessCommands]) {
       assert.equal(comparison.base_revision, revision);
       assert.deepEqual([diff.open_before, diff.open_after, diff.open_delta], [before, after, after - before]);
       assert.equal(diff.traces_before + diff.traces_after, 0);
-      assert.equal(diff.changed_net_count, 3);
+      assert.equal(diff.changed_net_count, 6);
       assert.deepEqual(diff.changed_nets.map(n => [n.name, n.change]), [
-        ['GND', 'modified'], ['CC1', change], ['CC2', change],
+        ['VBUS', 'modified'], ['GND', 'modified'], ['USB_DP', 'modified'], ['USB_DM', 'modified'],
+        ['CC1', change], ['CC2', change],
       ]);
-      for (const n of diff.changed_nets.slice(1)) {
+      for (const n of diff.changed_nets.slice(4)) {
         assert.deepEqual([n.open_before, n.open_after], change === 'removed' ? [1, 0] : [0, 1]);
       }
       assert.ok(explanation.includes(`${before} to ${after}`));
       assert.doesNotMatch(explanation, /rout|proposal|apply|WebAssembly|server/i);
       const short = await call('inspect_diff', { limit: 1 });
       assert.equal(short.diff.changed_nets.length, 1);
-      assert.equal(short.diff.changed_net_count, 3);
+      assert.equal(short.diff.changed_net_count, 6);
       assert.equal(short.explanation, explanation);
       assert.deepEqual(await call('inspect_diff', { limit: 'invalid' }), comparison);
       await call('undo');

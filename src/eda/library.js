@@ -63,6 +63,20 @@ export const SYMBOLS = Object.freeze({
       { number: '2', name: 'GND', type: 'power_in', side: 'right', offset: 7, voltage_v: 0.0 },
     ],
   },
+  // 3-terminal fixed linear regulator (e.g. AMS1117-3.3 SOT-223); pin numbers follow the datasheet.
+  ldo_3v3_3p: {
+    id: 'ldo_3v3_3p',
+    name: '3.3V Linear Regulator (3-pin)',
+    category: 'regulator',
+    prefix: 'U',
+    width: 12,
+    height: 8,
+    pins: [
+      { number: '1', name: 'GND', type: 'power_in', side: 'right', offset: 6, voltage_v: 0.0 },
+      { number: '2', name: 'VOUT', type: 'power_out', side: 'right', offset: 2, voltage_v: 3.3 },
+      { number: '3', name: 'VIN', type: 'power_in', side: 'left', offset: 4, voltage_v: 5.0, max_voltage_v: 15.0 },
+    ],
+  },
   usb_uart_bridge: {
     id: 'usb_uart_bridge',
     name: 'USB-to-UART Bridge',
@@ -215,109 +229,188 @@ const mm = (v) => Number(v.toFixed(3));
  * Open KiCad-compatible footprints with realistic 2-layer pad spacing and optional RF antenna keepouts.
  */
 export const FOOTPRINTS = Object.freeze({
-  'BoardLab:USB_C_Receptacle_6P_SMD': {
-    id: 'BoardLab:USB_C_Receptacle_6P_SMD',
-    description: '6-pin USB-C 2.0 edge-mount receptacle (1.5 mm pad pitch)',
-    simplified: 'Six lands at 1.5 mm pitch stand in for the receptacle. The real 16-contact part has finer pitch and shell tabs in holes.',
-    courtyard_mm: [7.6, 9.6],
+  // HRO TYPE-C-31-M-12 (LCSC C165948): land pattern from the HRO datasheet drawing (2020.12.08)
+  // and KiCad Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12, turned 90° CW so the opening faces
+  // left (-X) at 0°. Checked 2027-01-02. Origin sits at the midpoint of the PCB-mounted copper
+  // (1.38 mm behind shell centre) so the 7.30 mm shell extends to x = -5.03 mm (~0.6 mm past the
+  // board edge when placed at edge margin). The 12 SMD lands carry the 16 USB-C contacts (A1/B12,
+  // A4/B9, B4/A9, B1/A12 share pads internally), plus 4 plated oval shell slots tied to GND (0.26 mm
+  // annular ring, matching the HRO 1.7×0.6 and 1.4×0.6 slot drills) and 2 NPTH Ø0.65 alignment holes.
+  'BoardLab:USB_C_Receptacle_HRO_TYPE-C-31-M-12': {
+    id: 'BoardLab:USB_C_Receptacle_HRO_TYPE-C-31-M-12',
+    description: 'HRO TYPE-C-31-M-12 16-contact USB-C 2.0 receptacle (12 SMD lands, 4 plated shell slots, 2 NPTH holes)',
+    courtyard_mm: [7.2, 10.64],
     placement_hint: 'At 0° the opening faces left (-X). Put it on a board edge with the opening pointing out.',
     pads: [
-      { number: '1', type: 'smd', shape: 'rect', x: 1.8, y: -3.75, w: 1.6, h: 0.85 },
-      { number: '2', type: 'smd', shape: 'rect', x: 1.8, y: -2.25, w: 1.6, h: 0.85 },
-      { number: '3', type: 'smd', shape: 'rect', x: 1.8, y: -0.75, w: 1.6, h: 0.85 },
-      { number: '4', type: 'smd', shape: 'rect', x: 1.8, y: 0.75, w: 1.6, h: 0.85 },
-      { number: '5', type: 'smd', shape: 'rect', x: 1.8, y: 2.25, w: 1.6, h: 0.85 },
-      { number: '6', type: 'smd', shape: 'rect', x: 1.8, y: 3.75, w: 1.6, h: 0.85 },
+      { number: '2', type: 'smd', shape: 'rect', x: 2.665, y: -3.25, w: 1.45, h: 0.6 },  // A1/B12 GND
+      { number: '1', type: 'smd', shape: 'rect', x: 2.665, y: -2.45, w: 1.45, h: 0.6 },  // A4/B9 VBUS
+      { number: '',  type: 'smd', shape: 'rect', x: 2.665, y: -1.75, w: 1.45, h: 0.3 },  // B8 SBU2
+      { number: '5', type: 'smd', shape: 'rect', x: 2.665, y: -1.25, w: 1.45, h: 0.3 },  // A5 CC1
+      { number: '4', type: 'smd', shape: 'rect', x: 2.665, y: -0.75, w: 1.45, h: 0.3 },  // B7 DN2
+      { number: '3', type: 'smd', shape: 'rect', x: 2.665, y: -0.25, w: 1.45, h: 0.3 },  // A6 DP1
+      { number: '4', type: 'smd', shape: 'rect', x: 2.665, y:  0.25, w: 1.45, h: 0.3 },  // A7 DN1
+      { number: '3', type: 'smd', shape: 'rect', x: 2.665, y:  0.75, w: 1.45, h: 0.3 },  // B6 DP2
+      { number: '',  type: 'smd', shape: 'rect', x: 2.665, y:  1.25, w: 1.45, h: 0.3 },  // A8 SBU1
+      { number: '6', type: 'smd', shape: 'rect', x: 2.665, y:  1.75, w: 1.45, h: 0.3 },  // B5 CC2
+      { number: '1', type: 'smd', shape: 'rect', x: 2.665, y:  2.45, w: 1.45, h: 0.6 },  // B4/A9 VBUS
+      { number: '2', type: 'smd', shape: 'rect', x: 2.665, y:  3.25, w: 1.45, h: 0.6 },  // B1/A12 GND
+      { number: '2', type: 'thru_hole', shape: 'oval', x:  1.75, y: -4.32, w: 2.22, h: 1.12, drill: [1.7, 0.6] },
+      { number: '2', type: 'thru_hole', shape: 'oval', x:  1.75, y:  4.32, w: 2.22, h: 1.12, drill: [1.7, 0.6] },
+      { number: '2', type: 'thru_hole', shape: 'oval', x: -2.43, y: -4.32, w: 1.92, h: 1.12, drill: [1.4, 0.6] },
+      { number: '2', type: 'thru_hole', shape: 'oval', x: -2.43, y:  4.32, w: 1.92, h: 1.12, drill: [1.4, 0.6] },
+      { number: '', type: 'np_thru_hole', shape: 'circle', x: 1.22, y: -2.89, w: 0.65, h: 0.65, drill: 0.65 },
+      { number: '', type: 'np_thru_hole', shape: 'circle', x: 1.22, y:  2.89, w: 0.65, h: 0.65, drill: 0.65 },
     ],
   },
-  'BoardLab:USB_A_Plug_4P_TH': {
-    id: 'BoardLab:USB_A_Plug_4P_TH',
-    description: '4-pin USB-A edge-mount male plug (2.5 mm pad pitch)',
-    simplified: 'The four signal pins only, without holes for the shell. Not compared with the part’s datasheet.',
-    courtyard_mm: [8.0, 12.2],
-    placement_hint: 'At 0° the plug points left (-X). Put it on a board edge with the plug pointing out.',
+  // Molex 48037-2200 (LCSC C2765195): land pattern from Molex drawing SD-48037-004 and KiCad
+  // Connector_USB:USB_A_Molex_48037-2200_Horizontal, turned 180° so the plug points left (-X) at 0°.
+  // Origin sits at the rear of the metal shell (KiCad x = -9.375) so the PCB-mounted pads span
+  // x ∈ [-2.60, +2.60] (nominal PCB edge at x = -3.75) while the 15 mm plug overhangs past -X.
+  // Checked 2027-01-02.
+  'BoardLab:USB_A_Molex_48037-2200_Horizontal': {
+    id: 'BoardLab:USB_A_Molex_48037-2200_Horizontal',
+    description: 'Molex 48037-2200 USB-A 2.0 male edge-mount plug (4 SMD lands, 2 plated oval shell legs, 2 NPTH bosses)',
+    courtyard_mm: [7.2, 13.8],
+    placement_hint: 'At 0° the plug points left (-X), with the nominal PCB edge 3.75 mm left of the origin. Put it on a board edge with the plug pointing out.',
     pads: [
-      { number: '1', type: 'thru_hole', shape: 'circle', x: 2.0, y: -3.5, w: 1.6, h: 1.6, drill: 0.9 },
-      { number: '2', type: 'thru_hole', shape: 'circle', x: 2.0, y: -1.0, w: 1.6, h: 1.6, drill: 0.9 },
-      { number: '3', type: 'thru_hole', shape: 'circle', x: 2.0, y: 1.0, w: 1.6, h: 1.6, drill: 0.9 },
-      { number: '4', type: 'thru_hole', shape: 'circle', x: 2.0, y: 3.5, w: 1.6, h: 1.6, drill: 0.9 },
+      { number: '1', type: 'smd', shape: 'rect', x: 1.6, y:  3.5, w: 2.0, h: 1.2 },  // Circuit 1 VBUS
+      { number: '2', type: 'smd', shape: 'rect', x: 1.6, y:  1.0, w: 2.0, h: 1.2 },  // Circuit 2 D-
+      { number: '3', type: 'smd', shape: 'rect', x: 1.6, y: -1.0, w: 2.0, h: 1.2 },  // Circuit 3 D+
+      { number: '4', type: 'smd', shape: 'rect', x: 1.6, y: -3.5, w: 2.0, h: 1.2 },  // Circuit 4 GND
+      { number: '4', type: 'thru_hole', shape: 'oval', x: -1.0, y: -5.85, w: 3.2, h: 1.3, drill: [2.5, 0.7] },
+      { number: '4', type: 'thru_hole', shape: 'oval', x: -1.0, y:  5.85, w: 3.2, h: 1.3, drill: [2.5, 0.7] },
+      { number: '', type: 'np_thru_hole', shape: 'circle', x: -1.0, y: -2.25, w: 1.1, h: 1.1, drill: 1.1 },
+      { number: '', type: 'np_thru_hole', shape: 'circle', x: -1.0, y:  2.25, w: 1.1, h: 1.1, drill: 1.1 },
     ],
   },
-  'BoardLab:SOT-23-5_LDO_4P': {
-    id: 'BoardLab:SOT-23-5_LDO_4P',
-    description: 'Compact 4-active-pin 3.3V LDO SMD footprint (1.5 mm pitch)',
-    simplified: 'Four corner lands stand in for the package. A real SOT-23-5 has three leads on one side and two on the other, with ground in the middle of the three.',
-    courtyard_mm: [5.4, 4.6],
+  // Diodes Inc. AP2112K-3.3TRG1 (LCSC C51118): JEDEC MO-178 AA / SOT-23-5 (SOT25), matching
+  // KiCad Package_TO_SOT_SMD:SOT-23-5 and AP2112 datasheet p. 1 & p. 14, checked 2027-01-02.
+  // Physical pins 1=VIN, 2=GND, 3=EN, 4=NC (unassigned), 5=VOUT (symbol pin 4).
+  'BoardLab:SOT-23-5': {
+    id: 'BoardLab:SOT-23-5',
+    description: 'SOT-23-5 (SOT25, 0.95 mm pitch) 5-lead SMD package for AP2112K-3.3',
+    courtyard_mm: [4.1, 3.4],
     pads: [
-      { number: '1', type: 'smd', shape: 'rect', x: -1.6, y: -1.2, w: 1.2, h: 0.8 },
-      { number: '3', type: 'smd', shape: 'rect', x: -1.6, y: 1.2, w: 1.2, h: 0.8 },
-      { number: '4', type: 'smd', shape: 'rect', x: 1.6, y: -1.2, w: 1.2, h: 0.8 },
-      { number: '2', type: 'smd', shape: 'rect', x: 1.6, y: 1.2, w: 1.2, h: 0.8 },
+      { number: '1', type: 'smd', shape: 'rect', x: -1.1375, y: -0.95, w: 1.325, h: 0.6 }, // Phys 1: VIN
+      { number: '2', type: 'smd', shape: 'rect', x: -1.1375, y:  0,    w: 1.325, h: 0.6 }, // Phys 2: GND
+      { number: '3', type: 'smd', shape: 'rect', x: -1.1375, y:  0.95, w: 1.325, h: 0.6 }, // Phys 3: EN
+      { number: '',  type: 'smd', shape: 'rect', x:  1.1375, y:  0.95, w: 1.325, h: 0.6 }, // Phys 4: NC
+      { number: '4', type: 'smd', shape: 'rect', x:  1.1375, y: -0.95, w: 1.325, h: 0.6 }, // Phys 5: VOUT
     ],
   },
-  'BoardLab:SOT-223_LDO_4P': {
-    id: 'BoardLab:SOT-223_LDO_4P',
-    description: 'Higher-current SOT-223 3.3V LDO footprint (2.3 mm pitch)',
-    simplified: 'Four corner lands stand in for the package. A real SOT-223 has three leads on one side and a wide tab on the other.',
-    courtyard_mm: [7.0, 6.8],
+  // AMS AMS1117-3.3 (LCSC C6186): SOT-223-3 with wide VOUT tab, matching KiCad
+  // Package_TO_SOT_SMD:SOT-223-3_TabPin2 and AMS1117 datasheet p. 1 & p. 7, checked 2027-01-02.
+  // Physical pins: 1=GND, 2=VOUT, 3=VIN, wide tab=VOUT (internally tied to pin 2).
+  'BoardLab:SOT-223-3_TabPin2': {
+    id: 'BoardLab:SOT-223-3_TabPin2',
+    description: 'SOT-223-3 (2.3 mm pitch) with wide VOUT thermal tab for AMS1117-3.3',
+    courtyard_mm: [8.8, 7.2],
     pads: [
-      { number: '1', type: 'smd', shape: 'rect', x: -2.3, y: -2.0, w: 1.3, h: 1.5 },
-      { number: '3', type: 'smd', shape: 'rect', x: -2.3, y: 2.0, w: 1.3, h: 1.5 },
-      { number: '4', type: 'smd', shape: 'rect', x: 2.3, y: -2.0, w: 1.3, h: 1.5 },
-      { number: '2', type: 'smd', shape: 'rect', x: 2.3, y: 2.0, w: 1.3, h: 1.5 },
+      { number: '1', type: 'smd', shape: 'rect', x: -3.15, y: -2.3, w: 2.0, h: 1.5 }, // Phys 1: GND
+      { number: '2', type: 'smd', shape: 'rect', x: -3.15, y:  0,   w: 2.0, h: 1.5 }, // Phys 2: VOUT
+      { number: '3', type: 'smd', shape: 'rect', x: -3.15, y:  2.3, w: 2.0, h: 1.5 }, // Phys 3: VIN
+      { number: '2', type: 'smd', shape: 'rect', x:  3.15, y:  0,   w: 2.0, h: 3.8 }, // Tab: VOUT
     ],
   },
-  'BoardLab:SOIC-8_Bridge_P1.5mm': {
-    id: 'BoardLab:SOIC-8_Bridge_P1.5mm',
-    description: '8-pin USB-to-UART bridge SMD footprint (1.5 mm pitch)',
-    simplified: 'Eight lands stand in for the bridge IC. The real parts are a QFN-28 and a SOP-16.',
-    courtyard_mm: [7.6, 7.2],
-    pads: [
-      { number: '1', type: 'smd', shape: 'rect', x: -2.6, y: -2.25, w: 1.5, h: 0.75 },
-      { number: '3', type: 'smd', shape: 'rect', x: -2.6, y: -0.75, w: 1.5, h: 0.75 },
-      { number: '4', type: 'smd', shape: 'rect', x: -2.6, y: 0.75, w: 1.5, h: 0.75 },
-      { number: '2', type: 'smd', shape: 'rect', x: -2.6, y: 2.25, w: 1.5, h: 0.75 },
-      { number: '7', type: 'smd', shape: 'rect', x: 2.6, y: -2.25, w: 1.5, h: 0.75 },
-      { number: '5', type: 'smd', shape: 'rect', x: 2.6, y: -0.75, w: 1.5, h: 0.75 },
-      { number: '6', type: 'smd', shape: 'rect', x: 2.6, y: 0.75, w: 1.5, h: 0.75 },
-      { number: '8', type: 'smd', shape: 'rect', x: 2.6, y: 2.25, w: 1.5, h: 0.75 },
-    ],
+  // Silicon Labs CP2102N-A02-GQFN28R (LCSC C964632): QFN-28 5×5 mm, 0.50 mm pitch, 3.35×3.35 mm
+  // exposed thermal pad, matching KiCad Package_DFN_QFN:QFN-28-1EP_5x5mm_P0.5mm_EP3.35x3.35mm
+  // and CP2102N Rev. 1.5 datasheet Fig. 2.3 (Regulator Bypass Mode), p. 27–28 & p. 35–36, checked 2027-01-02.
+  // Active symbol pins: 3=GND ('2'), 4=D+ ('3'), 5=D- ('4'), 6=VDD ('7'), 7=VREGIN ('7', bypass mode
+  // tied to VDD so the internal LDO never fights an external 3.3 V regulator), 8=VBUS sense ('1'),
+  // 9=RSTb ('8'), 25=RXD ('6'), 26=TXD ('5'), EP=GND ('2').
+  'BoardLab:QFN-28-1EP_5x5mm_P0.5mm_EP3.35x3.35mm': {
+    id: 'BoardLab:QFN-28-1EP_5x5mm_P0.5mm_EP3.35x3.35mm',
+    description: 'QFN-28 5 × 5 mm (0.5 mm pitch) with 3.35 × 3.35 mm exposed GND pad for CP2102N',
+    courtyard_mm: [6.2, 6.2],
+    pads: (() => {
+      const map = { 3: '2', 4: '3', 5: '4', 6: '7', 7: '7', 8: '1', 9: '8', 25: '6', 26: '5' };
+      const out = [];
+      for (let i = 0; i < 7; i++) {
+        out.push({ number: map[i + 1] || '', type: 'smd', shape: 'rect', x: -2.45, y: mm(-1.5 + i * 0.5), w: 0.8, h: 0.25 });
+      }
+      for (let i = 0; i < 7; i++) {
+        out.push({ number: map[i + 8] || '', type: 'smd', shape: 'rect', x: mm(-1.5 + i * 0.5), y: 2.45, w: 0.25, h: 0.8 });
+      }
+      for (let i = 0; i < 7; i++) {
+        out.push({ number: map[i + 15] || '', type: 'smd', shape: 'rect', x: 2.45, y: mm(1.5 - i * 0.5), w: 0.8, h: 0.25 });
+      }
+      for (let i = 0; i < 7; i++) {
+        out.push({ number: map[i + 22] || '', type: 'smd', shape: 'rect', x: mm(1.5 - i * 0.5), y: -2.45, w: 0.25, h: 0.8 });
+      }
+      out.push({ number: '2', type: 'smd', shape: 'rect', x: 0, y: 0, w: 3.35, h: 3.35, paste_ratio: -0.1 });
+      return out;
+    })(),
   },
-  'BoardLab:Zigbee_Module_8P_AntennaKeepout': {
-    id: 'BoardLab:Zigbee_Module_8P_AntennaKeepout',
-    description: '2.4 GHz Zigbee castellated module with PCB-edge antenna copper keepout',
-    simplified: 'Eight lands stand in for the module’s castellated pads. Not the datasheet land pattern.',
-    courtyard_mm: [14.0, 11.4],
+  // WCH CH340C (LCSC C84681): JEDEC MS-012 AC / SOP-16 (3.9×9.9 mm, 1.27 mm pitch), matching KiCad
+  // Package_SO:SOIC-16_3.9x9.9mm_P1.27mm and WCH CH340 V3C datasheet p. 2–4 & p. 15, checked 2027-01-02.
+  // Active symbol pins: 1=GND ('2'), 2=TXD ('5'), 3=RXD ('6'), 4=V3 ('7'), 5=UD+ ('3'), 6=UD- ('4'),
+  // 13=DTR# ('8', active-low reset drive), 16=VCC ('1').
+  'BoardLab:SOIC-16_3.9x9.9mm_P1.27mm': {
+    id: 'BoardLab:SOIC-16_3.9x9.9mm_P1.27mm',
+    description: 'SOIC-16 narrow 3.9 × 9.9 mm (1.27 mm pitch) for CH340C USB-UART bridge',
+    courtyard_mm: [7.4, 10.4],
+    pads: (() => {
+      const map = { 1: '2', 2: '5', 3: '6', 4: '7', 5: '3', 6: '4', 13: '8', 16: '1' };
+      const out = [];
+      for (let i = 0; i < 8; i++) {
+        out.push({ number: map[i + 1] || '', type: 'smd', shape: 'rect', x: -2.475, y: mm(-4.445 + i * 1.27), w: 1.95, h: 0.6 });
+      }
+      for (let i = 0; i < 8; i++) {
+        out.push({ number: map[i + 9] || '', type: 'smd', shape: 'rect', x: 2.475, y: mm(4.445 - i * 1.27), w: 1.95, h: 0.6 });
+      }
+      return out;
+    })(),
+  },
+  // EBYTE E18-MS1-PCB (LCSC C97344): 14.1 × 23.0 mm module with 24 castellated pads at 1.27 mm pitch,
+  // from EBYTE E18 Series User Manual p. 9 & p. 11–12 and KiCad RF_Module:E18-MS1-PCB (turned 90° CW
+  // so the PCB trace antenna is on the right, +X, at 0°). Checked 2027-01-02.
+  // Active symbol pins: 1=GND ('2'), 2=VCC ('1'), 3=P2.2/DC ('8'), 4=P2.1/DD ('7'), 10=P1.5/TX ('3'),
+  // 11=P1.4/RX ('4'), 12=P1.3/LED ('6'), 24=RESET ('5').
+  'BoardLab:E18-MS1-PCB': {
+    id: 'BoardLab:E18-MS1-PCB',
+    description: 'EBYTE E18-MS1-PCB 23.0 × 14.1 mm Zigbee module (24 castellated pads at 1.27 mm pitch + PCB antenna keepout)',
+    courtyard_mm: [25.5, 16.6],
     placement_hint: 'At 0° the antenna is on the right (+X). Put that end on a board edge and route nothing in its keepout.',
-    keepout_mm: { x: 2.4, y: -5.4, w: 8.4, h: 10.8, label: '2.4 GHz Antenna Keepout' },
-    pads: [
-      { number: '1', type: 'smd', shape: 'rect', x: -4.2, y: -4.0, w: 1.8, h: 0.9 },
-      { number: '3', type: 'smd', shape: 'rect', x: -4.2, y: -2.0, w: 1.8, h: 0.9 },
-      { number: '4', type: 'smd', shape: 'rect', x: -4.2, y: 0.0, w: 1.8, h: 0.9 },
-      { number: '5', type: 'smd', shape: 'rect', x: -4.2, y: 2.0, w: 1.8, h: 0.9 },
-      { number: '2', type: 'smd', shape: 'rect', x: -4.2, y: 4.0, w: 1.8, h: 0.9 },
-      { number: '6', type: 'smd', shape: 'rect', x: -1.4, y: -4.6, w: 0.9, h: 1.6 },
-      { number: '7', type: 'smd', shape: 'rect', x: -1.4, y: 4.6, w: 0.9, h: 1.6 },
-      { number: '8', type: 'smd', shape: 'rect', x: 0.6, y: 4.6, w: 0.9, h: 1.6 },
-    ],
+    keepout_mm: { x: 6.0, y: -7.05, w: 5.5, h: 14.1, label: '2.4 GHz Antenna Keepout' },
+    pads: (() => {
+      const map = { 1: '2', 2: '1', 3: '8', 4: '7', 10: '3', 11: '4', 12: '6', 24: '5' };
+      const out = [];
+      for (let i = 0; i < 8; i++) {
+        out.push({ number: map[i + 1] || '', type: 'smd', shape: 'rect', x: mm(-0.35 - i * 1.27), y: -7.05, w: 0.7, h: 2.0 });
+      }
+      for (let i = 0; i < 8; i++) {
+        out.push({ number: map[i + 9] || '', type: 'smd', shape: 'rect', x: -11.5, y: mm(-4.46 + i * 1.27), w: 2.0, h: 0.7 });
+      }
+      for (let i = 0; i < 8; i++) {
+        out.push({ number: map[i + 17] || '', type: 'smd', shape: 'rect', x: mm(-9.24 + i * 1.27), y: 7.05, w: 0.7, h: 2.0 });
+      }
+      return out;
+    })(),
   },
-  'BoardLab:Zigbee_Module_Pro_8P_AntennaKeepout': {
-    id: 'BoardLab:Zigbee_Module_Pro_8P_AntennaKeepout',
-    description: 'High-stock Zigbee 3.0 EFR32 module with PCB-edge antenna keepout',
-    simplified: 'Eight lands stand in for the module’s castellated pads. Not the datasheet land pattern.',
-    courtyard_mm: [14.4, 11.6],
-    placement_hint: 'At 0° the antenna is on the right (+X). Put that end on a board edge and route nothing in its keepout.',
-    keepout_mm: { x: 2.4, y: -5.5, w: 8.6, h: 11.0, label: '2.4 GHz RF Keepout (Pro)' },
-    pads: [
-      { number: '1', type: 'smd', shape: 'rect', x: -4.4, y: -4.0, w: 1.8, h: 0.9 },
-      { number: '3', type: 'smd', shape: 'rect', x: -4.4, y: -2.0, w: 1.8, h: 0.9 },
-      { number: '4', type: 'smd', shape: 'rect', x: -4.4, y: 0.0, w: 1.8, h: 0.9 },
-      { number: '5', type: 'smd', shape: 'rect', x: -4.4, y: 2.0, w: 1.8, h: 0.9 },
-      { number: '2', type: 'smd', shape: 'rect', x: -4.4, y: 4.0, w: 1.8, h: 0.9 },
-      { number: '6', type: 'smd', shape: 'rect', x: -1.4, y: -4.6, w: 0.9, h: 1.6 },
-      { number: '7', type: 'smd', shape: 'rect', x: -1.4, y: 4.6, w: 0.9, h: 1.6 },
-      { number: '8', type: 'smd', shape: 'rect', x: 0.6, y: 4.6, w: 0.9, h: 1.6 },
-    ],
+  // EBYTE E180-ZG120B (LCSC C518908): 11.5 × 18.0 mm module with 37 castellated pads at 1.00 mm pitch
+  // (14 + 9 + 14) and IPEX / Pin 1 external antenna port, from EBYTE E180-ZG120A/B Product Specification
+  // p. 10–11 (turned 90° CW so the IPEX / ANT end is on the right, +X, at 0°). Checked 2027-01-02.
+  // Active symbol pins: 2=GND ('2'), 5=PA0/TX ('3'), 6=PA1/RX ('4'), 13=VCC ('1'), 14=GND ('2'),
+  // 25=SWCLK ('8'), 26=SWDIO ('7'), 30=PF3/LINK LED ('6'), 36=GND ('2'), 37=nRESET ('5').
+  'BoardLab:E180-ZG120B': {
+    id: 'BoardLab:E180-ZG120B',
+    description: 'EBYTE E180-ZG120B 18.0 × 11.5 mm Zigbee 3.0 EFR32 module (37 castellated pads at 1.0 mm pitch, IPEX/ANT port)',
+    courtyard_mm: [20.4, 13.8],
+    placement_hint: 'At 0° the IPEX antenna connector and Pin 1 RF pad are at the right (+X) end. Put that end near a board edge for the external antenna.',
+    pads: (() => {
+      const map = { 2: '2', 5: '3', 6: '4', 13: '1', 14: '2', 25: '8', 26: '7', 30: '6', 36: '2', 37: '5' };
+      const out = [];
+      for (let i = 0; i < 14; i++) {
+        out.push({ number: map[i + 1] || '', type: 'smd', shape: 'rect', x: mm(6.7 - i * 1.0), y: -5.75, w: 0.65, h: 1.8 });
+      }
+      for (let i = 0; i < 9; i++) {
+        out.push({ number: map[i + 15] || '', type: 'smd', shape: 'rect', x: -9.0, y: mm(-4.0 + i * 1.0), w: 1.8, h: 0.65 });
+      }
+      for (let i = 0; i < 14; i++) {
+        out.push({ number: map[i + 24] || '', type: 'smd', shape: 'rect', x: mm(-6.3 + i * 1.0), y: 5.75, w: 0.65, h: 1.8 });
+      }
+      return out;
+    })(),
   },
   'BoardLab:R_0805_2012Metric': {
     id: 'BoardLab:R_0805_2012Metric',
@@ -419,71 +512,84 @@ export const FOOTPRINTS = Object.freeze({
  * Numbers reflect representative LCSC catalog identifiers and public pricing tiers.
  */
 export const PARTS_CATALOG = Object.freeze([
+  // The eight parts below were checked against manufacturer datasheets, KiCad 10 footprints,
+  // and JLCPCB/LCSC stock and price breaks on 2027-01-02.
   {
     id: 'usb_c_6p',
     lcsc: 'C165948',
     mpn: 'TYPE-C-31-M-12',
-    manufacturer: 'Korean Hrop Elec',
-    title: 'USB-C 2.0 Receptacle (16P/6P simplified power+D+/D-/CC)',
+    manufacturer: 'Korean Hroparts Elec',
+    title: 'USB-C 2.0 Receptacle (16-contact SMD + 4 through-hole shell tabs)',
     category: 'usb_connector',
     symbol_id: 'usb_c_6p',
-    footprint_id: 'BoardLab:USB_C_Receptacle_6P_SMD',
-    package: 'USB-C SMD',
+    footprint_id: 'BoardLab:USB_C_Receptacle_HRO_TYPE-C-31-M-12',
+    package: 'USB-C 16P SMD',
     jlc_type: 'Extended',
-    stock: 94210,
+    stock: 137794,
     stock_status: 'in_stock',
-    unit_price_usd: 0.24,
+    unit_price_usd: 0.1871,
     price_breaks: [
-      { qty: 1, unit_usd: 0.24 },
-      { qty: 10, unit_usd: 0.19 },
-      { qty: 50, unit_usd: 0.15 },
+      { qty: 1, unit_usd: 0.1871 },
+      { qty: 50, unit_usd: 0.1478 },
+      { qty: 150, unit_usd: 0.1285 },
+      { qty: 1000, unit_usd: 0.1042 },
     ],
     datasheet_url: 'https://www.lcsc.com/product-detail/C165948.html',
+    snapshot_date: '2027-01-02',
     specs: { usb_standard: 'USB-C', voltage_v: 5, cc_resistors_required: true },
   },
   {
     id: 'usb_a_4p',
-    lcsc: 'C46411',
-    mpn: 'USB-A-M-90-4P',
-    manufacturer: 'Jing Extension',
-    title: 'USB-A Male Edge-Mount Plug (4-pin direct dongle plug)',
+    lcsc: 'C2765195',
+    mpn: '48037-2200',
+    manufacturer: 'Molex',
+    title: 'USB-A 2.0 Male Edge-Mount Plug (4 SMD contacts + 2 shell tabs)',
     category: 'usb_connector',
     symbol_id: 'usb_a_4p',
-    footprint_id: 'BoardLab:USB_A_Plug_4P_TH',
-    package: 'USB-A Plug TH',
+    footprint_id: 'BoardLab:USB_A_Molex_48037-2200_Horizontal',
+    package: 'USB-A Plug SMD',
     jlc_type: 'Extended',
-    stock: 52800,
+    stock: 6888,
     stock_status: 'in_stock',
-    unit_price_usd: 0.14,
+    unit_price_usd: 0.9927,
     price_breaks: [
-      { qty: 1, unit_usd: 0.14 },
-      { qty: 10, unit_usd: 0.11 },
-      { qty: 50, unit_usd: 0.09 },
+      { qty: 1, unit_usd: 0.9927 },
+      { qty: 10, unit_usd: 0.8486 },
+      { qty: 30, unit_usd: 0.7748 },
+      { qty: 100, unit_usd: 0.7028 },
     ],
-    datasheet_url: 'https://www.lcsc.com/product-detail/C46411.html',
+    datasheet_url: 'https://www.lcsc.com/product-detail/C2765195.html',
+    snapshot_date: '2027-01-02',
     specs: { usb_standard: 'USB-A', voltage_v: 5, cc_resistors_required: false },
   },
   {
     id: 'cp2102n',
-    lcsc: 'C6568',
-    mpn: 'CP2102N-A02-GQFN28',
+    lcsc: 'C964632',
+    mpn: 'CP2102N-A02-GQFN28R',
     manufacturer: 'Silicon Labs',
-    title: 'USB-to-UART Bridge IC (integrated crystal, 3 Mbps)',
+    title: 'USB-to-UART Bridge IC (integrated clock, 3 Mbps, QFN-28)',
     category: 'usb_uart',
     symbol_id: 'usb_uart_bridge',
-    footprint_id: 'BoardLab:SOIC-8_Bridge_P1.5mm',
-    package: 'QFN-28 / Bridge-8P',
+    footprint_id: 'BoardLab:QFN-28-1EP_5x5mm_P0.5mm_EP3.35x3.35mm',
+    package: 'QFN-28-EP (5×5 mm)',
     jlc_type: 'Extended',
-    stock: 31450,
+    stock: 65985,
     stock_status: 'in_stock',
-    unit_price_usd: 1.48,
+    unit_price_usd: 1.7822,
     price_breaks: [
-      { qty: 1, unit_usd: 1.48 },
-      { qty: 10, unit_usd: 1.32 },
-      { qty: 50, unit_usd: 1.18 },
+      { qty: 1, unit_usd: 1.7822 },
+      { qty: 10, unit_usd: 1.5529 },
+      { qty: 30, unit_usd: 1.3907 },
+      { qty: 100, unit_usd: 1.2417 },
     ],
-    datasheet_url: 'https://www.lcsc.com/product-detail/C6568.html',
-    specs: { baud_max: '3 Mbps', crystal_needed: false, logic_v: 3.3 },
+    datasheet_url: 'https://www.lcsc.com/product-detail/C964632.html',
+    snapshot_date: '2027-01-02',
+    specs: {
+      baud_max: '3 Mbps',
+      crystal_needed: false,
+      logic_v: 3.3,
+      vbus_note: 'VREGIN (pin 7) ties to VDD (pin 6 / symbol pin 7) in regulator-bypass mode per Silicon Labs Rev. 1.5 Fig. 2.3 so the internal LDO never fights an external 3.3 V regulator. Physical pin 8 (VBUS sense) ties to symbol pin 1; add a 22.1 kΩ / 47.5 kΩ divider on VBUS whenever VDD may be unpowered while VBUS is present.',
+    },
   },
   {
     id: 'ch340c',
@@ -493,19 +599,26 @@ export const PARTS_CATALOG = Object.freeze([
     title: 'Budget USB-to-UART Bridge IC (internal clock, SOP-16)',
     category: 'usb_uart',
     symbol_id: 'usb_uart_bridge',
-    footprint_id: 'BoardLab:SOIC-8_Bridge_P1.5mm',
-    package: 'SOP-16 / Bridge-8P',
-    jlc_type: 'Basic',
-    stock: 186400,
+    footprint_id: 'BoardLab:SOIC-16_3.9x9.9mm_P1.27mm',
+    package: 'SOP-16',
+    jlc_type: 'Extended',
+    stock: 40437,
     stock_status: 'in_stock',
-    unit_price_usd: 0.49,
+    unit_price_usd: 0.5455,
     price_breaks: [
-      { qty: 1, unit_usd: 0.49 },
-      { qty: 10, unit_usd: 0.41 },
-      { qty: 50, unit_usd: 0.35 },
+      { qty: 1, unit_usd: 0.5455 },
+      { qty: 10, unit_usd: 0.4554 },
+      { qty: 50, unit_usd: 0.3883 },
+      { qty: 100, unit_usd: 0.3342 },
     ],
     datasheet_url: 'https://www.lcsc.com/product-detail/C84681.html',
-    specs: { baud_max: '2 Mbps', crystal_needed: false, logic_v: 3.3 },
+    snapshot_date: '2027-01-02',
+    specs: {
+      baud_max: '2 Mbps',
+      crystal_needed: false,
+      logic_v: 3.3,
+      power_note: 'For 3.3 V UART logic, connect both VCC (pin 16 / symbol pin 1) and V3 (pin 4 / symbol pin 7) to 3.3 V. At 5 V VCC, decouple V3 with 100 nF to GND only (do not tie V3 to an external 3.3 V rail; ERC flags this contention). Physical pin 13 (DTR#) drives symbol pin 8 (nRST).',
+    },
   },
   {
     id: 'ap2112k_3v3',
@@ -515,85 +628,91 @@ export const PARTS_CATALOG = Object.freeze([
     title: '3.3V 600 mA Low-Dropout Regulator (SOT-23-5, low noise)',
     category: 'regulator',
     symbol_id: 'ldo_3v3',
-    footprint_id: 'BoardLab:SOT-23-5_LDO_4P',
+    footprint_id: 'BoardLab:SOT-23-5',
     package: 'SOT-23-5',
-    jlc_type: 'Basic',
-    stock: 218900,
+    jlc_type: 'Extended',
+    stock: 15468,
     stock_status: 'in_stock',
-    unit_price_usd: 0.12,
+    unit_price_usd: 0.1539,
     price_breaks: [
-      { qty: 1, unit_usd: 0.12 },
-      { qty: 10, unit_usd: 0.09 },
-      { qty: 50, unit_usd: 0.07 },
+      { qty: 1, unit_usd: 0.1539 },
+      { qty: 50, unit_usd: 0.1196 },
+      { qty: 150, unit_usd: 0.1029 },
+      { qty: 500, unit_usd: 0.088 },
     ],
     datasheet_url: 'https://www.lcsc.com/product-detail/C51118.html',
+    snapshot_date: '2027-01-02',
     specs: { vout_v: 3.3, current_ma: 600, dropout_mv: 250 },
   },
   {
     id: 'ams1117_3v3',
     lcsc: 'C6186',
     mpn: 'AMS1117-3.3',
-    manufacturer: 'Advanced Monolithic',
-    title: '3.3V 1 A Linear Regulator (SOT-223, JLCPCB Basic)',
+    manufacturer: 'Advanced Monolithic Systems',
+    title: '3.3V 1 A Linear Regulator (SOT-223, 3-pin, JLCPCB Basic)',
     category: 'regulator',
-    symbol_id: 'ldo_3v3',
-    footprint_id: 'BoardLab:SOT-223_LDO_4P',
+    symbol_id: 'ldo_3v3_3p',
+    footprint_id: 'BoardLab:SOT-223-3_TabPin2',
     package: 'SOT-223',
     jlc_type: 'Basic',
-    stock: 1450000,
+    stock: 694055,
     stock_status: 'in_stock',
-    unit_price_usd: 0.05,
+    unit_price_usd: 0.2015,
     price_breaks: [
-      { qty: 1, unit_usd: 0.05 },
-      { qty: 10, unit_usd: 0.04 },
-      { qty: 50, unit_usd: 0.03 },
+      { qty: 1, unit_usd: 0.2015 },
+      { qty: 50, unit_usd: 0.156 },
+      { qty: 150, unit_usd: 0.1339 },
+      { qty: 500, unit_usd: 0.1141 },
     ],
     datasheet_url: 'https://www.lcsc.com/product-detail/C6186.html',
+    snapshot_date: '2027-01-02',
     specs: { vout_v: 3.3, current_ma: 1000, dropout_mv: 1100 },
   },
   {
     id: 'zigbee_e18',
-    lcsc: 'C2838502',
+    lcsc: 'C97344',
     mpn: 'E18-MS1-PCB',
     manufacturer: 'EBYTE',
-    title: 'Zigbee 2.4 GHz Radio Module (CC2530, PCB trace antenna)',
+    title: 'Zigbee 2.4 GHz Radio Module (CC2530, 23 × 14.1 mm, PCB antenna)',
     category: 'zigbee_radio',
     symbol_id: 'zigbee_module',
-    footprint_id: 'BoardLab:Zigbee_Module_8P_AntennaKeepout',
-    package: 'SMD Module 14×11 mm',
+    footprint_id: 'BoardLab:E18-MS1-PCB',
+    package: 'SMD Module 23×14.1 mm',
     jlc_type: 'Extended',
-    stock: 4620,
+    stock: 545,
     stock_status: 'in_stock',
-    unit_price_usd: 3.45,
+    unit_price_usd: 6.5391,
     price_breaks: [
-      { qty: 1, unit_usd: 3.45 },
-      { qty: 10, unit_usd: 3.12 },
-      { qty: 50, unit_usd: 2.85 },
+      { qty: 1, unit_usd: 6.5391 },
+      { qty: 10, unit_usd: 5.594 },
+      { qty: 30, unit_usd: 5.0174 },
+      { qty: 100, unit_usd: 4.4899 },
     ],
-    datasheet_url: 'https://www.lcsc.com/product-detail/C2838502.html',
-    specs: { protocol: 'Zigbee 3.0 / 802.15.4', tx_dbm: 4, antenna: 'PCB trace (keepout required)', supply_v: 3.3 },
+    datasheet_url: 'https://www.lcsc.com/product-detail/C97344.html',
+    snapshot_date: '2027-01-02',
+    specs: { protocol: 'Zigbee / 802.15.4 (CC2530)', tx_dbm: 4, antenna: 'PCB trace (keepout required)', supply_v: 3.3 },
   },
   {
     id: 'zigbee_efr32',
-    lcsc: 'C2909978',
+    lcsc: 'C518908',
     mpn: 'E180-ZG120B',
-    manufacturer: 'EBYTE (EFR32MG1B)',
-    title: 'Zigbee 3.0 Pro Radio Module (EFR32MG, +20 dBm, high stock)',
+    manufacturer: 'EBYTE',
+    title: 'Zigbee 3.0 Pro Radio Module (EFR32MG1B, 18 × 11.5 mm, IPEX antenna)',
     category: 'zigbee_radio',
     symbol_id: 'zigbee_module',
-    footprint_id: 'BoardLab:Zigbee_Module_Pro_8P_AntennaKeepout',
-    package: 'SMD Module 14.4×11.6 mm',
+    footprint_id: 'BoardLab:E180-ZG120B',
+    package: 'SMD Module 18×11.5 mm',
     jlc_type: 'Extended',
-    stock: 19840,
+    stock: 155,
     stock_status: 'in_stock',
-    unit_price_usd: 4.85,
+    unit_price_usd: 6.7422,
     price_breaks: [
-      { qty: 1, unit_usd: 4.85 },
-      { qty: 10, unit_usd: 4.45 },
-      { qty: 50, unit_usd: 4.10 },
+      { qty: 1, unit_usd: 6.7422 },
+      { qty: 10, unit_usd: 6.5719 },
     ],
-    datasheet_url: 'https://www.lcsc.com/product-detail/C2909978.html',
-    specs: { protocol: 'Zigbee 3.0 / Thread', tx_dbm: 20, antenna: 'PCB trace (keepout required)', supply_v: 3.3 },
+    datasheet_url: 'https://www.lcsc.com/product-detail/C518908.html',
+    snapshot_date: '2027-01-02',
+    specs: { protocol: 'Zigbee 3.0 / Thread (EFR32MG1B)', tx_dbm: 20, antenna: 'IPEX (u.FL) / Pin 1 external stamp hole', supply_v: 3.3 },
   },
   {
     id: 'res_5k1',
@@ -836,6 +955,17 @@ export function getSymbol(symbolId) {
 export function getFootprint(footprintId) {
   return Object.hasOwn(FOOTPRINTS, String(footprintId)) ? FOOTPRINTS[footprintId] : null;
 }
+
+/** Pre-t1525 simplified footprint IDs kept only to migrate saved .boardlab.json project files. */
+export const LEGACY_FOOTPRINTS = Object.freeze({
+  'BoardLab:USB_C_Receptacle_6P_SMD': 'BoardLab:USB_C_Receptacle_HRO_TYPE-C-31-M-12',
+  'BoardLab:USB_A_Plug_4P_TH': 'BoardLab:USB_A_Molex_48037-2200_Horizontal',
+  'BoardLab:SOT-23-5_LDO_4P': 'BoardLab:SOT-23-5',
+  'BoardLab:SOT-223_LDO_4P': 'BoardLab:SOT-223-3_TabPin2',
+  'BoardLab:SOIC-8_Bridge_P1.5mm': 'BoardLab:QFN-28-1EP_5x5mm_P0.5mm_EP3.35x3.35mm',
+  'BoardLab:Zigbee_Module_8P_AntennaKeepout': 'BoardLab:E18-MS1-PCB',
+  'BoardLab:Zigbee_Module_Pro_8P_AntennaKeepout': 'BoardLab:E180-ZG120B',
+});
 
 export function getPart(idOrLcsc) {
   if (!idOrLcsc) return null;

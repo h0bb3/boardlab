@@ -407,8 +407,8 @@ async function checkCanvasGestures(cdp, sessionId, mode, mobile) {
   async function select(ref, flipped = false) {
     const frame = await read();
     const p = frame[ref];
-    // Zigbee C2 and C3 are 6 mm apart vertically. Pin 1 is 1 mm left of each PCB label.
-    const offset = (frame.C3.y - frame.C2.y) / 6;
+    // Zigbee C2 (y=4.5) and C3 (y=18) are 13.5 mm apart vertically. Pin 1 is 1 mm left of each PCB label.
+    const offset = (frame.C3.y - frame.C2.y) / 13.5;
     const point = mode === 'pcb' ? { x: p.x + (flipped ? offset : -offset), y: p.y } : { x: p.x + 5, y: p.y + 8 };
     if (mobile) {
       await touch('touchStart', { id: 1, ...point });
@@ -448,7 +448,7 @@ async function checkCanvasGestures(cdp, sessionId, mode, mobile) {
     if (!mobile) {
       const [tx, ty] = await coords();
       assert.equal(ty, by);
-      assert.ok(bx > 26 && Math.abs(bx + tx - 52) < 0.02, 'F must update coordinates under a stationary mouse');
+      assert.ok(tx > 26 && Math.abs(bx + tx - 52) < 0.02, 'F must update coordinates under a stationary mouse');
     }
     await select('C2');
     checkPan(initial, await read(), 0, 0);
@@ -811,7 +811,7 @@ async function checkCatalog(cdp, sessionId, shotDir, mobile) {
     assert.equal(await js("document.getElementById('part-count').innerText"), `${parts.length} of ${all.length} parts`);
     assert.equal(await js("document.getElementById('part-count').getAttribute('role')"), 'status');
     assert.equal(await js(`${clear}.disabled`), !(await js(`${input}.value || ${select}.value`)));
-    assert.equal(await js("document.querySelector('#catalog-list .hint')?.innerText"), parts.length ? undefined : 'No matching catalog entries.');
+    assert.equal(await js("document.querySelector('#catalog-list > .hint')?.innerText"), parts.length ? undefined : 'No matching catalog entries.');
   };
   const reset = async () => {
     if (mobile) {
@@ -1025,8 +1025,8 @@ async function checkCosts(cdp, sessionId, shotDir, mobile, profileDir) {
   const fieldTop = () => js("document.getElementById('bom-search-input').getBoundingClientRect().top");
   const initialTop = await fieldTop();
   for (const [query, refs] of [
-    ['r', ['R1', 'U2', 'R3']], ['r2', ['R2']],
-    ['C1', ['C1', 'J1', 'C3']], [' c2 ', ['C2', 'R1', 'U3', 'R3']],
+    ['r', ['R1', 'U2', 'U1', 'R3']], ['r2', ['R2']],
+    ['C1', ['C1', 'J1', 'C3']], [' c2 ', ['C2', 'R1', 'R3']],
     ['C2318', ['R1']], [' w8f ', ['R1', 'R3']], ['c165948', ['J1']], ['no-match', []], [''],
   ]) {
     await search(query);
@@ -1048,7 +1048,7 @@ async function checkCosts(cdp, sessionId, shotDir, mobile, profileDir) {
   await search('');
   await check('USB-A', 3, 1, [1, 2]);
   assert.equal(await js('boardlab.state().history[1].project.schematic.symbols.length'), 10, 'USB-A removes R1 & R2');
-  assert.match(await js('boardlab.state().lastImpact.summary'), /C46411/);
+  assert.match(await js('boardlab.state().lastImpact.summary'), /C2765195/);
   await choose(10);
   await check('USB-A', 10, 1, [1, 2]);
   await cdp.shot(sessionId, shotDir, `${device}-02-parts-usba-swap.png`);
@@ -1178,15 +1178,15 @@ async function checkAllNets(cdp, sessionId, shotDir, mobile) {
     return ${first}.dataset.net;
   })()`);
   assert.equal(await count(), '14 of 14 nets');
-  assert.equal(await sort('length'), 'GND');
-  assert.equal(await sort('vias'), '3V3');
+  assert.equal(await sort('length'), '3V3');
+  assert.equal(await sort('vias'), 'GND');
   await choose(first);
   // The guided UART repair and a clean project can produce different routes.
-  const power = await js("boardlab.state().proposal.inspect.nets.find(n => n.name === '3V3')");
+  const power = await js("boardlab.state().proposal.inspect.nets.find(n => n.name === 'GND')");
   assert.ok(power.length_mm > 0 && power.via_count > 0);
   assert.equal(await js(`${first}.querySelector('strong').innerText`), `${Number(power.length_mm.toFixed(1))} mm`);
   assert.equal(await js(`${first}.querySelector('.net-counts').innerText`),
-    `${power.via_count} via${power.via_count === 1 ? '' : 's'} · 6 pads`);
+    `${power.via_count} via${power.via_count === 1 ? '' : 's'} · 17 pads`);
   assert.equal(await js(`${first}.querySelector('.net-status').innerText`), 'Routed');
   const layers = await js(`${first}.querySelector('.net-layers').innerText`);
   assert.match(layers, /F\.Cu [\d.]+ mm/);
@@ -1307,7 +1307,7 @@ async function checkOpenNets(cdp, sessionId, shotDir, mobile) {
       for (const op of ['fill', 'fillRect', 'stroke']) delete g[op];
       return [pads, wires];
     })()`);
-    assert.deepEqual(await painted(), [11, 10], 'GND pads and airwires');
+    assert.deepEqual(await painted(), [17, 16], 'GND pads and airwires');
     await run('set_view', { ratsnest: false, front: false, back: false, pads: false });
     assert.deepEqual(await painted(), [0, 0]);
     if (mobile) await cdp.tap(sessionId, "document.querySelectorAll('#open-nets button')[1]");
@@ -1319,9 +1319,9 @@ async function checkOpenNets(cdp, sessionId, shotDir, mobile) {
     assert.equal(await check('layers hidden'), open);
     assert.deepEqual(await painted(), [0, 0], 'Selecting a net must respect hidden layers and Airwires');
     await run('set_view', { front: true, back: true, pads: true });
-    assert.deepEqual(await painted(), [6, 0]);
+    assert.deepEqual(await painted(), [7, 0]);
     await run('set_view', { ratsnest: true });
-    assert.deepEqual(await painted(), [6, 5]);
+    assert.deepEqual(await painted(), [7, 6]);
     if (mobile) await cdp.tap(sessionId, "document.getElementById('clear-net-btn')");
     else await cdp.press(sessionId, 'Escape', 'Escape', 27);
     assert.equal(await js('boardlab.state().view.highlight_net'), '');
@@ -1350,7 +1350,7 @@ async function checkOpenNets(cdp, sessionId, shotDir, mobile) {
   await cdp.waitFor(sessionId, '!boardlab.state().proposal');
   assert.equal(await check('discard'), open);
   assert.equal(await js('boardlab.state().view.highlight_net'), '');
-  assert.match(await js("document.querySelector('#all-nets button').innerText"), /GND\s+0 mm\s+0 vias · 11 pads\s+10 open/);
+  assert.match(await js("document.querySelector('#all-nets button').innerText"), /GND\s+0 mm\s+0 vias · 17 pads\s+16 open/);
   assert.deepEqual(await history(), before);
   await js(`document.querySelector('[data-tab="designer"]').click()`);
   console.log(`  ${device} Route: ${open} open → preview 0 → discard ${open}, layers, long name and ${mobile ? 'touch' : 'keyboard'} in both themes passed`);
@@ -1586,7 +1586,7 @@ async function checkLengthMatch(cdp, sessionId, shotDir, mobile, { profileDir } 
   await sleep(80);
   assert.equal(await pixels(OTHER), 0);
   // One of the two routed: the other must still show.
-  await run('add_track', { net: 'USB_DP', layer: 'F.Cu', points: [[7.1333, -11.25], [15.1149, -11.25], [18.1149, -14.25]] });
+  await run('add_track', { net: 'USB_DP', layer: 'F.Cu', points: [[7.065, -11.75], [6.0, -11.75], [6.0, -12.75], [7.065, -12.75], [15.5, -12.75], [15.75, -13], [17.55, -13]] });
   await press(head('USB_DP / USB_DM'));
   await sleep(80);
   await shot('partly');
@@ -1879,10 +1879,11 @@ async function checkTraceCurrent(cdp, sessionId, shotDir, mobile) {
   await shot('picked');
   // The highlight can change while the original trace is still "this".
   await press('#trace-current-card > summary');
-  await run('set_view', { highlight_net: '3V3' });
+  const other = await js(`boardlab.state().proposal.inspect.nets.find(n => n.name !== ${JSON.stringify(picked.net)} && n.length_mm > 0)`);
+  await run('set_view', { highlight_net: other.name });
   assert.equal(await js(`${field('current-card')}.open`), false, 'Respect a manually closed card');
-  assert.match(await js(`${field('source')}.textContent`), /From net 3V3/);
-  assert.equal(Number(await value('length')), Number(power.length_mm.toFixed(4)));
+  assert.ok((await js(`${field('source')}.textContent`)).includes(`From net ${other.name}`));
+  assert.equal(Number(await value('length')), Number(other.length_mm.toFixed(4)));
   await run('set_view', { highlight_net: '' });
   assert.deepEqual(await history(), before);
   await run('discard_proposal');
@@ -2310,7 +2311,7 @@ async function checkDfm(cdp, sessionId, shotDir, mobile) {
   await run('compile_to_pcb');
   await openChecks();
   assert.match(await text(id('dfm-status')), /JLCPCB: 1 to fix/);
-  assert.match(await text(row('unrouted_nets')), /30 open connections/);
+  assert.match(await text(row('unrouted_nets')), /40 open connections/);
   assert.match(await text(id('dfm-note')), /Always confirm the current specification with the manufacturer\. BoardLab never places orders\./);
   await run('route_board', { engine: 'wasm', max_passes: 40 });
   await openChecks();
@@ -2519,6 +2520,8 @@ async function checkProjectFile(cdp, shotDir, mobile, profileDir) {
   await press(second, 'swap-usbc-btn');
   await cdp.waitFor(second, "boardlab.state().history[1]?.project.requirements.usb_connector.value === 'USB-C'");
   await cdp.run(second, 'undo');
+  // Move CH340C VCC (U1.1) onto 3V3 so it runs in 3.3 V single-supply mode without fighting U2.
+  await cdp.run(second, 'connect_pins', { net: '3V3', pins: ['U1.1'], disconnect_from_other_nets: true });
   const uart = [{ net: 'UART_HOST_TX', pins: ['U1.5', 'U3.4'] }, { net: 'UART_HOST_RX', pins: ['U3.3', 'U1.6'] }];
   await cdp.run(second, 'connect_pins', { wires: uart });
   await cdp.run(second, 'compile_to_pcb');
@@ -2818,7 +2821,7 @@ async function checkRuler(cdp, sessionId, shotDir, mobile) {
       }
       fillText.call(this, text, x, y, ...args);
     };
-    // Deliberately miss both centres. C2.1 and C3.2 are 5.6 mm right and 6 mm down.
+    // Deliberately miss both centres. C2.1 (22.2, -4.5) and C3.2 (14.2, -18) are -8 mm and -13.5 mm apart.
     return { fits, a: at(pin('C2', '1'), 1, -4), b: at(pin('C3', '2'), 3, -2), via: at(vias[0], 1, -1), centre: r.left + w / 2 };
   })()`);
   assert.ok(fits, 'PCB tools, layers and zoom must all be reachable without scrolling');
@@ -2833,7 +2836,7 @@ async function checkRuler(cdp, sessionId, shotDir, mobile) {
     }
   };
   const read = () => js(`${canvas}.readout.splice(0).slice(-2)`);
-  const expected = ['Δx 5.600   Δy -6.000', '8.207 mm'];
+  const expected = ['Δx -8.000   Δy -13.500', '15.692 mm'];
   await press('mark-btn');
   await press('measure-btn');
   assert.deepEqual(await tools(), ['true', 'false']);
@@ -2854,7 +2857,7 @@ async function checkRuler(cdp, sessionId, shotDir, mobile) {
   await tap(a);
   await tap(via);
   const p = await js('boardlab.state().proposal.inspect.vias[0]');
-  const dx = p.x_mm - 23.8, dy = p.y_mm + 5.2;
+  const dx = p.x_mm - 22.2, dy = p.y_mm + 4.5;
   assert.deepEqual(await read(), [`Δx ${dx.toFixed(3)}   Δy ${dy.toFixed(3)}`, `${Math.hypot(dx, dy).toFixed(3)} mm`]);
   await press('mark-btn');
   assert.deepEqual(await tools(), ['false', 'true']);
@@ -2919,7 +2922,7 @@ async function checkFabPreview(cdp, sessionId, shotDir, mobile, download) {
   assert.match(bottom.label, /Bottom view/);
   assert.ok(bottom.mask[2] > bottom.mask[0] + 30 && !gold(bottom.pad) && Math.max(...bottom.drill) < 40, JSON.stringify(bottom));
   await download('pcb', 'PCB preview', 'zigbee-dongle', 'fab');
-  await cdp.run(sessionId, 'set_view', { highlight_net: 'VBUS' });
+  await cdp.run(sessionId, 'set_view', { highlight_net: 'LED_ANODE' });
   assert.equal(await js("document.getElementById('flip-btn').textContent"), 'Flip to net');
   await cdp.run(sessionId, 'set_view', { highlight_net: '' });
   await press('flip-btn');
@@ -3063,7 +3066,7 @@ async function check3D(cdp, sessionId, shotDir, mobile, download, design) {
     await cdp.run(sessionId, 'discard_proposal', { sha256: before[3] });
     assert.ok(await js(`${canvas}.checkVisibility() && document.getElementById('board-caption').innerText.includes('Bottom view')`));
     assert.notEqual((await sample()).hash, back.hash, 'Discard redraws the approved PCB');
-    await cdp.run(sessionId, 'set_view', { highlight_net: 'VBUS' });
+    await cdp.run(sessionId, 'set_view', { highlight_net: 'LED_ANODE' });
     assert.ok(await js(`${canvas}.hidden && document.getElementById('board-canvas').checkVisibility()`), 'Focus returns to 2D');
   } else {
     await press('pcb-3d-btn');
@@ -3112,8 +3115,8 @@ async function checkAssembly(cdp, sessionId, shotDir, mobile, profileDir, design
       await mouse('mouseReleased', point, count);
     }
   }
-  const u1 = () => zigbee ? project(-5.2, -3, 2.53) : project(1.905, -0.3175, 4.3);
-  const other = () => zigbee ? project(-23.4, 0, 4) : project(-11.049, 1.5875, 3.39);
+  const u1 = () => zigbee ? project(-6, -1, 1.68) : project(1.905, -0.3175, 4.3);
+  const other = () => zigbee ? project(-23, 0, 4.06) : project(-11.049, 1.5875, 3.39);
   const selection = () => cdp.run(sessionId, 'get_selection');
   const colour = ({ x, y }) => js(`(() => {
     const el = ${canvas}, r = el.getBoundingClientRect();
@@ -3135,14 +3138,14 @@ async function checkAssembly(cdp, sessionId, shotDir, mobile, profileDir, design
   assert.equal(part.kind, zigbee ? 'symbol' : 'component');
   assert.equal(view.highlight_component, 'U1');
   assert.equal(part.side, 'Top');
-  assert.deepEqual(part.point_mm, zigbee ? [20.8, -15] : [149.225, -113.665]);
+  assert.deepEqual(part.point_mm, zigbee ? [20, -13] : [149.225, -113.665]);
   if (zigbee) {
     assert.ok(part.location.length === 2);
     assert.equal(await js("document.querySelector('[data-bom-ref=U1]')?.getAttribute('aria-current')"), 'true');
   }
   const pill = await js("document.getElementById('selection-pill').innerText");
   for (const word of ['U1', 'Top', 'mm', '0°', '"this"', ...(zigbee ?
-    ['CP2102N', 'CP2102N-A02-GQFN28', 'C6568', 'QFN-28'] : ['ECC83', 'Valve_ECC-83-1'])]) {
+    ['CP2102N', 'CP2102N-A02-GQFN28R', 'C964632', 'QFN-28'] : ['ECC83', 'Valve_ECC-83-1'])]) {
     assert.ok(pill.includes(word), word + ' missing from ' + pill);
   }
   assert.ok(await js(`${canvas}.checkVisibility() && ['selection-label','selection-placement','selection-this','selection-pill','tab-export'].every(id => {
@@ -3164,7 +3167,7 @@ async function checkAssembly(cdp, sessionId, shotDir, mobile, profileDir, design
   await tap(await other());
   const second = (await selection()).selection;
   assert.equal(second?.ref, zigbee ? 'J1' : 'R1');
-  assert.deepEqual(second.point_mm, zigbee ? [4.8, -12] : [136.271, -111.76]);
+  assert.deepEqual(second.point_mm, zigbee ? [4.4, -12] : [136.271, -111.76]);
   assert.equal(second.rotation_deg, zigbee ? 0 : 270);
   await cdp.shot(sessionId, shotDir, `${device}-3d-${design}-${second.ref}.png`);
   const empty = await js(`(() => { const r = ${canvas}.getBoundingClientRect(); return { x: r.left + 5, y: r.top + r.height / 2 }; })()`);
@@ -3182,11 +3185,11 @@ async function checkAssembly(cdp, sessionId, shotDir, mobile, profileDir, design
   const lines = fs.readFileSync(file, 'utf8').trimEnd().split('\r\n');
   assert.equal(lines.shift(), 'Designator,Val,Package,Mid X,Mid Y,Rotation,Layer');
   assert.equal(lines.length, zigbee ? 12 : 11);
-  assert.ok(lines.includes(zigbee ? 'U1,CP2102N,QFN-28 / Bridge-8P,20.8,-15,0,Top' :
+  assert.ok(lines.includes(zigbee ? 'U1,CP2102N,QFN-28-EP (5×5 mm),20,-13,0,Top' :
     'C1,10uF,Footprints:CP_Radial_D10.0mm_P5.00mm,141.605,-97.195,90,Top'));
   if (zigbee) {
-    assert.ok(lines.includes('J1,USB-C 2.0,USB-C SMD,4.8,-12,0,Top'));
-    assert.ok(lines.includes('U3,E18-MS1-PCB,SMD Module 14×11 mm,39.2,-12,0,Top'));
+    assert.ok(lines.includes('J1,USB-C 2.0,USB-C 16P SMD,4.4,-12,0,Top'));
+    assert.ok(lines.includes('U3,E18-MS1-PCB,SMD Module 23×14.1 mm,38.4,-12,0,Top'));
   }
   assert.deepEqual(await state(), start, 'Picking and exporting leave history and the preview intact');
   await click('pcb-3d-btn');
@@ -3426,12 +3429,12 @@ async function checkPinout(cdp, sessionId, shotDir, mobile, { profileDir }) {
   const picked = await run('get_selection');
   assert.equal(picked.view_mode, 'pcb');
   assert.deepEqual([picked.selection.kind, picked.selection.component, picked.selection.pin, picked.selection.point_mm],
-    ['pad', 'U3', '7', [37.8, -16.6]]);
+    ['pad', 'U3', '7', [34.24, -4.95]]);
   assert.ok(picked.view.pads && picked.view.front && picked.view.highlight_net === 'SWDIO');
   assert.equal(await js(`${el('#pinout-table tr[data-pin="5"] td:last-child')}.innerText`), 'R3.1');
   await press('#theme-btn');
-  assert.ok(Math.abs(await centreX('board-canvas') - 37.8) <= 0.04);
-  assert.ok(Math.abs(await centreX('board-canvas', 30) - 37.8) < 1.7, 'Zoom into the pad');
+  assert.ok(Math.abs(await centreX('board-canvas') - 34.24) <= 0.04);
+  assert.ok(Math.abs(await centreX('board-canvas', 30) - 34.24) < 1.7, 'Zoom into the pad');
   await shot('radio-dark');
   await press('#fab-btn');
   if (await js(`${el('#flip-btn')}.getAttribute('aria-pressed') === 'false'`)) await press('#flip-btn');
@@ -3448,7 +3451,7 @@ async function checkPinout(cdp, sessionId, shotDir, mobile, { profileDir }) {
   await press('#pinout-map [data-pin="2"]');
   const tx = (await run('get_selection')).selection;
   assert.equal(tx.net, 'UART_HOST_RX');
-  assert.deepEqual(tx.point_mm, [35, -10]);
+  assert.deepEqual(tx.point_mm, [26.9, -8.81]);
   assert.equal(tx.id, await js("boardlab.state().proposal.inspect.pads.find(p => p.comp_ref === 'U3' && p.pin_name === '3').id"));
   await shot('preview');
   const downloadPath = path.join(profileDir, 'pinout-' + device);
@@ -3465,8 +3468,8 @@ async function checkPinout(cdp, sessionId, shotDir, mobile, { profileDir }) {
         assert.match(data, /UART_HOST_RX/);
         assert.ok(await js(`new DOMParser().parseFromString(${JSON.stringify(data)}, 'image/svg+xml').documentElement.localName === 'svg'`));
       } else {
-        assert.equal(data.trimEnd().split('\r\n').length, 31);
-        assert.match(data, /U3,E18-MS1-PCB,7,SWDIO,bidirectional,SWDIO,Signal,F.Cu,37.8,-16.6\r\n/);
+        assert.equal(data.trimEnd().split('\r\n').length, 41);
+        assert.match(data, /U3,E18-MS1-PCB,7,SWDIO,bidirectional,SWDIO,Signal,F.Cu,34\.24,-4\.95\r\n/);
         assert.match(data, /J2,SWD 1x4,2,SWDIO/);
       }
     }
@@ -3795,16 +3798,16 @@ async function checkFabDrawing(cdp, sessionId, shotDir, mobile, { profileDir }) 
     await run('compile_to_pcb');
     await run('route_board', { engine: 'wasm', max_passes: 40 });
     await open();
-    assert.equal((await drawing()).holes, 4, 'the drawing follows the approved PCB, not the proposal');
+    assert.equal((await drawing()).holes, 10, 'the drawing follows the approved PCB, not the proposal');
     await run('apply_proposal', { base_revision: 2 });
     await open();
     let seen = await drawing();
-    assert.deepEqual([seen.root, seen.errors, seen.holes], ['svg', 0, 6]);
+    assert.deepEqual([seen.root, seen.errors, seen.holes], ['svg', 0, 18]);
     assert.ok(seen.width > 1000 && Math.abs(seen.shown / seen.height - 297 / 210) < 0.02, JSON.stringify(seen));
     for (const word of ['Zigbee 3.0 USB Dongle', '52.00 mm', '24.00 mm', 'DRILL TABLE', 'LAYER STACKUP', '0.40', '0.95', 'Green*', 'ENIG*']) {
       assert.ok(seen.texts.includes(word), `${device}: ${word} in ${seen.texts.join(' | ')}`);
     }
-    assert.match(seen.alt, /52 × 24 mm, 6 holes, 2 copper layers/);
+    assert.match(seen.alt, /52 × 24 mm, 18 holes, 2 copper layers/);
     assert.equal(await js(`${id('mask')}.selectedOptions[0].text`), 'Green (default)');
     await noOverflow();
     await shot('zigbee');
@@ -3822,7 +3825,10 @@ async function checkFabDrawing(cdp, sessionId, shotDir, mobile, { profileDir }) 
     assert.equal(svg, await js(`decodeURIComponent(${id('preview')}.src.replace(/^[^,]*,/, ''))`));
     const reply = await run('fab_drawing', { solder_mask: 'Blue', surface_finish: 'HASL lead-free' });
     assert.equal(reply.svg, svg);
-    assert.deepEqual([reply.width_mm, reply.height_mm, reply.drill_table.map(g => [g.symbol, g.diameter_mm, g.count])], [52, 24, [['A', 0.4, 2], ['B', 0.95, 4]]]);
+    assert.deepEqual(
+      [reply.width_mm, reply.height_mm, reply.drill_table.map(g => [g.symbol, g.diameter_mm, g.count])],
+      [52, 24, [['A', 0.35, 5], ['B', 0.4, 3], ['C', 0.6, 2], ['D', 0.6, 2], ['E', 0.65, 2], ['F', 0.95, 4]]]
+    );
     assert.equal(await js('boardlab.state().history.length'), history);
 
     // 3) Enlarged: zoom keeps the middle, and Esc closes.
@@ -4179,9 +4185,9 @@ async function checkDrills(cdp, sessionId, shotDir, mobile, profileDir) {
 
     await js("document.querySelector('[data-tab=\"export\"]').click(); document.getElementById('drills-card').scrollIntoView({ block: 'center' })");
     await sleep(60);
-    assert.equal(await js("document.getElementById('drills-badge').textContent"), '6');
-    assert.ok(await js("document.getElementById('drills-summary').innerText.includes('6 holes · 2 sizes')"));
-    assert.equal(await js("document.querySelectorAll('#drills-list button').length"), 2);
+    assert.equal(await js("document.getElementById('drills-badge').textContent"), '18');
+    assert.ok(await js("document.getElementById('drills-summary').innerText.includes('18 holes · 6 sizes')"));
+    assert.equal(await js("document.querySelectorAll('#drills-list button').length"), 6);
     assert.equal(await js("document.getElementById('dl-drills-btn').disabled"), false);
     assert.deepEqual(await noOverflow(), [], `${device} Zigbee drills overflow`);
 
@@ -4197,7 +4203,7 @@ async function checkDrills(cdp, sessionId, shotDir, mobile, profileDir) {
     assert.equal(await js(`${viaRow}.getAttribute('aria-pressed')`), 'true');
     assert.equal(await js("document.getElementById('drills-clear-btn').hidden"), false);
     assert.equal(await js('boardlab.state().selection'), null, 'Selecting a drill row clears stale canvas selection');
-    assert.ok(await js("document.getElementById('selection-label').innerText.includes('0.40 mm Via · 2 holes (T1)')"));
+    assert.ok(await js("document.getElementById('selection-label').innerText.includes('0.40 mm Via · 3 holes (T2)')"));
     const cadAfter = await canvasHash('board-canvas');
     assert.notEqual(cadAfter, cadBefore, `${device} 2D CAD must highlight 0.40 mm vias`);
     await cdp.shot(sessionId, shotDir, `${device}-drills-zigbee-2d.png`);
@@ -4248,14 +4254,14 @@ async function checkDrills(cdp, sessionId, shotDir, mobile, profileDir) {
     for (let i = 0; i < 50 && !fs.statSync(zigbeeCsv, { throwIfNoEntry: false })?.size; i++) await sleep(100);
     assert.equal(
       fs.readFileSync(zigbeeCsv, 'utf8'),
-      'tool,diameter_mm,slot_mm,type,plated,count\r\nT1,0.4,,Via,true,2\r\nT2,0.95,,PTH,true,4\r\n'
+      'tool,diameter_mm,slot_mm,type,plated,count\r\nT1,0.35,,Via,true,5\r\nT2,0.4,,Via,true,3\r\nT3,0.6,0.6x1.4,Slot,true,2\r\nT4,0.6,0.6x1.7,Slot,true,2\r\nT5,0.65,,NPTH,false,2\r\nT6,0.95,,PTH,true,4\r\n'
     );
 
     // Command API inline export_files({ kind: 'drills' })
     const apiDrills = await run('export_files', { kind: 'drills' });
     assert.equal(apiDrills.kind, 'drills');
-    assert.equal(apiDrills.total_holes, 6);
-    assert.equal(apiDrills.unique_sizes, 2);
+    assert.equal(apiDrills.total_holes, 18);
+    assert.equal(apiDrills.unique_sizes, 6);
     assert.equal(apiDrills.text, fs.readFileSync(zigbeeCsv, 'utf8'));
 
     // Stale PCB disables Drill CSV download
@@ -4357,6 +4363,7 @@ print(json.dumps([[n, z.read(n).decode()] for n in z.namelist()]))`, file], { en
   const listed = await js("boardlab.state().fabCache.files.map(f => [f.name, f.text])");
   assert.deepEqual(packed, listed.filter(([name]) => !name.endsWith('-manifest.json')));
   const extensions = ['drl', 'gbl', 'gbs', 'gm1', 'gtl', 'gto', 'gtp', 'gts'];
+  if (stem === 'zigbee-dongle') extensions.push('drl');
   if (stem === 'sonde_xilinx') extensions.push('gbo', 'gbp');
   assert.deepEqual(packed.map(([name]) => name.split('.').pop()).sort(), extensions.sort());
 }
@@ -4395,10 +4402,10 @@ async function checkExportWarnings(cdp, sessionId, shotDir, mobile, { profileDir
       await run('set_requirement', { key: 'usb_connector', value });
       await run('compile_to_pcb');
     }
-    await generate(`unrouted-${mode}`, 30);
+    await generate(`unrouted-${mode}`, 40);
     const preview = await run('route_board', { engine: 'wasm', apply: false });
     assert.equal(preview.diff.open_after, 0);
-    const pending = await generate(`proposal-${mode}`, 30);
+    const pending = await generate(`proposal-${mode}`, 40);
     assert.match(pending.notice, /approved Revision 5/);
     assert.match(await js("document.getElementById('fab-summary').innerText"), /Approved Revision 5/);
     assert.equal((await run('export_files', { kind: 'manifest', target: 'proposal' })).open_connections, 0);
@@ -4432,7 +4439,7 @@ async function checkExportWarnings(cdp, sessionId, shotDir, mobile, { profileDir
   assert.match(await js("document.getElementById('export-notice').innerText"), /Specctra/);
   assert.equal(await js("document.getElementById('gen-fab-btn').disabled"), true);
   await js(`import('./src/theme.js').then(m => m.setTheme('${theme}'))`);
-  console.log(`  ${device} Export: 0, 1, 30 and 66 open, proposal, copper zones, DSN and both themes passed`);
+  console.log(`  ${device} Export: 0, 1, 40 and 66 open, proposal, copper zones, DSN and both themes passed`);
 }
 
 async function checkRevisionHistory(cdp, sessionId, shotDir, mobile) {
@@ -4528,7 +4535,7 @@ async function checkRevisionHistory(cdp, sessionId, shotDir, mobile) {
   await generate();
   const applied = await check(4);
   assert.ok(applied.files.includes('zigbee-dongle-F_Cu.gtl') && applied.files.includes('zigbee-dongle-PTH.drl'));
-  assert.equal(applied.steps[3][1], 'Routed (1 via, 0 open)');
+  assert.equal(applied.steps[3][1], 'Routed (5 vias, 0 open)');
   await run('undo');
   await run('undo');
   await check(2, 4);
@@ -5363,6 +5370,7 @@ async function main() {
           drcErrors: p.drc.error_count,
           drcWarnings: p.drc.warning_count,
           keepouts: p.inspect.keepouts.length,
+          antennaKeepouts: p.inspect.keepouts.filter(k => k.pts.length === 4).length,
         };
       })()`
     );
@@ -5370,7 +5378,8 @@ async function main() {
     assert.equal(zigProp.openAfter, 0, 'Zigbee dongle must route to 0 open connections in browser WASM');
     assert.equal(zigProp.drcErrors, 0, 'Zigbee dongle must pass DRC with 0 errors');
     assert.equal(zigProp.drcWarnings, 0);
-    assert.equal(zigProp.keepouts, 2, 'Zigbee antenna keepout must be active on F.Cu + B.Cu');
+    assert.equal(zigProp.antennaKeepouts, 2, 'Zigbee antenna keepout must be active on F.Cu + B.Cu');
+    assert.equal(zigProp.keepouts, 6, '2 antenna keepouts + 4 USB-C NPTH alignment hole keepouts');
 
     // Run DRC & apply proposal
     await cdp.evalJs(sessionId, `document.getElementById('guided-next-btn').click()`);

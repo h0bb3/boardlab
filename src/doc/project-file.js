@@ -3,9 +3,135 @@
 // saved. ERC is run again on opening, and the PCB is compiled again from the schematic.
 
 import { runErc } from '../eda/erc.js';
-import { getPart, getSymbol } from '../eda/library.js';
+import { getPart, getSymbol, LEGACY_FOOTPRINTS } from '../eda/library.js';
 import { REF_RE } from '../eda/project.js';
 import { sameData } from './revisions.js';
+
+// Pre-t1525 Zigbee dongle default placements (used only when migrating legacy simplified footprints).
+const LEGACY_ZIGBEE_PLACEMENTS = Object.freeze({
+  J1: [4.8, 12],
+  R1: [11.6, 16],
+  R2: [11.6, 20],
+  U2: [18, 6.2],
+  C1: [11.6, 5.2],
+  C2: [24.8, 5.2],
+  U1: [20.8, 15],
+  C3: [28.4, 11.2],
+  U3: [39.2, 12],
+  R3: [32, 4.5],
+  D1: [37.8, 4.5],
+  J2: [29.8, 20.6],
+});
+
+const MIGRATED_ZIGBEE_PLACEMENTS = Object.freeze({
+  J1: [4.4, 12],
+  R1: [13.2, 11],
+  R2: [13.2, 14.5],
+  C1: [13.5, 4.5],
+  U2: [18.5, 4.5],
+  C2: [23.2, 4.5],
+  U1: [20, 13],
+  C3: [13.2, 18],
+  U3: [38.4, 12],
+  R3: [29, 2],
+  D1: [34, 2],
+  J2: [18.5, 21.3],
+});
+
+// Old ldo_3v3 (1=VIN, 2=GND, 3=EN, 4=VOUT) -> ldo_3v3_3p (1=GND, 2=VOUT, 3=VIN); EN is removed.
+const LDO_4P_TO_3P_PIN = Object.freeze({ '1': '3', '2': '1', '3': null, '4': '2' });
+
+/**
+ * Upgrades projects saved before t1525 (simplified footprint IDs and 4-pin AMS1117 symbol)
+ * to the real datasheet footprints so existing .boardlab.json files still open and compile.
+ */
+function migrateLegacyProject(saved) {
+  let migratedAny = false;
+  const ldoRemappedRefs = new Set();
+
+  const symbols = saved.schematic.symbols.map((sym) => {
+    const next = { ...sym, ...(sym.placement_mm ? { placement_mm: { ...sym.placement_mm } } : {}) };
+    if (next.footprint_id && Object.hasOwn(LEGACY_FOOTPRINTS, next.footprint_id)) {
+      const part = next.part_id ? getPart(next.part_id) : null;
+      next.footprint_id = part?.footprint_id || LEGACY_FOOTPRINTS[next.footprint_id];
+      migratedAny = true;
+    }
+    if (
+      next.symbol_id === 'ldo_3v3' &&
+      (next.part_id === 'ams1117_3v3' || next.footprint_id === 'BoardLab:SOT-223-3_TabPin2')
+    ) {
+      next.symbol_id = 'ldo_3v3_3p';
+      if (!next.footprint_id || Object.hasOwn(LEGACY_FOOTPRINTS, next.footprint_id)) {
+        next.footprint_id = 'BoardLab:SOT-223-3_TabPin2';
+      }
+      ldoRemappedRefs.add(next.ref);
+      migratedAny = true;
+    }
+    return next;
+  });
+
+  if (!migratedAny) return saved;
+
+  const remapPinList = (list) => {
+    const out = [];
+    const seen = new Set();
+    for (const entry of list) {
+      const dot = entry.lastIndexOf('.');
+      const ref = dot > 0 ? entry.slice(0, dot) : '';
+      const pin = dot > 0 ? entry.slice(dot + 1) : '';
+      let mapped = entry;
+      if (ldoRemappedRefs.has(ref) && Object.hasOwn(LDO_4P_TO_3P_PIN, pin)) {
+        const nextPin = LDO_4P_TO_3P_PIN[pin];
+        if (!nextPin) continue;
+        mapped = `${ref}.${nextPin}`;
+      }
+      if (!seen.has(mapped)) {
+        seen.add(mapped);
+        out.push(mapped);
+      }
+    }
+    return out;
+  };
+
+  let nets = saved.schematic.nets;
+  let noConnects = saved.schematic.no_connects;
+  if (ldoRemappedRefs.size > 0) {
+    nets = saved.schematic.nets
+      .map((n) => ({ ...n, pins: remapPinList(n.pins) }))
+      .filter((n, i) => n.pins.length > 0 || saved.schematic.nets[i].pins.length === 0);
+    noConnects = remapPinList(saved.schematic.no_connects);
+  }
+
+  // Only update untouched pre-t1525 Zigbee demo default placements on a 52×24 mm outline so the
+  // larger real E18/QFN/SOIC/SOT-223 courtyards do not collide on compile. Custom placements stay put.
+  const { width, height } = saved.meta.board_mm;
+  if (width === 52 && height === 24) {
+    const hasSot223U2 = symbols.some((s) => s.ref === 'U2' && s.footprint_id === 'BoardLab:SOT-223-3_TabPin2');
+    const hasSoic16U1 = symbols.some((s) => s.ref === 'U1' && s.footprint_id === 'BoardLab:SOIC-16_3.9x9.9mm_P1.27mm');
+    const overrides = hasSot223U2
+      ? { C1: [10.6, 4.5], U2: [17.0, 4.5], C2: [23.5, 4.5], ...(hasSoic16U1 ? { U1: [20, 13.5] } : {}) }
+      : {};
+    for (const sym of symbols) {
+      const legacyAt = LEGACY_ZIGBEE_PLACEMENTS[sym.ref];
+      const nextAt = overrides[sym.ref] || MIGRATED_ZIGBEE_PLACEMENTS[sym.ref];
+      if (
+        legacyAt &&
+        nextAt &&
+        sym.placement_mm &&
+        sym.placement_mm.x === legacyAt[0] &&
+        sym.placement_mm.y === legacyAt[1] &&
+        (sym.placement_mm.rot || 0) === 0
+      ) {
+        sym.placement_mm = { x: nextAt[0], y: nextAt[1], rot: 0 };
+      }
+    }
+  }
+
+  return {
+    ...saved,
+    schematic: { ...saved.schematic, symbols, nets, no_connects: noConnects },
+  };
+}
 
 const FORMAT = 'boardlab-project';
 const VERSION = 1;
@@ -176,8 +302,9 @@ export function openProjectFile(content) {
   const saved = readProject(file.project);
   // A missing part or a changed type would otherwise be dropped without a word.
   if (!sameData(saved, file.project)) fail('some of its fields are missing or damaged.');
+  const migrated = migrateLegacyProject(saved);
   const project = {
-    ...saved,
+    ...migrated,
     stale: { erc: false, pcb: true, drc: true, fab: true },
     erc: null,
   };

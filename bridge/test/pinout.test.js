@@ -155,7 +155,7 @@ test('Browser and headless inspect_pinout agree and preserve revisions, previews
   assert.deepEqual(peers(j2, 'SWDIO'), ['J2.2', 'U3.7']);
   await call('compile_to_pcb');
   const current = await call(tool);
-  assert.deepEqual(part(current, 'J1').pins[0].pads[0].point_mm, [6.6, -8.25]);
+  assert.deepEqual(part(current, 'J1').pins[0].pads[0].point_mm, [7.065, -9.55]);
   await call('set_requirement', { key: 'usb_connector', value: 'USB-A' });
   const stale = await call(tool);
   assert.ok(stale.pcb_stale);

@@ -296,16 +296,30 @@ export function compileProjectToKicad(project, { allowErcErrors = false } = {}) 
     // the pads of a turned footprint keep their unturned shape and can overlap.
     const padAngle = num(rot) ? ` ${num(rot)}` : '';
     for (const pad of fp.pads) {
+      const shape = pad.shape || (pad.type === 'smd' ? 'rect' : 'circle');
+      const roundRect = shape === 'roundrect' ? ` (roundrect_rratio ${num(pad.roundrect_rratio ?? 0.25)})` : '';
+      const pasteRatio = pad.paste_ratio !== undefined ? ` (solder_paste_margin_ratio ${num(pad.paste_ratio)})` : '';
+      if (pad.type === 'np_thru_hole') {
+        const drillExpr = Array.isArray(pad.drill)
+          ? `(drill oval ${num(pad.drill[0])} ${num(pad.drill[1])})`
+          : `(drill ${num(pad.drill ?? Math.min(pad.w, pad.h))})`;
+        lines.push(
+          `    (pad "" np_thru_hole ${shape} (at ${num(pad.x)} ${num(pad.y)}${padAngle}) (size ${num(pad.w)} ${num(pad.h)}) ${drillExpr} (layers "*.Cu" "*.Mask")${roundRect})`
+        );
+        continue;
+      }
       const assigned = pad.number ? netByPin.get(`${sym.ref}.${pad.number}`) : null;
       const netExpr = assigned ? `(net ${assigned.id} ${q(assigned.name)})` : '(net 0 "")';
       if (pad.type === 'thru_hole') {
-        const drill = pad.drill ?? Math.min(pad.w, pad.h) * 0.55;
+        const drillExpr = Array.isArray(pad.drill)
+          ? `(drill oval ${num(pad.drill[0])} ${num(pad.drill[1])})`
+          : `(drill ${num(pad.drill ?? Math.min(pad.w, pad.h) * 0.55)})`;
         lines.push(
-          `    (pad ${q(pad.number)} thru_hole ${pad.shape || 'circle'} (at ${num(pad.x)} ${num(pad.y)}${padAngle}) (size ${num(pad.w)} ${num(pad.h)}) (drill ${num(drill)}) (layers "*.Cu" "*.Mask") ${netExpr})`
+          `    (pad ${q(pad.number)} thru_hole ${shape} (at ${num(pad.x)} ${num(pad.y)}${padAngle}) (size ${num(pad.w)} ${num(pad.h)}) ${drillExpr} (layers "*.Cu" "*.Mask")${roundRect} ${netExpr})`
         );
       } else {
         lines.push(
-          `    (pad ${q(pad.number)} smd ${pad.shape || 'rect'} (at ${num(pad.x)} ${num(pad.y)}${padAngle}) (size ${num(pad.w)} ${num(pad.h)}) (layers "F.Cu" "F.Paste" "F.Mask") ${netExpr})`
+          `    (pad ${q(pad.number)} smd ${shape} (at ${num(pad.x)} ${num(pad.y)}${padAngle}) (size ${num(pad.w)} ${num(pad.h)}) (layers "F.Cu" "F.Paste" "F.Mask")${roundRect}${pasteRatio} ${netExpr})`
         );
       }
     }
@@ -355,7 +369,7 @@ export function compileProjectToKicad(project, { allowErcErrors = false } = {}) 
           min_via_diameter: 0.6,
           min_through_hole_diameter: 0.3,
           min_hole_to_hole: 0.25,
-          min_copper_edge_clearance: 0.35,
+          min_copper_edge_clearance: 0.4,
         },
       },
     },
@@ -371,7 +385,7 @@ export function compileProjectToKicad(project, { allowErcErrors = false } = {}) 
         {
           name: 'Power',
           clearance: 0.2,
-          track_width: 0.4,
+          track_width: 0.3,
           via_diameter: 0.8,
           via_drill: 0.4,
         },

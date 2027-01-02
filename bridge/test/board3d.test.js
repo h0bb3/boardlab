@@ -55,23 +55,27 @@ test('Zigbee assembly distinguishes USB shells, RF shield, SWD pins and rotated 
   for (const usbConnector of ['USB-C', 'USB-A']) {
     const project = createZigbeeProject({ usbConnector });
     const { filename, kicadPcbText } = compileProjectToKicad(project);
-    const { inspect } = await inspectNative({ filename, boardBytes: Buffer.from(kicadPcbText) });
-    const mesh = buildBoardMesh(inspect, project.schematic.symbols);
+    const boardBytes = Buffer.from(kicadPcbText);
+    const { inspect } = await inspectNative({ filename, boardBytes });
+    const mesh = buildBoardMesh(inspect, project.schematic.symbols, boardBytes);
     assert.ok(mesh.vertices.every(Number.isFinite));
-    assert.equal(mesh.holes.length, usbConnector === 'USB-C' ? 4 : 8);
-    assert.equal(mesh.shadows.filter(s => s.y === -20.6).length, 4);
-    assert.ok(mesh.shadows.some(s => s.x === 40.2 && s.y === -12 && s.width > 10));
-    assert.equal(extent(mesh.vertices, 0)[0], usbConnector === 'USB-C' ? -26.75 : -32.55);
+    assert.equal(mesh.holes.length, usbConnector === 'USB-C' ? 8 : 6);
+    assert.equal(mesh.shadows.filter(s => s.y === -21.3).length, 4);
+    assert.ok(mesh.shadows.some(s => s.x === 38.4 && s.y === -12 && s.width >= 23));
+    assert.ok(Math.abs(extent(mesh.vertices, 0)[0] - (usbConnector === 'USB-C' ? -26.63 : -40.35)) < 0.01);
   }
-  // Pin 1 of a 90° USB-C is 3.75 mm left and 1.8 mm above its origin.
+  // Pin 5 (CC1, unique land at local [2.665, -1.25]) of a 90° USB-C lies 1.25 mm left and 2.665 mm above its origin.
   const part = createZigbeeProject().schematic.symbols.find(s => s.ref === 'J1');
   part.placement_mm = { x: 0, y: 0, rot: 90 };
-  const pads = [106.25, 107.75, 109.25, 110.75, 112.25, 113.75].map((x_mm, i) => ({
-    x_mm, y_mm: -43.2, comp_ref: 'J1', pin_name: String(i + 1), is_smd: true, layers: [0],
-    shape: { kind: 'rect', lx: -0.4, ly: -0.8, rx: 0.4, uy: 0.8 },
-  }));
+  const pads = [
+    { x_mm: 107.55, y_mm: -42.335, comp_ref: 'J1', pin_name: '1', is_smd: true, layers: [0], shape: { kind: 'rect', lx: -0.3, ly: -0.725, rx: 0.3, uy: 0.725 } },
+    { x_mm: 108.75, y_mm: -42.335, comp_ref: 'J1', pin_name: '5', is_smd: true, layers: [0], shape: { kind: 'rect', lx: -0.15, ly: -0.725, rx: 0.15, uy: 0.725 } },
+    { x_mm: 111.75, y_mm: -42.335, comp_ref: 'J1', pin_name: '6', is_smd: true, layers: [0], shape: { kind: 'rect', lx: -0.15, ly: -0.725, rx: 0.15, uy: 0.725 } },
+  ];
   const { shadows: [shell] } = buildBoardMesh({ ...board, pads, components: [{ ref_des: 'J1' }] }, [part]);
-  assert.deepEqual([shell.x, shell.y, shell.angle], [110, -47.2, Math.PI / 2]);
+  assert.ok(Math.abs(shell.x - 110) < 1e-6);
+  assert.ok(Math.abs(shell.y - -46.38) < 1e-6);
+  assert.equal(shell.angle, Math.PI / 2);
 });
 
 test('Imported KiCad and DSN boards use pad bounds even when origins and drill data differ', async () => {
@@ -167,4 +171,40 @@ test('A ray through a gap in the nearest box reaches the part behind it', () => 
   assert.equal(pickComponent(mesh, camera, 110, 100), rear);
   assert.equal(pickComponent(mesh, camera, 100, 90), null);
   assert.equal(pickComponent(mesh, camera, 100, 100), front, 'Parallel to both X and Y slabs');
+});
+
+test('Back-mounted BoardLab packages mirror asymmetric pin-1 dots and E180 IPEX receptacle across local V', () => {
+  const mkMesh = (fpId, back) => {
+    const pads = [
+      { comp_ref: 'U1', pin_name: '1', is_smd: true, x_mm: 109, y_mm: back ? -46 : -44, layers: [back ? 1 : 0], shape: { kind: 'rect', lx: -0.5, ly: -0.3, rx: 0.5, uy: 0.3 } },
+      { comp_ref: 'U1', pin_name: '2', is_smd: true, x_mm: 111, y_mm: back ? -44 : -46, layers: [back ? 1 : 0], shape: { kind: 'rect', lx: -0.5, ly: -0.3, rx: 0.5, uy: 0.3 } },
+    ];
+    const layer = back ? 'B.Cu' : 'F.Cu';
+    const bytes = Buffer.from(`(kicad_pcb (footprint "${fpId}" (layer "${layer}") (at 110 45 0) (property "Reference" "U1")))`);
+    return buildBoardMesh({ ...board, format: 'kicad_pcb', pads, components: [{ ref_des: 'U1', side: back ? 'back' : 'front', x_mm: 110, y_mm: -45 }] }, [], bytes);
+  };
+  // Check the peak-Z feature (pin-1 dot or IPEX center pin) flips its Y coordinate sign across board center (y = -45 => local 0).
+  for (const fpId of [
+    'BoardLab:QFN-28-1EP_5x5mm_P0.5mm_EP3.35x3.35mm',
+    'BoardLab:SOT-223-3_TabPin2',
+    'BoardLab:SOT-23-5',
+    'BoardLab:SOIC-16_3.9x9.9mm_P1.27mm',
+    'BoardLab:E180-ZG120B',
+  ]) {
+    const top = mkMesh(fpId, false);
+    const bot = mkMesh(fpId, true);
+    const peakY = (m, sign) => {
+      let bestZ = -Infinity, sumY = 0, n = 0;
+      const v = m.vertices;
+      for (let i = m.wallEnd * 10; i < v.length; i += 10) {
+        const z = v[i + 2] * sign;
+        if (z > bestZ + 1e-4) { bestZ = z; sumY = v[i + 1]; n = 1; }
+        else if (Math.abs(z - bestZ) <= 1e-4) { sumY += v[i + 1]; n++; }
+      }
+      return sumY / n;
+    };
+    const topY = peakY(top, 1);
+    const botY = peakY(bot, -1);
+    assert.ok(topY > 0.5 && Math.abs(botY + topY) < 1e-3, `${fpId}: topY=${topY}, botY=${botY}`);
+  }
 });

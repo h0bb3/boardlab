@@ -187,7 +187,7 @@ test('Browser: "shorter" never lengthens, "avoid" keeps its distance, failures c
   await call('route_board', { apply: true });
   const { inspect } = store.current();
   let shorter = 0;
-  for (const net of ['GND', '3V3', 'VBUS', 'UART_HOST_TX']) {
+  for (const net of ['GND', '3V3', 'VBUS', 'UART_HOST_TX', 'UART_HOST_RX']) {
     const reply = await commands.run('reroute_selection', { nets: [net], goal: 'shorter' });
     if (reply.ok) {
       shorter++;

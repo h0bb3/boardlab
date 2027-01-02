@@ -19,19 +19,23 @@ test('Zigbee dongle groups PTH before routing and adds Vias after routing', asyn
   const { inspect } = await inspectNative({ filename: compiled.filename, boardBytes, proBytes });
 
   const unrouted = summarizeDrills({ filename: compiled.filename, boardBytes, inspect });
-  assert.equal(unrouted.total_holes, 4);
-  assert.equal(unrouted.unique_sizes, 1);
-  assert.equal(unrouted.tool_count, 1);
-  assert.equal(unrouted.plated_count, 4);
-  assert.equal(unrouted.unplated_count, 0);
-  assert.deepEqual(unrouted.by_type, { Via: 0, PTH: 4, NPTH: 0, Slot: 0 });
-  assert.equal(unrouted.groups[0].tool, 'T1');
-  assert.equal(unrouted.groups[0].diameter_mm, 0.95);
-  assert.equal(unrouted.groups[0].size_label, '0.95 mm');
-  assert.equal(unrouted.groups[0].type, 'PTH');
-  assert.equal(unrouted.groups[0].plated, true);
-  assert.equal(unrouted.groups[0].count, 4);
-  assert.equal(unrouted.groups[0].holes.length, 4);
+  assert.equal(unrouted.total_holes, 10);
+  assert.equal(unrouted.unique_sizes, 4);
+  assert.equal(unrouted.tool_count, 4);
+  assert.equal(unrouted.plated_count, 8);
+  assert.equal(unrouted.unplated_count, 2);
+  assert.deepEqual(unrouted.by_type, { Via: 0, PTH: 4, NPTH: 2, Slot: 4 });
+  assert.deepEqual(
+    unrouted.groups.map((g) => [g.tool, g.diameter_mm, g.slot_mm, g.type, g.plated, g.count]),
+    [
+      ['T1', 0.6, '0.6x1.4', 'Slot', true, 2],
+      ['T2', 0.6, '0.6x1.7', 'Slot', true, 2],
+      ['T3', 0.65, '', 'NPTH', false, 2],
+      ['T4', 0.95, '', 'PTH', true, 4],
+    ]
+  );
+  assert.equal(unrouted.groups[3].size_label, '0.95 mm');
+  assert.equal(unrouted.groups[3].holes.length, 4);
 
   const routed = await routeNative({
     filename: compiled.filename,
@@ -45,22 +49,26 @@ test('Zigbee dongle groups PTH before routing and adds Vias after routing', asyn
     boardBytes: routed.routedBytes,
     inspect: routed.inspect,
   });
-  assert.equal(after.total_holes, 6);
-  assert.equal(after.unique_sizes, 2);
-  assert.equal(after.tool_count, 2);
-  assert.deepEqual(after.by_type, { Via: 2, PTH: 4, NPTH: 0, Slot: 0 });
+  assert.equal(after.total_holes, 18);
+  assert.equal(after.unique_sizes, 6);
+  assert.equal(after.tool_count, 6);
+  assert.deepEqual(after.by_type, { Via: 8, PTH: 4, NPTH: 2, Slot: 4 });
   assert.deepEqual(
-    after.groups.map((g) => [g.tool, g.diameter_mm, g.type, g.plated, g.count]),
+    after.groups.map((g) => [g.tool, g.diameter_mm, g.slot_mm, g.type, g.plated, g.count]),
     [
-      ['T1', 0.4, 'Via', true, 2],
-      ['T2', 0.95, 'PTH', true, 4],
+      ['T1', 0.35, '', 'Via', true, 5],
+      ['T2', 0.4, '', 'Via', true, 3],
+      ['T3', 0.6, '0.6x1.4', 'Slot', true, 2],
+      ['T4', 0.6, '0.6x1.7', 'Slot', true, 2],
+      ['T5', 0.65, '', 'NPTH', false, 2],
+      ['T6', 0.95, '', 'PTH', true, 4],
     ]
   );
 
   const csvText = drillsCsv(after);
   assert.equal(
     csvText,
-    'tool,diameter_mm,slot_mm,type,plated,count\r\nT1,0.4,,Via,true,2\r\nT2,0.95,,PTH,true,4\r\n'
+    'tool,diameter_mm,slot_mm,type,plated,count\r\nT1,0.35,,Via,true,5\r\nT2,0.4,,Via,true,3\r\nT3,0.6,0.6x1.4,Slot,true,2\r\nT4,0.6,0.6x1.7,Slot,true,2\r\nT5,0.65,,NPTH,false,2\r\nT6,0.95,,PTH,true,4\r\n'
   );
 });
 
@@ -201,11 +209,14 @@ test('Headless MCP export_files kind "drills" returns summary + CSV inline, supp
   const inline = await call('export_files', { kind: 'drills' });
   assert.equal(inline.kind, 'drills');
   assert.equal(inline.filename, 'zigbee-dongle-drills.csv');
-  assert.equal(inline.total_holes, 4);
-  assert.equal(inline.unique_sizes, 1);
-  assert.equal(inline.groups.length, 1);
-  assert.equal(inline.groups[0].coordinates_mm.length, 4);
-  assert.equal(inline.text, 'tool,diameter_mm,slot_mm,type,plated,count\r\nT1,0.95,,PTH,true,4\r\n');
+  assert.equal(inline.total_holes, 10);
+  assert.equal(inline.unique_sizes, 4);
+  assert.equal(inline.groups.length, 4);
+  assert.equal(inline.groups[3].coordinates_mm.length, 4);
+  assert.equal(
+    inline.text,
+    'tool,diameter_mm,slot_mm,type,plated,count\r\nT1,0.6,0.6x1.4,Slot,true,2\r\nT2,0.6,0.6x1.7,Slot,true,2\r\nT3,0.65,,NPTH,false,2\r\nT4,0.95,,PTH,true,4\r\n'
+  );
 
   const dl = await call('export_files', { kind: 'drills', download: true });
   assert.equal(dl.downloaded, true);

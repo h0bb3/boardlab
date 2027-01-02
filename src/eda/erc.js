@@ -461,19 +461,24 @@ export function runErc(project) {
           });
         }
         // Catch positive supply pins wired to GND (0V) or an under-voltage rail
+        // CH340C VCC (symbol pin 1) operates on either 3.3 V (single-supply with V3) or 5 V.
+        const minExpectedV =
+          p.sym.part_id === 'ch340c' && String(p.pin.number) === '1'
+            ? 3.3
+            : p.pin.voltage_v;
         if (
           p.pin.type === 'power_in' &&
-          typeof p.pin.voltage_v === 'number' &&
-          p.pin.voltage_v > 0.5 &&
-          maxDrivenV < p.pin.voltage_v - 0.5
+          typeof minExpectedV === 'number' &&
+          minExpectedV > 0.5 &&
+          maxDrivenV < minExpectedV - 0.5
         ) {
           pushIssue({
             severity: 'error',
             code: 'voltage_domain_mismatch',
             rule: 'Voltage domain compatibility',
             title: `Supply mismatch on ${p.ref}.${p.pin.number} (${p.pin.name}) wired to ${maxDrivenV}V net ${net.name}`,
-            message: `Power pin ${p.ref}.${p.pin.number} (${p.pin.name}) expects ${p.pin.voltage_v}V, but net "${net.name}" is driven at ${maxDrivenV}V.`,
-            suggestion: `Connect ${p.key} to a ${p.pin.voltage_v}V power rail instead of "${net.name}".`,
+            message: `Power pin ${p.ref}.${p.pin.number} (${p.pin.name}) expects ${minExpectedV}V, but net "${net.name}" is driven at ${maxDrivenV}V.`,
+            suggestion: `Connect ${p.key} to a ${minExpectedV}V power rail instead of "${net.name}".`,
             net: net.name,
             refs: [p.ref],
             pins: [p.key],
@@ -481,6 +486,41 @@ export function runErc(project) {
           });
         }
       }
+    }
+  }
+
+  // 3. Part-specific internal regulator contention (CH340C at 5 V VCC drives V3 internally at 3.3 V)
+  const netByName = new Map(resolvedNets.map((r) => [r.net.name, r]));
+  for (const sym of symbols) {
+    if (sym.part_id !== 'ch340c') continue;
+    const vccNetName = (netsByPin.get(`${sym.ref}.1`) || [])[0];
+    const v3NetName = (netsByPin.get(`${sym.ref}.7`) || [])[0];
+    if (!vccNetName || !v3NetName || vccNetName === v3NetName) continue;
+    const vccNet = netByName.get(vccNetName);
+    const v3Net = netByName.get(v3NetName);
+    if (!vccNet || !v3Net) continue;
+    const vccVoltages = vccNet.pins
+      .filter((p) => p.pin.type === 'power_out' || p.pin.type === 'output' || p.pin.type === 'bidirectional')
+      .map((p) => p.pin.voltage_v)
+      .filter((v) => typeof v === 'number' && Number.isFinite(v));
+    const vccV = vccVoltages.length ? Math.max(...vccVoltages) : 0;
+    const v3PowerOuts = v3Net.pins.filter((p) => p.pin.type === 'power_out');
+    if (vccV > 4.0 && v3PowerOuts.length > 0) {
+      const symDef = getSymbol(sym.symbol_id);
+      const v3PinDef = symDef?.pins?.find((p) => String(p.number) === '7');
+      const drivers = v3PowerOuts.map((p) => `${p.ref}.${p.pin.number} (${p.pin.name})`).join(', ');
+      pushIssue({
+        severity: 'error',
+        code: 'output_conflict',
+        rule: 'Internal regulator contention',
+        title: `CH340C ${sym.ref}.7 (V3) conflicts with external supply on net ${v3NetName}`,
+        message: `${sym.ref} (CH340C) has VCC (${sym.ref}.1) on ${vccV}V net "${vccNetName}", so its internal 3.3V regulator drives V3 (${sym.ref}.7) against external source ${drivers} on "${v3NetName}".`,
+        suggestion: `For 3.3V single-supply operation, move ${sym.ref}.1 (VCC) to "${v3NetName}" so both VCC and V3 share 3.3V; or for 5V operation, disconnect ${sym.ref}.7 (V3) from "${v3NetName}" and decouple it only with a 100 nF capacitor to GND.`,
+        net: v3NetName,
+        refs: [...new Set([sym.ref, ...v3PowerOuts.map((p) => p.ref)])],
+        pins: [`${sym.ref}.1`, `${sym.ref}.7`, ...v3PowerOuts.map((p) => p.key)],
+        location: v3PinDef ? pinSchematicPosition(sym, v3PinDef) : [sym.x + 5, sym.y + 4],
+      });
     }
   }
 

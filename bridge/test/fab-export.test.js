@@ -547,15 +547,19 @@ test('two knockouts that meet are never cut out of each other', async () => {
 
 test('native and WASM plot the same Gerbers, including only populated legend and stencil faces', async () => {
   const wasm = await WebAssembly.compile(fs.readFileSync(new URL('../../assets/router/freerouting-rs.wasm', import.meta.url)));
-  const z = compileProjectToKicad(createZigbeeProject({ injectUartConflict: false }));
+  const zProj = createZigbeeProject({ injectUartConflict: false });
+  const z = compileProjectToKicad(zProj);
   assert.match(z.kicadPcbText, /\(\d+ "F\.Paste" user\)/, 'KiCad needs an enabled paste layer to plot the stencil');
-  assert.match(z.kicadPcbText, /property "Reference" "U3" \(at 0 6\.9 0\)/, 'the reference clears the LED pads above the module');
+  // When an LED sits directly above U3's centre, U3's reference flips below the module.
+  const zFlip = structuredClone(zProj);
+  zFlip.schematic.symbols.find(s => s.ref === 'D1').placement_mm = { x: 38.4, y: 2.0, rot: 0 };
+  assert.match(compileProjectToKicad(zFlip).kicadPcbText, /property "Reference" "U3" \(at 0 9\.5 0\)/, 'the reference clears the LED pads above the module');
   const zigbee = { filename: z.filename, boardBytes: Buffer.from(z.kicadPcbText), proBytes: Buffer.from(z.kicadProText) };
   const fixture = { filename: 'legend.kicad_pcb', boardBytes: fs.readFileSync(new URL('../../router/tests/legend.kicad_pcb', import.meta.url)) };
   // Drawing operations (lines, arcs and flashes) counted independently in KiCad 9.0.2 plots.
   const sides = [['F_SilkS.gto', 'Legend,Top'], ['B_SilkS.gbo', 'Legend,Bot'], ['F_Paste.gtp', 'Paste,Top'], ['B_Paste.gbp', 'Paste,Bot']];
   for (const [input, counts] of [
-    [zigbee, [231, 0, 40, 0]],
+    [zigbee, [231, 0, 84, 0]],
     [loadDemoFiles('ecc83'), [564, 0, 0, 0]],
     [loadDemoFiles('pic_programmer'), [2201, 24, 0, 0]],
     [loadDemoFiles('sonde_xilinx'), [700, 20, 17, 17]],
@@ -663,8 +667,8 @@ test('round and cut stencil corners follow each resized axis before rotation', a
 test('a horizontal legend beside a turned footprint clears its neighbour', () => {
   const project = createZigbeeProject({ injectUartConflict: false });
   const part = ref => project.schematic.symbols.find(s => s.ref === ref);
-  part('R1').placement_mm = { x: 13, y: 20, rot: 90 };
-  part('R2').placement_mm = { x: 9.9, y: 20, rot: 0 };
+  part('R1').placement_mm = { x: 6.5, y: 21, rot: 90 };
+  part('R2').placement_mm = { x: 3.5, y: 21, rot: 0 };
   const board = compileProjectToKicad(project).kicadPcbText;
   assert.match(board, /property "Reference" "R1" \(at 0 2\.7 0\)/);
 });

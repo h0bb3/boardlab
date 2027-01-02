@@ -5,7 +5,7 @@ import { createHeadlessSession } from '../mcp-headless.js';
 import { inspectNative, loadDemoFiles } from '../native-router.js';
 import { asciiStl, binaryStl, buildSolids, exportStl, measureStl } from '../../src/doc/stl.js';
 import { ringArea, triangulate } from '../../src/doc/triangulate.js';
-import { createZigbeeProject } from '../../src/eda/project.js';
+import { addSymbol, bindPart, createBlankProject, createZigbeeProject } from '../../src/eda/project.js';
 import { compileProjectToKicad } from '../../src/eda/pcb-compiler.js';
 import { esp32Project } from './fixtures/esp32-c3-board.js';
 
@@ -222,6 +222,33 @@ test('The module, push buttons and 1 × 6 header of a board made from scratch ar
   checkNormals(readBinary(binaryStl(full.triangles)));
 });
 
+test('USB-A, AMS1117-3.3, CH340C, and E180-ZG120B give identical closed manifold solids with or without schematic symbols', async () => {
+  let project = createBlankProject({ width_mm: 58, height_mm: 28, name: 'Alternative Catalog Parts' });
+  project = addSymbol(project, { ref: 'J1', symbol_id: 'usb_a_4p' }).project;
+  project = bindPart(project, { ref: 'J1', part: 'C2765195' }).project;
+  project = addSymbol(project, { ref: 'U2', symbol_id: 'ldo_3v3_3p' }).project;
+  project = bindPart(project, { ref: 'U2', part: 'ams1117_3v3' }).project;
+  project = addSymbol(project, { ref: 'U1', symbol_id: 'usb_uart_bridge' }).project;
+  project = bindPart(project, { ref: 'U1', part: 'ch340c' }).project;
+  project = addSymbol(project, { ref: 'U3', symbol_id: 'zigbee_module' }).project;
+  project = bindPart(project, { ref: 'U3', part: 'C518908' }).project;
+  const { filename, kicadPcbText, placements } = compileProjectToKicad(project, { allowErcErrors: true });
+  const boardBytes = Buffer.from(kicadPcbText);
+  const { inspect } = await inspectNative({ filename, boardBytes });
+  const board = { filename, boardBytes, inspect };
+  const withSymbols = buildSolids(board, project.schematic.symbols);
+  const importedOnly = buildSolids(board, []);
+  assert.equal(withSymbols.components, 4);
+  assert.equal(importedOnly.components, 4);
+  assert.equal(withSymbols.triangles.length, importedOnly.triangles.length);
+  assert.deepEqual(withSymbols.size_mm, importedOnly.size_mm);
+  // USB-A Molex 48037-2200 shell extends 18.75 mm in -X from J1's placement origin.
+  const j1 = placements.find(pl => pl.ref === 'J1');
+  near(withSymbols.size_mm[0], 58 + Math.max(0, 18.75 - j1.at[0]), 0.1);
+  assert.ok(solids(withSymbols.triangles).length > 50);
+  checkNormals(readBinary(binaryStl(withSymbols.triangles)));
+});
+
 test('Every demo gives closed solids with parts on both sides, routed or not', async () => {
   for (const [demo, holes] of [['ecc83'], ['ecc83-dsn'], ['sonde_xilinx'], ['sonde_xilinx-dsn'], ['pic_programmer', [4.3, 4.3, 4.3, 4.3, 4.3, 4.3, 3.5]]]) {
     const files = loadDemoFiles(demo);
@@ -262,11 +289,6 @@ test('Agents get ASCII inline and a binary file on request, from an up-to-date P
   await call('compile_to_pcb', {});
   assert.match((await call('export_files', { kind: 'stl', include_components: 'no' })).error, /boolean/);
   assert.match((await call('export_files', { kind: 'stl' })).error, /64 KiB.*download: true.*include_components: false/);
-  const bare = await call('export_files', { kind: 'stl', include_components: false });
-  assert.equal(bare.format, 'ascii');
-  assert.equal(bare.text.match(/endfacet/g).length, bare.triangles);
-  assert.equal(bare.bytes, bare.text.length);
-  assert.deepEqual(bare.size_mm, bare.board_mm);
   const file = await call('export_files', { kind: 'stl', download: true });
   assert.deepEqual([file.format, file.include_components, file.skipped_openings], ['binary', true, 0]);
   const saved = session.downloads.get(file.fileId);
@@ -274,4 +296,16 @@ test('Agents get ASCII inline and a binary file on request, from an up-to-date P
   assert.equal(readBinary(saved.bytes).length, file.triangles);
   await call('set_requirement', { key: 'usb_connector', value: 'USB-A' });
   assert.match((await call('export_files', { kind: 'stl', download: true })).error, /recompile/i);
+
+  // A small bare board with few holes fits ASCII inline under 64 KiB.
+  await call('load_project', { preset: 'blank', name: 'Small bare', width_mm: 30, height_mm: 20 });
+  await call('add_symbol', { ref: 'R1', part: 'res_10k' });
+  await call('set_no_connect', { pin: 'R1.1' });
+  await call('set_no_connect', { pin: 'R1.2' });
+  await call('compile_to_pcb', {});
+  const bare = await call('export_files', { kind: 'stl', include_components: false });
+  assert.equal(bare.format, 'ascii');
+  assert.equal(bare.text.match(/endfacet/g).length, bare.triangles);
+  assert.equal(bare.bytes, bare.text.length);
+  assert.deepEqual(bare.size_mm, bare.board_mm);
 });

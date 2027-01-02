@@ -265,10 +265,10 @@ export const TOOLS = [
   ),
   tool(
     'bind_part',
-    'Binds a catalog part (by id, LCSC code, or MPN) or explicit footprint to a schematic component reference (e.g. "U3" -> "C2909978"). Updates BOM cost, runs ERC, and marks PCB/DRC/fab stale. Undoable in 1 step.',
+    'Binds a catalog part (by id, LCSC code, or MPN) or explicit footprint to a schematic component reference (e.g. "U3" -> "C518908"). Updates BOM cost, runs ERC, and marks PCB/DRC/fab stale. Undoable in 1 step.',
     {
       ref: str('Schematic component reference such as "J1", "U1", "U2", or "U3".'),
-      part: str('Catalog part id, LCSC code (e.g. "C2909978"), or MPN.'),
+      part: str('Catalog part id, LCSC code (e.g. "C518908"), or MPN.'),
       footprint_id: str('Optional footprint id from BoardLab\'s own library, to override the part\'s footprint. An unknown id is refused with the list of footprints. Normally left out.'),
     },
     ['ref']

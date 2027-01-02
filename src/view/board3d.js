@@ -485,7 +485,13 @@ export function pickComponent(mesh, { rotation: m, size, shift, distance, width,
     if (!(t > 0 && t < nearest)) continue;
     const x = mesh.centre[0] + origin[0] + t * dir[0];
     const y = mesh.centre[1] + origin[1] + t * dir[1];
-    if (insidePolygon([x, y], mesh.outline) && !mesh.holes.some(([u, v, r]) => (x-u)**2 + (y-v)**2 < r*r)) return null;
+    if (insidePolygon([x, y], mesh.outline) && !mesh.holes.some((h) => {
+      if (h.length < 7) return (x - h[0]) ** 2 + (y - h[1]) ** 2 < h[2] * h[2];
+      const [, , r, ax, ay, bx, by] = h;
+      const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+      const t = len2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / len2)) : 0;
+      return (x - (ax + t * dx)) ** 2 + (y - (ay + t * dy)) ** 2 < r * r;
+    })) return null;
   }
   return intersect(mesh.vertices, 0, mesh.wallEnd, origin, dir, nearest) < nearest ? null : hit;
 }

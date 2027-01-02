@@ -94,11 +94,11 @@ test('the Zigbee dongle and the KiCad demos fit as in the card', async () => {
   assert.deepEqual([fit.cols, fit.rows, fit.rotate, fit.width, fit.height, fit.utilisation], [1, 4, false, 52, 96, 100]);
   warns(fit, /too narrow for V-score at JLCPCB, which needs at least 70 × 70 mm/);
   silent(fit, /J1/); // Nothing is on the side of the connector.
-  warns(planPanel(board, { cols: 2, rows: 2 }), /J1 extends about 0\.8 mm past the board edge .* Use a single column without rails on that side, or Mouse-bites/);
+  warns(planPanel(board, { cols: 2, rows: 2 }), /J1 extends about 0\.6 mm past the board edge .* Use a single column without rails on that side, or Mouse-bites/);
   warns(planPanel(board, { cols: 2, rows: 2, rotate: true }), /J1 extends .* single row/);
   silent(planPanel(board, { cols: 4, rows: 1, rotate: true }), /J1/);
   silent(planPanel(board, { cols: 2, rows: 2, separation: 'mouse-bites' }), /J1/);
-  warns(planPanel(await zigbee('USB-A'), { cols: 2, rows: 2, separation: 'mouse-bites' }), /J1 extends about 6\.[56] mm .* across the 2 mm gap\. Use a single column without rails on that side\./);
+  warns(planPanel(await zigbee('USB-A'), { cols: 2, rows: 2, separation: 'mouse-bites' }), /J1 extends about 14\.\d mm .* across the 2 mm gap\. Use a single column without rails on that side\./);
   // No tab under the connector, which sits in the middle of the left side.
   for (const rotate of [false, true]) {
     const plan = planPanel(board, { cols: 1, rows: 1, rail_mm: 5, rails: 'frame', separation: 'mouse-bites', rotate });

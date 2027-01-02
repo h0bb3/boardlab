@@ -297,7 +297,8 @@ export function createBoard2D(canvas, {
           g.font = '700 10.5px "DM Sans", system-ui, sans-serif';
           g.textAlign = 'center';
           g.textBaseline = 'middle';
-          g.fillText(useInspect.keepoutLabel || 'Keepout', (minSx + maxSx) * 0.5, (minSy + maxSy) * 0.5);
+          // Only rectangular compiler keepout zones carry keepoutLabel; 8-point NPTH hole obstacles stay generic.
+          g.fillText((k.pts.length === 4 && useInspect.keepoutLabel) || 'Keepout', (minSx + maxSx) * 0.5, (minSy + maxSy) * 0.5);
         }
       }
     }
@@ -367,6 +368,23 @@ export function createBoard2D(canvas, {
       g.fill();
     }
 
+    function slotDrill(ax, ay, bx, by, diameter, minimum) {
+      const width = Math.max(minimum * 2, diameter * useCam.scale);
+      g.beginPath();
+      g.moveTo(ax, ay);
+      g.lineTo(bx, by);
+      g.lineCap = 'round';
+      if (mask) {
+        g.globalAlpha = 1;
+        g.strokeStyle = '#735632';
+        g.lineWidth = width + Math.max(1, 0.14 * useCam.scale) * 2;
+        g.stroke();
+      }
+      g.strokeStyle = mask ? '#0c1416' : pal.drill;
+      g.lineWidth = width;
+      g.stroke();
+    }
+
     let selectedPad;
     function drawPads(pads) {
       for (const p of pads) {
@@ -416,7 +434,19 @@ export function createBoard2D(canvas, {
           }
           g.fill();
         }
-        if (p.drill_mm > 0) drill(px, py, p.drill_mm, 0.9);
+        if (p.drill_mm > 0) {
+          const isSlot = sh.kind === 'oval' && sh.r > 0 && p.drill_mm > 2 * sh.r * 0.95 &&
+            Math.hypot(sh.bx - sh.ax, sh.by - sh.ay) > 1e-4;
+          if (isSlot) {
+            const axis = Math.hypot(sh.bx - sh.ax, sh.by - sh.ay);
+            const slotW = Math.max(0.2, Math.min(2 * sh.r * 0.85, p.drill_mm - axis));
+            const [ax, ay] = proj(p.x_mm + sh.ax, p.y_mm + sh.ay);
+            const [bx, by] = proj(p.x_mm + sh.bx, p.y_mm + sh.by);
+            slotDrill(ax, ay, bx, by, slotW, 0.9);
+          } else {
+            drill(px, py, p.drill_mm, 0.9);
+          }
+        }
       }
       g.globalAlpha = 1;
     }
@@ -471,13 +501,27 @@ export function createBoard2D(canvas, {
       g.fill();
       g.globalCompositeOperation = 'destination-out';
       g.beginPath();
-      for (const [x, y, radius] of opts.holes) {
+      for (const hole of opts.holes) {
+        if (hole.length >= 7) continue;
+        const [x, y, radius] = hole;
         const [px, py] = proj(x, y);
         const r = radius * useCam.scale;
         g.moveTo(px + r, py);
         g.arc(px, py, r, 0, Math.PI * 2);
       }
       g.fill();
+      g.lineCap = 'round';
+      for (const hole of opts.holes) {
+        if (hole.length < 7) continue;
+        const [, , radius, ax, ay, bx, by] = hole;
+        const [x0, y0] = proj(ax, ay);
+        const [x1, y1] = proj(bx, by);
+        g.beginPath();
+        g.moveTo(x0, y0);
+        g.lineTo(x1, y1);
+        g.lineWidth = Math.max(1, radius * 2 * useCam.scale);
+        g.stroke();
+      }
       g.restore();
       return;
     }
